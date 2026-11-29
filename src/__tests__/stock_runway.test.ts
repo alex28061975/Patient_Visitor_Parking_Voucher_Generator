@@ -169,20 +169,22 @@ describe('Stock runway chip & calculation', () => {
 
     const now = new Date();
     const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+    const yesterdayIso = `${yesterday.getFullYear()}-${String(yesterday.getMonth() + 1).padStart(2, '0')}-${String(yesterday.getDate()).padStart(2, '0')}`;
     const futureTo = `${now.getFullYear() + 1}-01-10`;
     const pastTo = '2020-01-01';
 
-    // 7 dispatched permits today => 7 / 7 days = 1.0/day
+    // 7 dispatched permits yesterday => 7 / 7 completed days = 1.0/day
     const permits: CsvPermitRecord[] = Array.from({ length: 7 }, (_, i) =>
       makePermit({
         formId: String(700 + i),
         vrm: `XY1${i}ABC`,
         hospital: i < 4 ? 'Newham Hospital' : 'Whipps Cross Hospital',
         ward: i < 4 ? 'Maternity' : 'Acorn Ward',
-        dateRequired: todayIso,
+        dateRequired: yesterdayIso,
         voucherCode: `USED_${i}`,
         isDispatched: true,
-        dispatchedAt: `${todayIso} 09:00:00`
+        dispatchedAt: `${yesterdayIso} 09:00:00`
       })
     );
 

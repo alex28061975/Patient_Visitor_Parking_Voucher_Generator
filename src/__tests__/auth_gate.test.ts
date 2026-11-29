@@ -185,6 +185,7 @@ describe('Sign-in gate authentication tests', () => {
     const { act } = await import('react');
     const AppModule = await import('../App');
     const App = AppModule.default;
+    const { LoadingProvider } = await import('../contexts/LoadingContext');
 
     const container = document.createElement('div');
     document.body.appendChild(container);
@@ -199,7 +200,7 @@ describe('Sign-in gate authentication tests', () => {
     };
 
     await act(async () => {
-      root.render(React.createElement(App));
+      root.render(React.createElement(LoadingProvider, null, React.createElement(App)));
     });
     await flushMicrotasks(act);
 
@@ -228,6 +229,7 @@ describe('Sign-in gate authentication tests', () => {
     const { act } = await import('react');
     const AppModule = await import('../App');
     const App = AppModule.default;
+    const { LoadingProvider } = await import('../contexts/LoadingContext');
 
     const container = document.createElement('div');
     document.body.appendChild(container);
@@ -242,7 +244,7 @@ describe('Sign-in gate authentication tests', () => {
     };
 
     await act(async () => {
-      root.render(React.createElement(App));
+      root.render(React.createElement(LoadingProvider, null, React.createElement(App)));
     });
     await flushMicrotasks(act, 6);
 
@@ -279,6 +281,7 @@ describe('Sign-in gate authentication tests', () => {
     const { act } = await import('react');
     const AppModule = await import('../App');
     const App = AppModule.default;
+    const { LoadingProvider } = await import('../contexts/LoadingContext');
 
     const container = document.createElement('div');
     document.body.appendChild(container);
@@ -293,7 +296,7 @@ describe('Sign-in gate authentication tests', () => {
     };
 
     await act(async () => {
-      root.render(React.createElement(App));
+      root.render(React.createElement(LoadingProvider, null, React.createElement(App)));
     });
     await flushMicrotasks(act);
 
@@ -354,6 +357,7 @@ describe('Sign-in gate authentication tests', () => {
     const { act } = await import('react');
     const AppModule = await import('../App');
     const App = AppModule.default;
+    const { LoadingProvider } = await import('../contexts/LoadingContext');
 
     const container = document.createElement('div');
     document.body.appendChild(container);
@@ -368,7 +372,7 @@ describe('Sign-in gate authentication tests', () => {
     };
 
     await act(async () => {
-      root.render(React.createElement(App));
+      root.render(React.createElement(LoadingProvider, null, React.createElement(App)));
     });
     await flushMicrotasks(act, 6);
 
