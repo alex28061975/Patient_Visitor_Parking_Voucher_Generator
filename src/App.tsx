@@ -4186,6 +4186,8 @@ export default function App() {
         onOutlook={handleHeaderSend}
         onEmail={handleHeaderSend}
         onPrint={handleHeaderPrint}
+        userEmail={authSession?.user?.email ?? null}
+        onSignOut={isSupabaseConfigured() && authSession ? handleSignOut : undefined}
       />
 
       {activeTab === "dispatcher" && (
@@ -4272,8 +4274,6 @@ export default function App() {
             onEditRecord={handleEditRecord}
             onSaveRecord={handleSaveRecord}
             onPreviewRecord={handlePreviewRecord}
-            userEmail={authSession?.user?.email ?? null}
-            onSignOut={isSupabaseConfigured() ? handleSignOut : undefined}
           />
 
           <HiddenPermitCardEngine

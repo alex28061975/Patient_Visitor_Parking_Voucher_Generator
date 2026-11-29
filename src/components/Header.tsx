@@ -9,7 +9,8 @@ import {
   ShieldAlert,
   Cloud,
   HardDrive,
-  RefreshCw
+  RefreshCw,
+  LogOut
 } from "lucide-react";
 
 interface HeaderProps {
@@ -30,6 +31,8 @@ interface HeaderProps {
   onEmail?: () => void;
   onPrint?: () => void;
   onOutlook?: () => void;
+  userEmail?: string | null;
+  onSignOut?: () => void;
 }
 
 function HeaderInner({
@@ -47,6 +50,8 @@ function HeaderInner({
   totalRecordsCount = 0,
   dispatchedCount = 0,
   vouchersCount = 0,
+  userEmail,
+  onSignOut,
 }: HeaderProps) {
   const [showSettings, setShowSettings] = useState(false);
   const settingsRef = useRef<HTMLDivElement>(null);
@@ -259,6 +264,39 @@ function HeaderInner({
             <span />
           </button>
         </div>
+
+        {onSignOut && (
+          <>
+            <span
+              className="w-px h-[22px] bg-[#cbd5e1] dark:bg-[#1d334a] shrink-0"
+              aria-hidden="true"
+            />
+            {userEmail && (
+              <span
+                className="hidden min-[1100px]:inline-block text-xs text-slate-500 dark:text-slate-400 truncate max-w-[190px]"
+                title={userEmail}
+              >
+                {userEmail}
+              </span>
+            )}
+            <span
+              role="button"
+              tabIndex={0}
+              onClick={onSignOut}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  onSignOut();
+                }
+              }}
+              title={userEmail ? `Sign out (${userEmail})` : "Sign out"}
+              className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md text-xs font-mono font-semibold leading-none whitespace-nowrap bg-slate-100 dark:bg-[#07152b] border border-slate-200 dark:border-[#132A4A] text-slate-800 dark:text-slate-200 hover:border-rose-500 dark:hover:border-rose-500 hover:text-rose-600 dark:hover:text-rose-400 active:translate-y-[1px] transition-colors cursor-pointer shrink-0 select-none"
+            >
+              <LogOut size={14} className="shrink-0" aria-hidden="true" />
+              <span>Sign out</span>
+            </span>
+          </>
+        )}
       </div>
     </header>
   );

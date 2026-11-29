@@ -28,8 +28,7 @@ import {
   Eye,
   User,
   TrendingUp,
-  Hourglass,
-  LogOut
+  Hourglass
 } from "lucide-react";
 import { 
   CsvPermitRecord, 
@@ -123,8 +122,6 @@ interface DispatchCentreProps {
   onResendRecord?: (record: CsvPermitRecord, clipboardSession?: ClipboardWriteSession) => Promise<void> | void;
   onPreviewRecord?: (record: CsvPermitRecord) => void;
   emailTracking?: Record<string, { status: "SENT"; sentAt?: string; trackingId?: string }>;
-  userEmail?: string | null;
-  onSignOut?: () => void;
 }
 
 const formatDate = (dateStr?: any) => {
@@ -415,9 +412,7 @@ function DispatchCentreComponent({
   onEditRecord,
   onResendRecord,
   onPreviewRecord,
-  emailTracking = {},
-  userEmail,
-  onSignOut
+  emailTracking = {}
 }: DispatchCentreProps) {
   const HEADER_BOX = "inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md text-xs font-mono font-semibold leading-none whitespace-nowrap bg-slate-100 dark:bg-[#07152b] border border-slate-200 dark:border-[#132A4A] text-slate-800 dark:text-slate-200";
   const isControlled = searchQueryProp !== undefined;
@@ -2038,35 +2033,6 @@ function DispatchCentreComponent({
                 </span>
               );
             })()}
-
-            {onSignOut && (
-              <>
-                {userEmail && (
-                  <span
-                    className="text-xs text-slate-500 dark:text-slate-400 truncate max-w-[180px]"
-                    title={userEmail}
-                  >
-                    {userEmail}
-                  </span>
-                )}
-                <span
-                  role="button"
-                  tabIndex={0}
-                  onClick={onSignOut}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.preventDefault();
-                      onSignOut();
-                    }
-                  }}
-                  title={userEmail ? `Sign out (${userEmail})` : "Sign out"}
-                  className={`${HEADER_BOX} hover:border-rose-500 dark:hover:border-rose-500 hover:text-rose-600 dark:hover:text-rose-400 active:translate-y-[1px] transition-colors cursor-pointer shrink-0 select-none`}
-                >
-                  <LogOut size={14} className="shrink-0" aria-hidden="true" />
-                  <span>Sign out</span>
-                </span>
-              </>
-            )}
           </div>
         </div>
 
