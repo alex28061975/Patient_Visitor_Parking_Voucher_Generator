@@ -259,7 +259,10 @@ export function getNumericFormId(record?: any): number {
       const num = parseInt(match[0], 10);
       return isNaN(num) ? 0 : num;
     }
-  } catch (e) {}
+  } catch (e) {
+    console.warn("Unable to extract numeric formId; falling back to 0:", e);
+    return 0;
+  }
   return 0;
 }
 
@@ -1217,7 +1220,9 @@ export function parsePermitExcel(arrayBuffer: ArrayBuffer): CsvPermitRecord[] {
       const allCellsStr = rawRows.map(row => Array.isArray(row) ? row.join(" ") : "").join("\n");
       const detected = detectDateFormat(allCellsStr);
       safeLocalStorage.setItem("concessions_date_format_resolved", detected);
-    } catch (e) {}
+    } catch (e) {
+      console.warn("Unable to persist resolved date format in localStorage:", e);
+    }
 
     let headerRowIndex = 0;
     for (let r = 0; r < Math.min(5, rawRows.length); r++) {
@@ -1734,7 +1739,10 @@ export function safeParseDateToTimestamp(raw?: any): number | null {
       if (!isNaN(d.getTime()) && d.getTime() > 0) {
         return d.getTime();
       }
-    } catch (e) {}
+    } catch (parseErr) {
+      // Malformed/non-ISO string is expected for freeform inputs; fall through to null
+      void parseErr;
+    }
 
     return null;
   } catch (e) {
@@ -1803,7 +1811,10 @@ export function parseDateToISO(dateStr?: string | null): string {
           dateFormat = "US";
         }
       }
-    } catch (e) {}
+    } catch (storageErr) {
+      console.warn("Unable to read date format preference from localStorage; defaulting to UK:", storageErr);
+      dateFormat = "UK";
+    }
 
     const slashMatch = s.match(/^(\d{1,2})[\/\-\.](\d{1,2})[\/\-\.](\d{2,4})/);
     if (slashMatch) {
@@ -1841,7 +1852,11 @@ export function parseDateToISO(dateStr?: string | null): string {
       const day = String(parsed.getDate()).padStart(2, '0');
       return `${year}-${month}-${day}`;
     }
-  } catch (e) {}
+  } catch (parseErr) {
+    // Expected for malformed/unsupported date formats; return empty string safely
+    void parseErr;
+    return "";
+  }
 
   return "";
 }
@@ -3059,7 +3074,10 @@ export function extractRecordNumericFormId(record?: any): number {
       const parsed = parseInt(digits, 10);
       if (!isNaN(parsed)) return parsed;
     }
-  } catch (e) {}
+  } catch (e) {
+    console.warn("Unable to parse record numeric form ID; falling back to 0:", e);
+    return 0;
+  }
   return 0;
 }
 

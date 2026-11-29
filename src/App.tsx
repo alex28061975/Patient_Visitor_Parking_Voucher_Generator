@@ -1,10 +1,12 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from "react";
+import type { Session } from "@supabase/supabase-js";
 import { PermitData, StorageMode } from "./types";
-import { CheckCircle2, AlertCircle, Info, CloudUpload, X } from "lucide-react";
+import { CheckCircle2, AlertCircle, Info, CloudUpload, X, Lock } from "lucide-react";
 import { Header } from "./components/Header";
 import { PermitCard } from "./components/PermitCard";
 import type { PermitCardHandle } from "./components/PermitCard";
 import { DispatchCentre } from "./components/DispatchCentre";
+import { LoginScreen } from "./components/LoginScreen";
 import { RefreshCw, Sparkles, Database } from "lucide-react";
 import { safeLocalStorage } from "./utils/safeLocalStorage";
 import { isMobileDevice } from "./utils/device";
@@ -36,6 +38,7 @@ import { BlocklistPanel } from "./components/BlocklistPanel";
 import { EditRecordModal } from "./components/EditRecordModal";
 import { 
   isSupabaseConfigured, 
+  getSupabaseClient,
   initSupabaseConfig,
   checkSupabaseConnection,
   fetchPermitsFromSupabase, 
@@ -53,7 +56,10 @@ import {
   subscribeToSupabaseChanges,
   clearInvalidVoucherCodes,
   resetVoucherInventory,
-  clearAllVouchers
+  clearAllVouchers,
+  VoucherCodeConflictError,
+  isVoucherCodeConflictError,
+  type CloudSyncErrorDetail
 } from "./lib/supabase";
 
 export interface EmailTrackingInfo {
@@ -89,6 +95,7 @@ export interface ReplacementResendDeps {
   confirmEmailApi?: (trackingId: string) => Promise<boolean>;
   revertEmailApi?: (trackingId: string) => Promise<boolean>;
   updatePermitInSupabase: (rec: CsvPermitRecord) => Promise<boolean>;
+  refreshFromSupabase?: () => Promise<any>;
   markAsDispatched: (vrm?: string, email?: string, record?: CsvPermitRecord) => Promise<boolean>;
   rollbackDispatch?: (
     originalRecord: CsvPermitRecord,
@@ -103,7 +110,7 @@ export interface ReplacementResendDeps {
   showToast: (msg: string, type?: "success" | "info" | "warning" | "error") => void;
   storage?: {
     getItem: (k: string) => string | null;
-    setItem: (k, v: string) => void;
+    setItem: (k: string, v: string) => void;
     removeItem: (k: string) => void;
   };
 }
@@ -137,7 +144,8 @@ export async function executeReplacementResendTransaction(
     isBlocked = deps.checkVrmBlocked
       ? await deps.checkVrmBlocked(record.vrm || "", blockCheckDate)
       : isVrmSilentBlockedSync(record.vrm || "", blockCheckDate);
-  } catch {
+  } catch (blockCheckErr) {
+    console.warn("Central blocklist check failed; falling back to cached local blocklist:", blockCheckErr);
     isBlocked = isVrmSilentBlockedSync(record.vrm || "", blockCheckDate);
   }
   if (isBlocked) {
@@ -261,14 +269,41 @@ export async function executeReplacementResendTransaction(
   // Step 2: Await permit persistence to central database before local mutations
   if (deps.storageMode === "cloud" && deps.isSupabaseConfigured()) {
     let permitUpdateOk = false;
+    let conflictError: VoucherCodeConflictError | null = null;
     try {
       permitUpdateOk = await deps.updatePermitInSupabase(updatedRecord);
-    } catch {
+    } catch (err: any) {
+      if (isVoucherCodeConflictError(err)) {
+        conflictError = err instanceof VoucherCodeConflictError
+          ? err
+          : new VoucherCodeConflictError(newVoucherCode);
+      } else {
+        console.error("Failed to update permit record in Supabase during replacement resend:", err);
+      }
       permitUpdateOk = false;
+    }
+    if (conflictError) {
+      if (trackingId && deps.revertEmailApi) {
+        await deps.revertEmailApi(trackingId).catch((revertErr) => {
+          console.warn("Failed to revert email tracking after voucher conflict:", revertErr);
+          return false;
+        });
+      }
+      clipboardSession?.rejectBlob(conflictError);
+      deps.showToast(conflictError.message, "warning");
+      if (deps.refreshFromSupabase) {
+        await deps.refreshFromSupabase().catch((refreshErr) => {
+          console.error("Failed to refresh state after voucher conflict:", refreshErr);
+        });
+      }
+      return false;
     }
     if (!permitUpdateOk) {
       if (trackingId && deps.revertEmailApi) {
-        await deps.revertEmailApi(trackingId).catch(() => false);
+        await deps.revertEmailApi(trackingId).catch((revertErr) => {
+          console.warn("Failed to revert email tracking after permit update failure:", revertErr);
+          return false;
+        });
       }
       clipboardSession?.rejectBlob(new Error("Failed to update permit record in database"));
       deps.showToast("❌ Failed to update permit record in database. Replacement was not sent.", "error");
@@ -321,17 +356,24 @@ export async function executeReplacementResendTransaction(
   let dispatchOk = false;
   try {
     dispatchOk = await deps.markAsDispatched(record.vrm, record.email, updatedRecord);
-  } catch {
+  } catch (dispatchErr) {
+    console.error("Failed to mark replacement record as dispatched:", dispatchErr);
     dispatchOk = false;
   }
 
   if (!dispatchOk) {
     restoreAllSnapshots();
     if (deps.storageMode === "cloud" && deps.isSupabaseConfigured()) {
-      await deps.updatePermitInSupabase(snapshotOriginalRecord).catch(() => false);
+      await deps.updatePermitInSupabase(snapshotOriginalRecord).catch((rollbackErr) => {
+        console.error("Failed to roll back permit record in Supabase after dispatch failure:", rollbackErr);
+        return false;
+      });
     }
     if (trackingId && deps.revertEmailApi) {
-      await deps.revertEmailApi(trackingId).catch(() => false);
+      await deps.revertEmailApi(trackingId).catch((revertErr) => {
+        console.warn("Failed to revert email tracking after dispatch failure:", revertErr);
+        return false;
+      });
     }
     clipboardSession?.rejectBlob(new Error("Mark as dispatched failed"));
     deps.showToast("❌ Replacement dispatch failed: could not persist status. Changes rolled back.", "error");
@@ -365,13 +407,22 @@ export async function executeReplacementResendTransaction(
   if (sendResult === false) {
     restoreAllSnapshots();
     if (deps.storageMode === "cloud" && deps.isSupabaseConfigured()) {
-      await deps.updatePermitInSupabase(snapshotOriginalRecord).catch(() => false);
+      await deps.updatePermitInSupabase(snapshotOriginalRecord).catch((rollbackErr) => {
+        console.error("Failed to roll back permit record in Supabase after sendOne failure:", rollbackErr);
+        return false;
+      });
       if (deps.rollbackDispatch) {
-        await deps.rollbackDispatch(snapshotOriginalRecord, wasPreviouslyDispatched, dispatchSnapshot).catch(() => false);
+        await deps.rollbackDispatch(snapshotOriginalRecord, wasPreviouslyDispatched, dispatchSnapshot).catch((rollbackErr) => {
+          console.error("Failed to roll back dispatch status in Supabase after sendOne failure:", rollbackErr);
+          return false;
+        });
       }
     }
     if (trackingId && deps.revertEmailApi) {
-      await deps.revertEmailApi(trackingId).catch(() => false);
+      await deps.revertEmailApi(trackingId).catch((revertErr) => {
+        console.warn("Failed to revert email tracking after sendOne failure:", revertErr);
+        return false;
+      });
     }
     clipboardSession?.rejectBlob(new Error(sendErrMsg || "Replacement email dispatch failed"));
     deps.showToast(`❌ Replacement resend failed${sendErrMsg ? `: ${sendErrMsg}` : ""}. All changes rolled back.`, "error");
@@ -380,7 +431,10 @@ export async function executeReplacementResendTransaction(
 
   // Step 5: Confirm tracking status to SENT only after sendOne completes cleanly
   if (trackingId && deps.confirmEmailApi) {
-    await deps.confirmEmailApi(trackingId).catch(() => false);
+    await deps.confirmEmailApi(trackingId).catch((confirmErr) => {
+      console.warn("Failed to confirm email tracking status:", confirmErr);
+      return false;
+    });
   }
   const sentAt = new Date().toISOString();
   const nextTrackingSent: Record<string, EmailTrackingInfo> = { ...nextTrackingPrepared };
@@ -626,27 +680,6 @@ export const autoCancelDuplicates = (records: CsvPermitRecord[]): CsvPermitRecor
 
       if (earlierKept) {
         // DUPLICATE DETECTED
-        const winner = earlierKept.entry.record;
-        const duplicate = entry.record;
-
-        const winnerVoucher = winner.voucherCode && winner.voucherCode !== "CANCELLED"
-          ? winner.voucherCode
-          : (winner.originalVoucherCode || "-");
-
-        const duplicateVoucher = duplicate.voucherCode && duplicate.voucherCode !== "CANCELLED"
-          ? duplicate.voucherCode
-          : (duplicate.originalVoucherCode || "-");
-
-        if (typeof window !== 'undefined' && safeLocalStorage.getItem("debug_duplicates") === "1") {
-          console.log(`${vrm}`);
-          console.log(`WINNER: #${winner.formId ?? winner.id}`);
-          console.log(`submitted: ${winner.startTime || winner.completionTime || "-"}`);
-          console.log(`voucher: ${winnerVoucher}`);
-          console.log(`DUPLICATE: #${duplicate.formId ?? duplicate.id}`);
-          console.log(`submitted: ${duplicate.startTime || duplicate.completionTime || "-"}`);
-          console.log(`voucher: ${duplicateVoucher}`);
-        }
-
         results[entry.index] = {
           ...entry.record,
           isCancelled: true,
@@ -1261,6 +1294,58 @@ export default function App() {
 
   const handleToggleDarkMode = useCallback(() => setDarkMode(prev => !prev), []);
 
+  const [authSession, setAuthSession] = useState<Session | null>(null);
+  const [isAuthChecking, setIsAuthChecking] = useState<boolean>(() => isSupabaseConfigured());
+  const authSessionRef = useRef<Session | null>(authSession);
+  useEffect(() => {
+    authSessionRef.current = authSession;
+  }, [authSession]);
+
+  useEffect(() => {
+    if (!isSupabaseConfigured()) {
+      setIsAuthChecking(false);
+      return;
+    }
+    const client = getSupabaseClient();
+    if (!client) {
+      setIsAuthChecking(false);
+      return;
+    }
+    let cancelled = false;
+
+    client.auth
+      .getSession()
+      .then(({ data }) => {
+        if (cancelled) return;
+        const session = data?.session ?? null;
+        authSessionRef.current = session;
+        setAuthSession(session);
+        setIsAuthChecking(false);
+      })
+      .catch((err) => {
+        console.error("Failed to check Supabase auth session:", err);
+        if (cancelled) return;
+        authSessionRef.current = null;
+        setAuthSession(null);
+        setIsAuthChecking(false);
+      });
+
+    const { data: authListener } = client.auth.onAuthStateChange((_event, session) => {
+      if (cancelled) return;
+      const nextSession = session ?? null;
+      authSessionRef.current = nextSession;
+      setAuthSession(nextSession);
+      setIsAuthChecking(false);
+    });
+
+    return () => {
+      cancelled = true;
+      authListener?.subscription?.unsubscribe?.();
+    };
+  }, []);
+
+  const isAuthenticated = !isSupabaseConfigured() || Boolean(authSession);
+
   const todayStr = getTodayISO();
   const next7DaysStr = addDays(todayStr, 6);
 
@@ -1319,7 +1404,9 @@ export default function App() {
           validTo: n7DaysStr,
           todayDate: parsed.todayDate || tStr
         };
-      } catch (e) {}
+      } catch (e) {
+        console.warn("Failed to parse cached permit form data; resetting to defaults:", e);
+      }
     }
     return {
       ...defaultState,
@@ -1336,6 +1423,7 @@ export default function App() {
       const parsed = JSON.parse(cached);
       return Array.isArray(parsed) ? autoCancelDuplicates(parsed) : [];
     } catch (e) {
+      console.warn("Failed to parse cached permit database; starting empty:", e);
       return [];
     }
   });
@@ -1349,7 +1437,9 @@ export default function App() {
           if (list.length > 0) return list;
         }
       }
-    } catch (e) {}
+    } catch (e) {
+      console.warn("Failed to parse cached vouchers database; starting empty:", e);
+    }
     // ⭐ No dummy/sample codes here. Real vouchers only ever come from an
     // uploaded CSV or Supabase. If neither has loaded yet, stay empty —
     // the UI should show 0 available, never fabricate codes.
@@ -1372,7 +1462,9 @@ export default function App() {
     try {
       const saved = safeLocalStorage.getItem("concessions_email_tracking");
       if (saved) return JSON.parse(saved);
-    } catch (e) {}
+    } catch (e) {
+      console.warn("Failed to parse cached email tracking metadata:", e);
+    }
     return {};
   });
   const emailTrackingRef = useRef<Record<string, EmailTrackingInfo>>(emailTracking);
@@ -1386,6 +1478,7 @@ export default function App() {
   }, [formData]);
 
   const [isSyncing, setIsSyncing] = useState(false);
+  const [cloudSyncError, setCloudSyncError] = useState<string | null>(null);
   const [showBlocklist, setShowBlocklist] = useState<boolean>(false);
   const [syncToast, setSyncToast] = useState<{ message: string; type: "success" | "info" | "warning" | "error"; actionLabel?: string; onAction?: () => void } | null>(null);
   const [stalePermitsModalData, setStalePermitsModalData] = useState<Array<{ id: string; vrm: string; code: string; date: string }> | null>(null);
@@ -1393,6 +1486,25 @@ export default function App() {
   const [editingResolvedVoucherCode, setEditingResolvedVoucherCode] = useState<string>("");
   const [isEditModalOpen, setIsEditModalOpen] = useState<boolean>(false);
   const [isPreviewCardOpen, setIsPreviewCardOpen] = useState<boolean>(false);
+
+  const isUnmountedRef = useRef(false);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    isUnmountedRef.current = false;
+    return () => {
+      isUnmountedRef.current = true;
+      if (toastTimerRef.current) {
+        clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = null;
+      }
+      if (pendingRefreshTimerRef.current) {
+        clearTimeout(pendingRefreshTimerRef.current);
+        pendingRefreshTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -1405,9 +1517,15 @@ export default function App() {
   }, [isPreviewCardOpen]);
 
   const showToast = useCallback((message: string, type: "success" | "info" | "warning" | "error" = "success", actionLabel?: string, onAction?: () => void) => {
+    if (isUnmountedRef.current) return;
     setSyncToast({ message, type, actionLabel, onAction });
-    setTimeout(() => {
-      setSyncToast(prev => prev?.message === message ? null : prev);
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = setTimeout(() => {
+      if (!isUnmountedRef.current) {
+        setSyncToast(prev => prev?.message === message ? null : prev);
+      }
     }, 6000);
   }, []);
 
@@ -1418,10 +1536,26 @@ export default function App() {
         showToast(e.detail.message, e.detail.type || "warning");
       }
     };
+    const handleSyncError = (e: Event) => {
+      if (isUnmountedRef.current || storageModeRef.current !== "cloud") return;
+      const detail = (e as CustomEvent<CloudSyncErrorDetail>)?.detail;
+      if (detail?.message) {
+        setCloudSyncError(detail.message);
+      }
+    };
+    const handleSyncRecovered = () => {
+      if (!isUnmountedRef.current) {
+        setCloudSyncError(null);
+      }
+    };
     window.addEventListener('app-toast', handleAppToast);
+    window.addEventListener('supabase-sync-error', handleSyncError);
+    window.addEventListener('supabase-sync-recovered', handleSyncRecovered);
     return () => {
       delete (window as any).__showToast;
       window.removeEventListener('app-toast', handleAppToast);
+      window.removeEventListener('supabase-sync-error', handleSyncError);
+      window.removeEventListener('supabase-sync-recovered', handleSyncRecovered);
     };
   }, [showToast]);
 
@@ -1584,7 +1718,31 @@ export default function App() {
         databaseRef.current = nextDb;
         safeLocalStorage.setItem("concessions_permit_db", JSON.stringify(nextDb));
         if (storageModeRef.current === "cloud" && isSupabaseConfigured() && updatedRecordToSync) {
-          updatePermitInSupabase(updatedRecordToSync).catch(e => console.error("Targeted permit sync after replacement send failed:", e));
+          const syncedRec = updatedRecordToSync;
+          updatePermitInSupabase(syncedRec)
+            .then((ok) => {
+              if (!ok) {
+                const errMsg = "Failed to sync replacement permit status to Supabase.";
+                console.error(errMsg);
+                setCloudSyncError(errMsg);
+                showToast(`❌ ${errMsg}`, "error");
+              }
+            })
+            .catch((e) => {
+              console.error("Targeted permit sync after replacement send failed:", e);
+              if (isVoucherCodeConflictError(e)) {
+                const conflictMsg = e instanceof VoucherCodeConflictError
+                  ? e.message
+                  : `Voucher code ${syncedRec.voucherCode || "selected"} was already assigned to another permit. Please refresh and select a different voucher.`;
+                setCloudSyncError(conflictMsg);
+                showToast(conflictMsg, "warning");
+                refreshDatabaseRef.current?.(undefined, false);
+              } else {
+                const errMsg = e?.message || "Failed to sync permit update to Supabase.";
+                setCloudSyncError(errMsg);
+                showToast(`❌ ${errMsg}`, "error");
+              }
+            });
         }
         return nextDb;
       });
@@ -1647,8 +1805,9 @@ export default function App() {
     const currentDb = databaseRef.current || [];
     const targetRecord: CsvPermitRecord | undefined = record || (vrm ? currentDb.find(r => r.vrm && r.vrm.toUpperCase().replace(/\s+/g, "") === vrm.toUpperCase().replace(/\s+/g, "")) : undefined) || (vrm ? { vrm, email } : undefined);
     if (!targetRecord) {
-      console.error("❌ Record not found. Cannot mark as dispatched.");
-      alert("❌ Record not found. Cannot mark as dispatched.");
+      const errMsg = "Record not found. Cannot mark as dispatched.";
+      console.error("❌", errMsg);
+      showToast(`❌ ${errMsg}`, "error");
       return false;
     }
 
@@ -1749,9 +1908,11 @@ export default function App() {
       );
 
       if (!result.success) {
-        console.error("❌ [Supabase Dispatch Write Error]:", result.error);
+        const errMsg = result.error || 'Failed to save dispatch status in database.';
+        console.error("❌ [Supabase Dispatch Write Error]:", errMsg);
         rollbackState();
-        alert(`❌ Database Error: ${result.error || 'Failed to save dispatch status in database.'}`);
+        setCloudSyncError(errMsg);
+        showToast(`❌ Database Error: ${errMsg}`, "error");
         return false;
       }
 
@@ -1767,12 +1928,14 @@ export default function App() {
 
       return true;
     } catch (err: any) {
+      const errMsg = err?.message || 'Unknown database error';
       console.error("❌ [Supabase Dispatch Exception]:", err);
       rollbackState();
-      alert(`❌ Dispatch Exception: ${err.message || 'Unknown database error'}`);
+      setCloudSyncError(errMsg);
+      showToast(`❌ Dispatch Exception: ${errMsg}`, "error");
       return false;
     }
-  }, [currentUserName]);
+  }, [currentUserName, showToast]);
 
   // 🔥 UNMARK DISPATCH HANDLER: Removes from Supabase and updates state
   const unmarkAsDispatched = useCallback(async (vrm?: string, email?: string, record?: CsvPermitRecord): Promise<boolean> => {
@@ -1781,8 +1944,9 @@ export default function App() {
     const currentDb = databaseRef.current || [];
     const targetRecord: CsvPermitRecord | undefined = record || (vrm ? currentDb.find(r => r.vrm && r.vrm.toUpperCase().replace(/\s+/g, "") === vrm.toUpperCase().replace(/\s+/g, "")) : undefined) || (vrm ? { vrm, email } : undefined);
     if (!targetRecord) {
-      console.error("❌ Record not found. Cannot unmark as dispatched.");
-      alert("❌ Record not found. Cannot unmark as dispatched.");
+      const errMsg = "Record not found. Cannot unmark as dispatched.";
+      console.error("❌", errMsg);
+      showToast(`❌ ${errMsg}`, "error");
       return false;
     }
 
@@ -1851,9 +2015,11 @@ export default function App() {
     try {
       const result = await unmarkRecordAsDispatched(targetRecord);
       if (!result.success) {
-        console.error("❌ [Supabase Unmark Error]:", result.error);
+        const errMsg = result.error || 'Failed to remove dispatch status.';
+        console.error("❌ [Supabase Unmark Error]:", errMsg);
         rollbackState();
-        alert(`❌ Database Error: ${result.error || 'Failed to remove dispatch status.'}`);
+        setCloudSyncError(errMsg);
+        showToast(`❌ Database Error: ${errMsg}`, "error");
         return false;
       }
 
@@ -1863,17 +2029,23 @@ export default function App() {
       // Do NOT run immediate background refreshes that could overwrite local Unsend overrides.
       return true;
     } catch (err: any) {
+      const errMsg = err?.message || 'Failed to remove dispatch status.';
       console.error("❌ [Supabase Unmark Exception]:", err);
       rollbackState();
+      setCloudSyncError(errMsg);
+      showToast(`❌ Database Error: ${errMsg}`, "error");
       return false;
     }
-  }, []);
+  }, [showToast]);
 
   const clearDispatchedHistory = async () => {
     if (isSupabaseConfigured()) {
       const clearedOk = await clearSupabaseDispatches();
       if (!clearedOk) {
-        alert("❌ Database Error: Failed to clear dispatch history in Supabase.");
+        const errMsg = "Failed to clear dispatch history in Supabase.";
+        console.error("❌", errMsg);
+        setCloudSyncError(errMsg);
+        showToast(`❌ Database Error: ${errMsg}`, "error");
         return;
       }
     }
@@ -1916,7 +2088,7 @@ export default function App() {
 
   // ⚡ Lightweight helper: Refreshes ONLY dispatched keys from Supabase without refetching permits or vouchers
   const refreshDispatchedKeysOnly = async () => {
-    if (!isSupabaseConfigured()) return;
+    if (!isSupabaseConfigured() || !authSessionRef.current) return;
     try {
       const dbDispatchedData = await fetchDispatchedFromSupabase();
       if (dbDispatchedData && dbDispatchedData.dispatchedKeys) {
@@ -1960,14 +2132,19 @@ export default function App() {
           setDispatchBy(filteredDispatchBy);
           safeLocalStorage.setItem("concessions_dispatch_by", JSON.stringify(filteredDispatchBy));
         }
+      } else {
+        const errMsg = "Failed to refresh dispatched status from Supabase.";
+        console.error(errMsg);
+        setCloudSyncError(errMsg);
       }
-    } catch (err) {
-      console.warn("Dispatched keys background sync error:", err);
+    } catch (err: any) {
+      console.error("Dispatched keys background sync error:", err);
+      setCloudSyncError(err?.message || "Dispatched status background sync failed.");
     }
   };
 
   // 🔥 FIX: refreshDatabase - loads dispatched keys from Supabase without stale state closures
-  const refreshDatabase = useCallback(async (overrideFilter?: '7days' | '30days' | 'all', silent: boolean = false) => {
+  const refreshDatabase = useCallback(async (overrideFilter?: '7days' | '30days' | 'all', silent: boolean = false): Promise<boolean> => {
     // If in Offline Local Storage mode, do NOT perform network calls
     if (storageModeRef.current === "offline") {
       const localDbStr = safeLocalStorage.getItem("concessions_permit_db");
@@ -1984,7 +2161,9 @@ export default function App() {
           setDatabase(reconciled);
           setTotalRecordsCount(reconciled.length);
           lastOfflineDbRawRef.current = localDbStr;
-        } catch (e) {}
+        } catch (e) {
+          console.warn("Failed to parse cached offline permit database:", e);
+        }
       }
       if (localVouchersStr) {
         try {
@@ -1999,7 +2178,9 @@ export default function App() {
             vouchersDatabaseRef.current = normalized;
             setVouchersDatabase(normalized);
           }
-        } catch (e) {}
+        } catch (e) {
+          console.warn("Failed to parse cached offline vouchers database:", e);
+        }
       }
       if (localDispatchedStr) {
         try {
@@ -2008,7 +2189,9 @@ export default function App() {
             dispatchedKeysRef.current = parsed;
             setDispatchedKeys(parsed);
           }
-        } catch (e) {}
+        } catch (e) {
+          console.warn("Failed to parse cached offline dispatched keys:", e);
+        }
       }
       if (localDatesStr) {
         try {
@@ -2017,7 +2200,9 @@ export default function App() {
             dispatchDatesRef.current = parsed;
             setDispatchDates(parsed);
           }
-        } catch (e) {}
+        } catch (e) {
+          console.warn("Failed to parse cached offline dispatch dates:", e);
+        }
       }
       if (localByStr) {
         try {
@@ -2026,16 +2211,18 @@ export default function App() {
             dispatchByRef.current = parsed;
             setDispatchBy(parsed);
           }
-        } catch (e) {}
+        } catch (e) {
+          console.warn("Failed to parse cached offline dispatch-by map:", e);
+        }
       }
-      return;
+      return true;
     }
 
-    if (!isSupabaseConfigured()) return;
+    if (!isSupabaseConfigured() || !authSessionRef.current) return false;
 
     if (refreshInFlightRef.current) {
       refreshPendingRef.current = true;
-      return;
+      return true;
     }
     refreshInFlightRef.current = true;
     const reqId = ++refreshRequestIdRef.current;
@@ -2054,7 +2241,7 @@ export default function App() {
         fetchDispatchedFromSupabase()
       ]);
 
-      if (reqId !== refreshRequestIdRef.current) return;
+      if (reqId !== refreshRequestIdRef.current || (isSupabaseConfigured() && !authSessionRef.current)) return true;
 
       if (dbPermits) {
         const currentDb = databaseRef.current;
@@ -2241,17 +2428,41 @@ export default function App() {
           safeLocalStorage.setItem("concessions_dispatch_by", JSON.stringify(filteredDispatchBy));
         }
       }
-    } catch (err) {
-      console.warn("Real-time database fetch error:", err);
+
+      if (dbPermits === null || dbVouchers === null || dbDispatchedData === null) {
+        const failedParts = [
+          dbPermits === null && "permits",
+          dbVouchers === null && "vouchers",
+          dbDispatchedData === null && "dispatched history"
+        ].filter(Boolean).join(", ");
+        const errMsg = `Failed to load ${failedParts} from Supabase.`;
+        console.error(errMsg);
+        setCloudSyncError(errMsg);
+        return false;
+      }
+
+      setCloudSyncError(null);
+      return true;
+    } catch (err: any) {
+      console.error("Real-time database fetch error:", err);
+      if (!isSupabaseConfigured() || authSessionRef.current) {
+        setCloudSyncError(err?.message || "Failed to synchronize database with Supabase.");
+      }
+      return false;
     } finally {
       refreshInFlightRef.current = false;
-      if (!silent) {
+      if (!silent && !isUnmountedRef.current) {
         setIsLoadingHistory(false);
       }
-      if (refreshPendingRef.current) {
+      if (refreshPendingRef.current && !isUnmountedRef.current && (!isSupabaseConfigured() || Boolean(authSessionRef.current))) {
         refreshPendingRef.current = false;
-        setTimeout(() => {
-          refreshDatabaseRef.current?.(overrideFilter, silent);
+        if (pendingRefreshTimerRef.current) {
+          clearTimeout(pendingRefreshTimerRef.current);
+        }
+        pendingRefreshTimerRef.current = setTimeout(() => {
+          if (!isUnmountedRef.current && (!isSupabaseConfigured() || Boolean(authSessionRef.current))) {
+            refreshDatabaseRef.current?.(overrideFilter, silent);
+          }
         }, 50);
       }
     }
@@ -2263,10 +2474,16 @@ export default function App() {
     if (storageModeRef.current !== "cloud") return;
     setIsSyncing(true);
     try {
-      await refreshDatabase(undefined, false);
-      showToast("Database successfully synced with Supabase cloud!", "success");
+      const ok = await refreshDatabase(undefined, false);
+      if (ok) {
+        showToast("Database successfully synced with Supabase cloud!", "success");
+      } else {
+        showToast("Sync failed: Could not retrieve latest data from Supabase.", "error");
+      }
     } catch (err: any) {
-      showToast(`Sync failed: ${err?.message || 'Network error'}`, "error");
+      const errMsg = err?.message || 'Network error';
+      setCloudSyncError(errMsg);
+      showToast(`Sync failed: ${errMsg}`, "error");
     } finally {
       setIsSyncing(false);
     }
@@ -2278,6 +2495,7 @@ export default function App() {
       // Switching from Cloud to Offline
       setStorageMode("offline");
       storageModeRef.current = "offline";
+      setCloudSyncError(null);
       safeLocalStorage.setItem("app_storage_mode", "offline");
       
       // Save current in-memory state to localStorage for offline access
@@ -2319,17 +2537,20 @@ export default function App() {
         let localDates: Record<string, string> = {};
         let localBy: Record<string, string> = {};
 
-        try { if (localPermitsStr) localPermits = JSON.parse(localPermitsStr); } catch (e) {}
-        try { if (localVouchersStr) localVouchers = JSON.parse(localVouchersStr); } catch (e) {}
-        try { if (localDispatchedStr) localDispatchedKeys = JSON.parse(localDispatchedStr); } catch (e) {}
-        try { if (localDatesStr) localDates = JSON.parse(localDatesStr); } catch (e) {}
-        try { if (localByStr) localBy = JSON.parse(localByStr); } catch (e) {}
+        try { if (localPermitsStr) localPermits = JSON.parse(localPermitsStr); } catch (e) { console.warn("Failed to parse offline permits during cloud re-sync:", e); }
+        try { if (localVouchersStr) localVouchers = JSON.parse(localVouchersStr); } catch (e) { console.warn("Failed to parse offline vouchers during cloud re-sync:", e); }
+        try { if (localDispatchedStr) localDispatchedKeys = JSON.parse(localDispatchedStr); } catch (e) { console.warn("Failed to parse offline dispatched keys during cloud re-sync:", e); }
+        try { if (localDatesStr) localDates = JSON.parse(localDatesStr); } catch (e) { console.warn("Failed to parse offline dispatch dates during cloud re-sync:", e); }
+        try { if (localByStr) localBy = JSON.parse(localByStr); } catch (e) { console.warn("Failed to parse offline dispatch-by map during cloud re-sync:", e); }
 
         // 1. Bulk sync local permits to Supabase if any exist, but NEVER overwrite newer cloud records with stale offline records
         if (localPermits.length > 0) {
           const existingCloudPermits = await fetchPermitsFromSupabase({ daysLimit: 365 });
+          if (existingCloudPermits === null) {
+            throw new Error("Could not verify existing cloud permits before re-sync.");
+          }
           const existingCloudKeys = new Set(
-            (existingCloudPermits || []).map(r => getNormalizedPermitKey(r)).filter(Boolean)
+            existingCloudPermits.map(r => getNormalizedPermitKey(r)).filter(Boolean)
           );
 
           const brandNewLocalPermits = localPermits.filter(r => {
@@ -2338,52 +2559,76 @@ export default function App() {
           });
 
           if (brandNewLocalPermits.length > 0) {
-            await syncPermitsToSupabase(brandNewLocalPermits, false);
+            const permitsOk = await syncPermitsToSupabase(brandNewLocalPermits, false);
+            if (!permitsOk) {
+              throw new Error("Failed to sync offline permits to Supabase.");
+            }
           }
         }
 
         // 2. Bulk sync local vouchers to Supabase if any exist
         if (localVouchers.length > 0) {
-          await syncVouchersToSupabase(localVouchers, false);
+          const vouchersOk = await syncVouchersToSupabase(localVouchers, false);
+          if (!vouchersOk) {
+            throw new Error("Failed to sync offline vouchers to Supabase.");
+          }
         }
 
         // 3. Bulk sync local dispatched keys to Supabase
         if (localDispatchedKeys.length > 0) {
           const itemsToSync = localDispatchedKeys.map(k => ({
             key: k,
-            dispatchedDate: localDates[k] || getTodayISO(),
-            dispatchedBy: localBy[k] || currentUserName || 'System User'
+            date: localDates[k] || getTodayISO(),
+            by: localBy[k] || currentUserName || 'System User'
           }));
-          await bulkSyncDispatchedToSupabase(itemsToSync);
+          const dispatchedOk = await bulkSyncDispatchedToSupabase(itemsToSync);
+          if (!dispatchedOk) {
+            throw new Error("Failed to sync offline dispatched history to Supabase.");
+          }
         }
 
         // 4. Refresh full state from cloud
-        await refreshDatabase(undefined, false);
+        const refreshedOk = await refreshDatabase(undefined, false);
+        if (!refreshedOk) {
+          throw new Error("Could not refresh authoritative state from Supabase.");
+        }
         showToast("Auto-sync complete! All offline records updated to Supabase Cloud.", "success");
       } catch (syncErr: any) {
         console.error("Auto-re-sync error:", syncErr);
-        showToast(`Auto-sync warning: ${syncErr?.message || 'Could not sync all records'}`, "warning");
+        if (isVoucherCodeConflictError(syncErr)) {
+          setCloudSyncError(syncErr.message);
+          showToast(syncErr.message, "warning");
+          await refreshDatabase(undefined, false);
+        } else {
+          const errMsg = syncErr?.message || 'Could not sync all records';
+          setCloudSyncError(errMsg);
+          showToast(`Auto-sync failed: ${errMsg}`, "error");
+        }
       } finally {
         setIsSyncing(false);
       }
     }
   }, [currentUserName, refreshDatabase, showToast]);
 
-  const handlePurgeCorruptedKeys = useCallback(async () => {
+  const handlePurgeCorruptedKeys = useCallback(async (): Promise<boolean> => {
     if (isSupabaseConfigured()) {
       const { count } = await cleanupCorruptedDispatchedKeys();
       console.log(`[Purge Keys] Cleaned ${count} corrupted collision keys`);
     }
-    await refreshDatabase();
+    return await refreshDatabase();
   }, [refreshDatabase]);
 
   const handleCleanDatabase = useCallback(async () => {
     showToast("Cleaning database...", "info");
     try {
-      await handlePurgeCorruptedKeys();
-      showToast("Database cleaned and synchronized successfully!", "success");
+      const ok = await handlePurgeCorruptedKeys();
+      if (ok) {
+        showToast("Database cleaned and synchronized successfully!", "success");
+      } else {
+        showToast("Database cleanup finished with sync errors.", "error");
+      }
     } catch (e: any) {
-      console.warn("Failed to clean database:", e);
+      console.error("Failed to clean database:", e);
       showToast("Failed to clean database.", "error");
     }
   }, [handlePurgeCorruptedKeys, showToast]);
@@ -2430,10 +2675,13 @@ export default function App() {
   }, [database, hasFullHistoryLoaded, customVouchers, showToast]);
 
   useEffect(() => {
+    let isCancelled = false;
     let unsubscribe: (() => void) | null = null;
     let pollInterval: ReturnType<typeof setInterval> | null = null;
 
-
+    if (isSupabaseConfigured() && !isAuthenticated) {
+      return;
+    }
 
     const initAndFetch = async () => {
       // If offline mode is active, ensure memory is hydrated and do not connect to Supabase
@@ -2447,7 +2695,9 @@ export default function App() {
               setDatabase(reconciled);
               databaseRef.current = reconciled;
               setTotalRecordsCount(reconciled.length);
-            } catch (e) {}
+            } catch (e) {
+              console.warn("Failed to parse offline permits cache on init:", e);
+            }
           } else {
             const demoData = autoCancelDuplicates(parsePermitCsv(INITIAL_DEMO_CSV));
             setDatabase(demoData);
@@ -2463,12 +2713,18 @@ export default function App() {
       }
 
       await initSupabaseConfig();
-      await hydrateBlocklistFromServer().catch(() => null);
+      if (isCancelled) return;
+      await hydrateBlocklistFromServer().catch((err) => {
+        console.error("Initial blocklist hydration failed:", err);
+        return null;
+      });
+      if (isCancelled) return;
 
       // One-time startup cleanup: remove only the known voucher codes that are
       // not present in the authoritative uploaded Vouchers.csv.
       if (isSupabaseConfigured()) {
         const { cleared } = await clearInvalidVoucherCodes();
+        if (isCancelled) return;
         if (cleared > 0) {
           console.log(`Cleared ${cleared} invalid voucher codes`);
           window.location.reload();
@@ -2492,6 +2748,7 @@ export default function App() {
               databaseRef.current = reconciled;
               setTotalRecordsCount(reconciled.length);
             } catch (e) {
+              console.warn("Failed to parse cached permits; falling back to initial demo data:", e);
               const demoData = autoCancelDuplicates(parsePermitCsv(INITIAL_DEMO_CSV));
               setDatabase(demoData);
               databaseRef.current = demoData;
@@ -2522,20 +2779,24 @@ export default function App() {
               setVouchersDatabase(sanitized);
               vouchersDatabaseRef.current = sanitized;
             }
-          } catch (e) {}
+          } catch (e) {
+            console.warn("Failed to parse cached vouchers on unconfigured fallback:", e);
+          }
         }
         return;
       }
 
       const conn = await checkSupabaseConnection();
+      if (isCancelled) return;
       setIsSupabaseActive(conn.connected);
 
       if (conn.connected) {
         cleanupCorruptedDispatchedKeys().catch(e => console.warn("Cleanup key check failed:", e));
         await refreshDatabase(undefined, false);
+        if (isCancelled) return;
 
         unsubscribe = subscribeToSupabaseChanges(() => {
-          if (storageModeRef.current !== "cloud") return;
+          if (isCancelled || storageModeRef.current !== "cloud") return;
           if (Date.now() - lastUserActionTimestampRef.current < 2500) {
             return;
           }
@@ -2544,13 +2805,14 @@ export default function App() {
 
         // Safety reconciliation poll (5 minutes). Realtime subscriptions + visibilitychange provide instant updates.
         pollInterval = setInterval(() => {
-          if (storageModeRef.current === "cloud" && document.visibilityState === 'visible') {
+          if (!isCancelled && storageModeRef.current === "cloud" && document.visibilityState === 'visible') {
             refreshDatabase(undefined, true);
           }
         }, 300000);
-
-
       } else {
+        if (conn.error) {
+          setCloudSyncError(`Unable to connect to Supabase: ${conn.error}`);
+        }
         if (!databaseRef.current || databaseRef.current.length === 0) {
           const localPermits = safeLocalStorage.getItem("concessions_permit_db");
           if (localPermits) {
@@ -2560,6 +2822,7 @@ export default function App() {
               setDatabase(reconciled);
               databaseRef.current = reconciled;
             } catch (e) {
+              console.warn("Failed to parse cached permits after failed connection:", e);
               setDatabase(autoCancelDuplicates(parsePermitCsv(INITIAL_DEMO_CSV)));
             }
           } else {
@@ -2581,7 +2844,9 @@ export default function App() {
               setVouchersDatabase(sanitized);
               vouchersDatabaseRef.current = sanitized;
             }
-          } catch (e) {}
+          } catch (e) {
+            console.warn("Failed to parse cached vouchers after failed connection:", e);
+          }
         }
       }
       initialSupabaseSyncDone.current = true;
@@ -2590,11 +2855,17 @@ export default function App() {
     initAndFetch();
 
     return () => {
-      if (unsubscribe) unsubscribe();
-      if (pollInterval) clearInterval(pollInterval);
-
+      isCancelled = true;
+      if (unsubscribe) {
+        unsubscribe();
+        unsubscribe = null;
+      }
+      if (pollInterval) {
+        clearInterval(pollInterval);
+        pollInterval = null;
+      }
     };
-  }, [storageMode]);
+  }, [storageMode, isAuthenticated]);
 
   const enrichedDatabase = React.useMemo(() => {
     return enrichRecordsWithVouchers(
@@ -3082,6 +3353,46 @@ export default function App() {
     lastUserActionTimestampRef.current = Date.now();
 
     const currentDb = databaseRef.current || [];
+    const prevDbSnapshot = currentDb.map(item => ({ ...item }));
+    const prevVouchersSnapshot = (vouchersDatabaseRef.current || []).map(v => ({ ...v }));
+    const prevCustomSnapshot = { ...(customVouchersRef.current || {}) };
+    const prevDispatchedSnapshot = [...dispatchedKeysRef.current];
+    const prevUnsentSnapshot = [...unsentKeysRef.current];
+    const prevStoragePermits = safeLocalStorage.getItem("concessions_permit_db");
+    const prevStoragePermitsModified = safeLocalStorage.getItem("concessions_permit_db_last_modified");
+    const prevStorageVouchers = safeLocalStorage.getItem("concessions_vouchers_db");
+    const prevStorageCustom = safeLocalStorage.getItem("concessions_custom_vouchers");
+
+    const rollbackAllSavedChanges = () => {
+      databaseRef.current = prevDbSnapshot;
+      setDatabase(prevDbSnapshot);
+      setTotalRecordsCount(prevDbSnapshot.length);
+
+      vouchersDatabaseRef.current = prevVouchersSnapshot;
+      setVouchersDatabase(prevVouchersSnapshot);
+
+      customVouchersRef.current = prevCustomSnapshot;
+      setCustomVouchers(prevCustomSnapshot);
+
+      dispatchedKeysRef.current = prevDispatchedSnapshot;
+      setDispatchedKeys(prevDispatchedSnapshot);
+
+      unsentKeysRef.current = prevUnsentSnapshot;
+      setUnsentKeys(prevUnsentSnapshot);
+
+      if (prevStoragePermits === null) safeLocalStorage.removeItem("concessions_permit_db");
+      else safeLocalStorage.setItem("concessions_permit_db", prevStoragePermits);
+
+      if (prevStoragePermitsModified === null) safeLocalStorage.removeItem("concessions_permit_db_last_modified");
+      else safeLocalStorage.setItem("concessions_permit_db_last_modified", prevStoragePermitsModified);
+
+      if (prevStorageVouchers === null) safeLocalStorage.removeItem("concessions_vouchers_db");
+      else safeLocalStorage.setItem("concessions_vouchers_db", prevStorageVouchers);
+
+      if (prevStorageCustom === null) safeLocalStorage.removeItem("concessions_custom_vouchers");
+      else safeLocalStorage.setItem("concessions_custom_vouchers", prevStorageCustom);
+    };
+
     const previousRecord = currentDb.find(item => isRecordMatch(item, updatedRecord)) || null;
 
     if (previousRecord) {
@@ -3159,41 +3470,38 @@ export default function App() {
       safeLocalStorage.setItem("concessions_custom_vouchers", JSON.stringify(nextCustom));
     }
 
-    // ⭐ Asynchronous background persistence to Supabase with optimistic rollback on failure (with race safety)
+    // ⭐ Await Supabase persistence so failed saves or 23505 voucher conflicts surface visibly and roll back cleanly
     if (storageModeRef.current === "cloud" && isSupabaseConfigured()) {
       setIsSyncing(true);
-      updatePermitInSupabase(updatedRecord)
-        .then(cloudSuccess => {
-          setIsSyncing(false);
-          if (!cloudSuccess) {
-            throw new Error("Supabase returned false on update");
-          }
-        })
-        .catch(err => {
-          setIsSyncing(false);
-          console.error("Cloud persistence error (optimistic save failed):", err);
-          showToast(`Failed to persist changes to Supabase: ${err?.message || 'Network error'}. Rolling back local change.`, "error");
-
-          // Rollback safety check: ensure current database record still matches updatedRecord before rolling back
-          const activeDb = databaseRef.current || [];
-          const currentItem = activeDb.find(item => isRecordMatch(item, updatedRecord));
-          const currentVoucher = currentItem?.voucherCode || (currentItem as any)?.prePaidCode;
-          const targetVoucher = updatedRecord.voucherCode || (updatedRecord as any)?.prePaidCode;
-
-          if (currentItem && currentVoucher === targetVoucher) {
-            const rollbackDb = activeDb.map(item => {
-              if (isRecordMatch(item, updatedRecord)) {
-                return previousRecord ? { ...previousRecord } : item;
-              }
-              return item;
-            });
-            const sortedRollback = sortRecordsByFormIdDesc(rollbackDb);
-            const reconciledRollback = autoCancelDuplicates(sortedRollback);
-            setDatabase(reconciledRollback);
-            databaseRef.current = reconciledRollback;
-            safeLocalStorage.setItem("concessions_permit_db", JSON.stringify(reconciledRollback));
-          }
-        });
+      try {
+        const cloudSuccess = await updatePermitInSupabase(updatedRecord);
+        if (!cloudSuccess) {
+          throw new Error("Failed to save permit changes to Supabase.");
+        }
+        setCloudSyncError(null);
+      } catch (err: any) {
+        rollbackAllSavedChanges();
+        if (isVoucherCodeConflictError(err)) {
+          const attemptedCode =
+            cleanVoucherCodeValue(
+              updatedRecord.replacementCode || updatedRecord.voucherCode || (updatedRecord as any).prePaidCode || ""
+            ) || "SELECTED";
+          const conflictErr =
+            err instanceof VoucherCodeConflictError ? err : new VoucherCodeConflictError(attemptedCode);
+          console.error("Voucher code conflict (23505) on save:", conflictErr);
+          setCloudSyncError(conflictErr.message);
+          showToast(conflictErr.message, "warning");
+          await refreshDatabase(undefined, false);
+          throw conflictErr;
+        }
+        const errMsg = err?.message || "Failed to persist changes to Supabase.";
+        console.error("Cloud persistence error on permit save:", err);
+        setCloudSyncError(errMsg);
+        showToast(`❌ Failed to persist changes to Supabase: ${errMsg}. Changes rolled back.`, "error");
+        throw err instanceof Error ? err : new Error(errMsg);
+      } finally {
+        setIsSyncing(false);
+      }
     }
 
     // Sync status with dispatch state
@@ -3261,7 +3569,7 @@ export default function App() {
     setIsEditModalOpen(false);
     setEditingRecord(null);
     return true;
-  }, [editingRecord, editingResolvedVoucherCode]);
+  }, [editingRecord, editingResolvedVoucherCode, refreshDatabase, showToast]);
 
   // ⭐ FIXED: reconcile incoming Excel records with the existing database BEFORE duplicate cancellation.
   // This is important when an older record was previously marked CANCELLED but a fresh Excel
@@ -3381,9 +3689,31 @@ export default function App() {
     const nowTimestamp = Date.now();
     safeLocalStorage.setItem("concessions_permit_db_last_modified", String(nowTimestamp));
 
+    let cloudSyncOk = true;
     if (storageModeRef.current === "cloud" && isSupabaseConfigured()) {
-      await syncPermitsToSupabase(sorted, false);
-      await refreshDatabase(undefined, true);
+      try {
+        const syncOk = await syncPermitsToSupabase(sorted, false);
+        if (!syncOk) {
+          cloudSyncOk = false;
+          const msg = "Import saved on this device only. Cloud save failed, please try again.";
+          console.error(msg);
+          setCloudSyncError(msg);
+          showToast(`❌ ${msg}`, "error");
+        } else {
+          await refreshDatabase(undefined, true);
+        }
+      } catch (err: any) {
+        cloudSyncOk = false;
+        if (isVoucherCodeConflictError(err)) {
+          setCloudSyncError(err.message);
+          showToast(err.message, "warning");
+        } else {
+          const msg = "Import saved on this device only. Cloud save failed, please try again.";
+          console.error("Permit upload cloud sync failed:", err);
+          setCloudSyncError(msg);
+          showToast(`❌ ${msg}`, "error");
+        }
+      }
     }
 
     if (processedRecords && processedRecords.length > 0) {
@@ -3404,7 +3734,8 @@ export default function App() {
         voucherCodesText: firstRecord.voucherCode || prev.voucherCodesText || ""
       }));
     }
-  }, [refreshDatabase]);
+    return cloudSyncOk;
+  }, [refreshDatabase, showToast]);
 
   const handleVouchersDatabaseChange = useCallback(async (incomingVouchers: ParsedVoucherData[]) => {
     clearDuplicateCheckCache();
@@ -3459,8 +3790,15 @@ export default function App() {
     }
 
     if (storageModeRef.current === "cloud" && isSupabaseConfigured()) {
-      await syncVouchersToSupabase(merged, false);
-      await refreshDatabase(undefined, true);
+      const syncOk = await syncVouchersToSupabase(merged, false);
+      if (!syncOk) {
+        const msg = "Vouchers saved locally, but failed to sync vouchers to Supabase.";
+        console.error(msg);
+        setCloudSyncError(msg);
+        showToast(`❌ ${msg}`, "error");
+      } else {
+        await refreshDatabase(undefined, true);
+      }
     }
   }, [refreshDatabase, showToast]);
 
@@ -3469,8 +3807,14 @@ export default function App() {
     showToast("Resetting voucher inventory...", "info");
 
     let result = { cleared: 0, error: null as string | null };
-    if (isSupabaseConfigured()) {
+    if (storageModeRef.current === "cloud" && isSupabaseConfigured()) {
       result = await resetVoucherInventory();
+      if (result.error) {
+        console.error("Failed to reset voucher inventory in Supabase:", result.error);
+        setCloudSyncError(result.error);
+        showToast(`❌ Failed to reset vouchers in Supabase: ${result.error}`, "error");
+        return result;
+      }
     }
 
     setVouchersDatabase([]);
@@ -3485,7 +3829,9 @@ export default function App() {
       sessionStorage.removeItem("concessions_vouchers_db");
       sessionStorage.removeItem("vouchers");
       sessionStorage.removeItem("activeCodes");
-    } catch (e) {}
+    } catch (e) {
+      console.warn("Unable to clear voucher sessionStorage entries:", e);
+    }
 
     showToast("Voucher inventory reset to 0.", "success");
     return result;
@@ -3494,6 +3840,10 @@ export default function App() {
   useEffect(() => {
     (window as any).resetVoucherInventory = handleResetVouchers;
     (window as any).clearAllVouchers = handleResetVouchers;
+    return () => {
+      delete (window as any).resetVoucherInventory;
+      delete (window as any).clearAllVouchers;
+    };
   }, [handleResetVouchers]);
 
   const handleClear = useCallback(() => {
@@ -3589,6 +3939,7 @@ export default function App() {
       confirmEmailApi: async () => true,
       revertEmailApi: async () => true,
       updatePermitInSupabase,
+      refreshFromSupabase: () => refreshDatabase(undefined, false),
       markAsDispatched,
       isRecordCurrentlyDispatched: (rec) => checkIsRecordDispatched(rec, dispatchedKeysRef.current, unsentKeysRef.current),
       getDispatchSnapshot: () => ({
@@ -3692,6 +4043,58 @@ export default function App() {
     ).length;
   }, [enrichedDatabase, dispatchedKeys, unsentKeys]);
 
+  const handleSignOut = useCallback(async () => {
+    if (pendingRefreshTimerRef.current) {
+      clearTimeout(pendingRefreshTimerRef.current);
+      pendingRefreshTimerRef.current = null;
+    }
+    refreshPendingRef.current = false;
+    refreshInFlightRef.current = false;
+    initialSupabaseSyncDone.current = false;
+    authSessionRef.current = null;
+    setAuthSession(null);
+    setIsSyncing(false);
+    setIsLoadingHistory(false);
+    setCloudSyncError(null);
+    setIsSupabaseActive(false);
+
+    const client = getSupabaseClient();
+    if (client) {
+      try {
+        await client.auth.signOut();
+      } catch (err) {
+        console.error("Failed to sign out of Supabase:", err);
+      }
+    }
+  }, []);
+
+  if (isSupabaseConfigured() && isAuthChecking) {
+    return (
+      <div className="park-app min-h-screen flex items-center justify-center p-4">
+        <div className="w-full max-w-[400px] rounded-2xl bg-white dark:bg-[#07152b] border border-slate-200 dark:border-[#163657] shadow-xl p-8 flex flex-col items-center text-center">
+          <div className="w-12 h-12 rounded-full bg-blue-600 text-white flex items-center justify-center shadow-md shadow-blue-600/25 mb-4">
+            <Lock className="w-5 h-5" aria-hidden="true" />
+          </div>
+          <p className="text-sm font-medium text-slate-600 dark:text-slate-300">
+            Checking session…
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  if (isSupabaseConfigured() && !authSession) {
+    return (
+      <LoginScreen
+        onSignedIn={(session) => {
+          authSessionRef.current = session;
+          setAuthSession(session);
+          setIsAuthChecking(false);
+        }}
+      />
+    );
+  }
+
   return (
     <div className="park-app" id="print-root-container">
       <style>{`@media print { body { background:#fff !important; } .no-print, .data-sidebar, .form-panel, .dispatch-panel, .park-view-tabs { display:none !important; } #print-card-wrapper { display:block !important; position:fixed !important; inset:0 !important; margin:auto !important; width:370px !important; height:max-content !important; } #print-card-content { box-shadow:none !important; } }`}</style>
@@ -3787,6 +4190,38 @@ export default function App() {
 
       {activeTab === "dispatcher" && (
         <main className="w-full flex flex-col gap-4">
+          {cloudSyncError && storageMode === "cloud" && (
+            <div
+              role="alert"
+              className="no-print mx-auto w-full max-w-[1600px] px-4 py-2.5 rounded-xl border border-amber-300 dark:border-amber-700/60 bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200 flex items-center justify-between gap-3 text-xs font-medium shadow-xs"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                <span className="truncate">
+                  Cloud sync issue: {cloudSyncError}
+                </span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleManualSync}
+                  disabled={isSyncing}
+                  className="px-2.5 py-1 rounded-md bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white font-semibold cursor-pointer transition-colors"
+                >
+                  {isSyncing ? "Syncing..." : "Retry Sync"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCloudSyncError(null)}
+                  className="p-1 rounded-md text-amber-700 dark:text-amber-300 hover:bg-amber-200/50 dark:hover:bg-amber-900/50 cursor-pointer"
+                  title="Dismiss sync warning"
+                  aria-label="Dismiss sync warning"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
           <CsvDatabasePanel
             ref={csvPanelRef}
             database={enrichedDatabase}
@@ -3837,6 +4272,8 @@ export default function App() {
             onEditRecord={handleEditRecord}
             onSaveRecord={handleSaveRecord}
             onPreviewRecord={handlePreviewRecord}
+            userEmail={authSession?.user?.email ?? null}
+            onSignOut={isSupabaseConfigured() ? handleSignOut : undefined}
           />
 
           <HiddenPermitCardEngine

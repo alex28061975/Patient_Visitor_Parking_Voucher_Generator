@@ -60,7 +60,7 @@ import {
 interface CsvDatabasePanelProps {
   database: CsvPermitRecord[];
   totalRecordsCount?: number;
-  onDatabaseChange: (records: CsvPermitRecord[]) => void;
+  onDatabaseChange: (records: CsvPermitRecord[]) => Promise<boolean | void> | boolean | void;
   vouchersDatabase: ParsedVoucherData[];
   onVouchersDatabaseChange: (vouchers: ParsedVoucherData[]) => void;
   onSelectRecord?: (record: CsvPermitRecord) => void;
@@ -252,7 +252,7 @@ export const CsvDatabasePanel = React.memo(forwardRef<CsvDatabasePanelHandle, Cs
       }
     };
 
-    reader.onload = (event) => {
+    reader.onload = async (event) => {
       try {
         updateProgress(90);
         const arrayBuffer = event.target?.result as ArrayBuffer;
@@ -268,15 +268,17 @@ export const CsvDatabasePanel = React.memo(forwardRef<CsvDatabasePanelHandle, Cs
         }
 
         const sorted = sortRecordsByFormIdDesc(records);
-        onDatabaseChange(sorted);
+        const syncOk = await onDatabaseChange(sorted);
         setUploadedFileName(file.name);
         safeLocalStorage.setItem("concessions_uploaded_file_name", file.name);
         updateProgress(100);
         setTimeout(hideLoading, 350);
-        setFeedbackMsg({
-          type: "success",
-          text: `Processed ${sorted.length} records. Database appended/updated successfully!`
-        });
+        if (syncOk !== false) {
+          setFeedbackMsg({
+            type: "success",
+            text: `Processed ${sorted.length} records. Database appended/updated successfully!`
+          });
+        }
       } catch (e: any) {
         hideLoading();
         setFeedbackMsg({

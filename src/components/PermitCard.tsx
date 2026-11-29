@@ -159,6 +159,7 @@ function PermitCardInner({
   const [downloadStatus, setDownloadStatus] = useState<"idle" | "success">("idle");
   const [showUnsendConfirm, setShowUnsendConfirm] = useState<boolean>(false);
   const cardRef = useRef<HTMLDivElement>(null);
+  const lastQrPayloadRef = useRef<string>("");
 
   const [batchDownloadProgress, setBatchDownloadProgress] = useState<number | null>(null);
   const [batchDownloadType, setBatchDownloadType] = useState<"qr" | "card" | null>(null);

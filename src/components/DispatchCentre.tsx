@@ -28,7 +28,8 @@ import {
   Eye,
   User,
   TrendingUp,
-  Hourglass
+  Hourglass,
+  LogOut
 } from "lucide-react";
 import { 
   CsvPermitRecord, 
@@ -122,6 +123,8 @@ interface DispatchCentreProps {
   onResendRecord?: (record: CsvPermitRecord, clipboardSession?: ClipboardWriteSession) => Promise<void> | void;
   onPreviewRecord?: (record: CsvPermitRecord) => void;
   emailTracking?: Record<string, { status: "SENT"; sentAt?: string; trackingId?: string }>;
+  userEmail?: string | null;
+  onSignOut?: () => void;
 }
 
 const formatDate = (dateStr?: any) => {
@@ -183,24 +186,12 @@ export function computeAverageCodesPerDay({
   if (!database || database.length === 0 || periodDays <= 0) return 0;
 
   const now = referenceDate ? new Date(referenceDate.getTime()) : new Date();
-  const windowStartMs = new Date(
-    now.getFullYear(),
-    now.getMonth(),
-    now.getDate() - (periodDays - 1),
-    0,
-    0,
-    0,
-    0
-  ).getTime();
-  const windowEndMs = new Date(
-    now.getFullYear(),
-    now.getMonth(),
-    now.getDate(),
-    23,
-    59,
-    59,
-    999
-  ).getTime();
+  // Window ends at the end of yesterday
+  const windowEnd = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 23, 59, 59, 999);
+  // Window starts at the start of the day N days before today (where N = periodDays)
+  const windowStart = new Date(now.getFullYear(), now.getMonth(), now.getDate() - periodDays, 0, 0, 0, 0);
+  const windowStartMs = windowStart.getTime();
+  const windowEndMs = windowEnd.getTime();
 
   let totalCodesUsed = 0;
 
@@ -247,11 +238,7 @@ export function computeAverageCodesPerDay({
       isValidUsedVoucherCode(rec.voucherCode) ||
       isValidUsedVoucherCode(rec.prePaidCode) ||
       isValidUsedVoucherCode(rec.voucherCodesText) ||
-      isValidUsedVoucherCode(customCodeRaw) ||
-      isValidUsedVoucherCode(rec.qrCode) ||
-      isValidUsedVoucherCode(rec.serialNumber) ||
-      isValidUsedVoucherCode(rec.voucher) ||
-      isValidUsedVoucherCode(rec.code);
+      isValidUsedVoucherCode(customCodeRaw);
 
     if (!primaryCode) continue;
 
@@ -428,7 +415,9 @@ function DispatchCentreComponent({
   onEditRecord,
   onResendRecord,
   onPreviewRecord,
-  emailTracking = {}
+  emailTracking = {},
+  userEmail,
+  onSignOut
 }: DispatchCentreProps) {
   const HEADER_BOX = "inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md text-xs font-mono font-semibold leading-none whitespace-nowrap bg-slate-100 dark:bg-[#07152b] border border-slate-200 dark:border-[#132A4A] text-slate-800 dark:text-slate-200";
   const isControlled = searchQueryProp !== undefined;
@@ -949,10 +938,22 @@ function DispatchCentreComponent({
 
     try {
       await onSaveRecord?.(updatedRecord);
-    } catch (err) {
+    } catch (err: any) {
       console.error("Failed to save replacement record:", err);
-      setAssignmentError("Failed to save replacement code");
-      setTimeout(() => setAssignmentError(null), 4000);
+      setSelectedRowRecord(currentRec);
+      if (draftKey) {
+        setReplacementDraftsByRecord(prev => {
+          const next = { ...prev };
+          if (previousDraft) {
+            next[draftKey] = previousDraft;
+          } else {
+            delete next[draftKey];
+          }
+          return next;
+        });
+      }
+      setAssignmentError(err?.message || "Failed to save replacement code");
+      setTimeout(() => setAssignmentError(null), 6000);
     } finally {
       setIsReplacingCode(false);
     }
@@ -2037,6 +2038,35 @@ function DispatchCentreComponent({
                 </span>
               );
             })()}
+
+            {onSignOut && (
+              <>
+                {userEmail && (
+                  <span
+                    className="text-xs text-slate-500 dark:text-slate-400 truncate max-w-[180px]"
+                    title={userEmail}
+                  >
+                    {userEmail}
+                  </span>
+                )}
+                <span
+                  role="button"
+                  tabIndex={0}
+                  onClick={onSignOut}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      onSignOut();
+                    }
+                  }}
+                  title={userEmail ? `Sign out (${userEmail})` : "Sign out"}
+                  className={`${HEADER_BOX} hover:border-rose-500 dark:hover:border-rose-500 hover:text-rose-600 dark:hover:text-rose-400 active:translate-y-[1px] transition-colors cursor-pointer shrink-0 select-none`}
+                >
+                  <LogOut size={14} className="shrink-0" aria-hidden="true" />
+                  <span>Sign out</span>
+                </span>
+              </>
+            )}
           </div>
         </div>
 

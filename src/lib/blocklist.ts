@@ -1,5 +1,5 @@
 import { safeLocalStorage } from "../utils/safeLocalStorage";
-import { getSupabaseClient, isMissingSupabaseSchemaError } from "./supabase";
+import { getSupabaseClient, isMissingSupabaseSchemaError, reportCloudSyncError } from "./supabase";
 
 export interface BlocklistItem {
   id: string;
@@ -78,10 +78,12 @@ function writeLocalBlocklist(items: BlocklistItem[]): BlocklistItem[] {
   cachedBlocklistRaw = serialized;
   cachedBlocklistItems = normalized;
   safeLocalStorage.setItem(BLOCKLIST_STORAGE_KEY, serialized);
-  if (typeof window !== "undefined") {
+  if (typeof window !== "undefined" && typeof window.dispatchEvent === "function" && typeof CustomEvent === "function") {
     try {
       window.dispatchEvent(new CustomEvent("blocklist_updated", { detail: normalized }));
-    } catch {}
+    } catch (err) {
+      console.warn("Failed to dispatch blocklist_updated event:", err);
+    }
   }
   return normalized;
 }
@@ -139,10 +141,12 @@ function recordBlocklistSyncSuccess() {
     error: null,
     lastSyncedAt: new Date().toISOString()
   };
-  if (typeof window !== "undefined") {
+  if (typeof window !== "undefined" && typeof window.dispatchEvent === "function" && typeof CustomEvent === "function") {
     try {
       window.dispatchEvent(new CustomEvent("blocklist_sync_updated", { detail: { ...blocklistSyncStatus } }));
-    } catch {}
+    } catch (err) {
+      console.warn("Failed to dispatch blocklist_sync_updated event:", err);
+    }
   }
 }
 
@@ -154,7 +158,7 @@ function recordBlocklistSyncFailure(errorMessage: string) {
     error: errorMessage,
     lastSyncedAt: blocklistSyncStatus.lastSyncedAt
   };
-  if (typeof window !== "undefined") {
+  if (typeof window !== "undefined" && typeof window.dispatchEvent === "function" && typeof CustomEvent === "function") {
     try {
       window.dispatchEvent(new CustomEvent("blocklist_sync_error", { detail: { ...blocklistSyncStatus } }));
       if (!wasAlreadyStale) {
@@ -165,7 +169,9 @@ function recordBlocklistSyncFailure(errorMessage: string) {
           }
         }));
       }
-    } catch {}
+    } catch (err) {
+      console.warn("Failed to dispatch blocklist sync failure event:", err);
+    }
   }
 }
 
@@ -199,6 +205,7 @@ function isBlocklistUnavailableError(err: any): boolean {
   );
 }
 
+
 export async function hydrateBlocklistFromServer(): Promise<BlocklistItem[] | null> {
   const client = getSupabaseClient();
   if (!client) {
@@ -214,8 +221,9 @@ export async function hydrateBlocklistFromServer(): Promise<BlocklistItem[] | nu
         recordBlocklistSyncSuccess();
         return writeLocalBlocklist(getBlocklist());
       }
-      console.warn("Failed to hydrate blocklist from Supabase:", error.message);
+      console.error("Failed to hydrate blocklist from Supabase:", error);
       recordBlocklistSyncFailure(error.message);
+      reportCloudSyncError("hydrateBlocklist", error);
       return null;
     }
 
@@ -225,7 +233,10 @@ export async function hydrateBlocklistFromServer(): Promise<BlocklistItem[] | nu
       return writeLocalBlocklist(mapped);
     }
 
-    recordBlocklistSyncFailure("Invalid blocklist response from Supabase");
+    const invalidMsg = "Invalid blocklist response from Supabase";
+    console.error(invalidMsg);
+    recordBlocklistSyncFailure(invalidMsg);
+    reportCloudSyncError("hydrateBlocklist", invalidMsg);
     return null;
   } catch (e: any) {
     if (isBlocklistUnavailableError(e)) {
@@ -233,8 +244,9 @@ export async function hydrateBlocklistFromServer(): Promise<BlocklistItem[] | nu
       return writeLocalBlocklist(getBlocklist());
     }
     const errMsg = e?.message || "Network request failed";
-    console.warn("Failed to hydrate blocklist from Supabase:", e);
+    console.error("Failed to hydrate blocklist from Supabase:", e);
     recordBlocklistSyncFailure(errMsg);
+    reportCloudSyncError("hydrateBlocklist", e);
     return null;
   }
 }
@@ -282,14 +294,18 @@ export async function saveBlocklist(items: BlocklistItem[]): Promise<BlocklistIt
             recordBlocklistSyncSuccess();
             return writeLocalBlocklist(normalized);
           }
+          console.error("Failed to upsert blocklist entries in Supabase:", upsertErr);
           recordBlocklistSyncFailure(upsertErr.message);
+          reportCloudSyncError("saveBlocklist", upsertErr);
           throw new Error(upsertErr.message);
         }
         recordBlocklistSyncSuccess();
         return writeLocalBlocklist(normalized);
       }
 
+      console.error("Failed to replace blocklist via Supabase RPC:", rpcErr);
       recordBlocklistSyncFailure(rpcErr.message || "Failed to replace blocklist");
+      reportCloudSyncError("saveBlocklist", rpcErr);
       throw new Error(rpcErr.message || "Failed to replace blocklist");
     }
 
@@ -305,7 +321,9 @@ export async function saveBlocklist(items: BlocklistItem[]): Promise<BlocklistIt
       return writeLocalBlocklist(normalized);
     }
     const errMsg = err?.message || "Failed to save blocklist to Supabase";
+    console.error("Failed to save blocklist to Supabase:", err);
     recordBlocklistSyncFailure(errMsg);
+    reportCloudSyncError("saveBlocklist", err);
     throw err instanceof Error ? err : new Error(errMsg);
   }
 }

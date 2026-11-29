@@ -67,14 +67,14 @@ describe('Avg/day voucher usage calculation', () => {
 
   it('matches hand-counted totals across 7d, 14d, and 30d with replacements, exclusions, and date fallbacks', () => {
     const records: CsvPermitRecord[] = [
-      // #1: Dispatched today via dispatchedAt, 1 code -> inside 7d, 14d, 30d (count = 1)
+      // #1: Dispatched on 2026-11-25 via dispatchedAt, 1 code -> inside 7d, 14d, 30d (count = 1)
       makePermit({
         formId: '201',
         vrm: 'AA11AAA',
         dateRequired: '2026-11-02',
         voucherCode: 'CODE_201',
         isDispatched: true,
-        dispatchedAt: '2026-11-27 09:30:00',
+        dispatchedAt: '2026-11-25 09:30:00',
         completionTime: '2026-11-01 08:00:00' // older submission date, dispatchedAt wins
       }),
       // #2: Dispatched on start boundary of 7d window (2026-11-21), replacement resent -> 2 codes (original + replacement)
@@ -239,16 +239,18 @@ describe('Avg/day voucher usage calculation', () => {
 
     const now = new Date();
     const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+    const yesterdayIso = `${yesterday.getFullYear()}-${String(yesterday.getMonth() + 1).padStart(2, '0')}-${String(yesterday.getDate()).padStart(2, '0')}`;
     const dbRecords: CsvPermitRecord[] = Array.from({ length: 7 }, (_, idx) =>
       makePermit({
         formId: String(500 + idx),
         vrm: `AB1${idx}CDE`,
-        dateRequired: todayIso,
+        dateRequired: yesterdayIso,
         hospital: idx < 4 ? 'Newham Hospital' : 'Whipps Cross Hospital',
         ward: idx < 4 ? 'Maternity' : 'Acorn Ward',
         voucherCode: `CODE_50${idx}`,
         isDispatched: true,
-        dispatchedAt: `${todayIso} 10:00:00`
+        dispatchedAt: `${yesterdayIso} 10:00:00`
       })
     );
 

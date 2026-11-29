@@ -9,12 +9,18 @@ const getEnvVar = (key: string): string | undefined => {
     if (typeof import.meta !== 'undefined' && import.meta.env && import.meta.env[key]) {
       return import.meta.env[key];
     }
-  } catch {}
+  } catch {
+    // Non-ESM or non-Vite runtime: import.meta.env unavailable; fall through to process.env.
+    return typeof process !== 'undefined' && process.env ? process.env[key] : undefined;
+  }
   try {
     if (typeof process !== 'undefined' && process.env && process.env[key]) {
       return process.env[key];
     }
-  } catch {}
+  } catch {
+    // Browser runtime without process polyfill; fall through to window/default config.
+    return undefined;
+  }
   return undefined;
 };
 
@@ -72,6 +78,81 @@ export function isMissingSupabaseSchemaError(err: any): boolean {
   );
 }
 
+export class VoucherCodeConflictError extends Error {
+  readonly code = '23505';
+  readonly voucherCode: string;
+
+  constructor(voucherCode: string, message?: string) {
+    const cleanCode = String(voucherCode || '').trim().toUpperCase() || 'SELECTED';
+    super(
+      message ||
+        `Voucher code ${cleanCode} was already assigned to another permit. Please refresh and select a different voucher.`
+    );
+    this.name = 'VoucherCodeConflictError';
+    this.voucherCode = cleanCode;
+  }
+}
+
+export function isVoucherCodeConflictError(err: any): boolean {
+  if (!err) return false;
+  if (err instanceof VoucherCodeConflictError) return true;
+  const code = String(err.code || '').trim();
+  const msg = String(err.message || '').toLowerCase();
+  const details = String(err.details || '').toLowerCase();
+  const hint = String(err.hint || '').toLowerCase();
+  const combined = `${msg} ${details} ${hint}`;
+  if (code === '23505') {
+    if (combined.includes('idx_permits_voucher_code_unique') || combined.includes('voucher_code')) {
+      return true;
+    }
+    return !combined.includes('permits_pkey');
+  }
+  return (
+    combined.includes('idx_permits_voucher_code_unique') ||
+    (combined.includes('duplicate key') && combined.includes('voucher_code'))
+  );
+}
+
+export interface CloudSyncErrorDetail {
+  operation: string;
+  message: string;
+  code?: string;
+  isConflict?: boolean;
+  timestamp: string;
+}
+
+export function reportCloudSyncError(operation: string, err: any, isConflict: boolean = false): void {
+  const message =
+    typeof err === 'string'
+      ? err
+      : err?.message || err?.details || 'Database synchronization error';
+  const code = err?.code ? String(err.code) : undefined;
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+    try {
+      const detail: CloudSyncErrorDetail = {
+        operation,
+        message,
+        code,
+        isConflict,
+        timestamp: new Date().toISOString()
+      };
+      window.dispatchEvent(new CustomEvent('supabase-sync-error', { detail }));
+    } catch (dispatchErr) {
+      console.warn('Unable to dispatch supabase-sync-error event:', dispatchErr);
+    }
+  }
+}
+
+export function reportCloudSyncRecovered(operation: string): void {
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+    try {
+      window.dispatchEvent(new CustomEvent('supabase-sync-recovered', { detail: { operation } }));
+    } catch (dispatchErr) {
+      console.warn('Unable to dispatch supabase-sync-recovered event:', dispatchErr);
+    }
+  }
+}
+
 export const initSupabaseConfig = async (): Promise<boolean> => {
   return isSupabaseConfigured();
 };
@@ -98,8 +179,8 @@ export const getSupabaseClient = (): SupabaseClient | null => {
     const key = getSupabaseAnonKey();
     supabaseClient = createClient(url!, key!, {
       auth: {
-        persistSession: false,
-        autoRefreshToken: false,
+        persistSession: true,
+        autoRefreshToken: true,
         detectSessionInUrl: false
       }
     });
@@ -122,10 +203,14 @@ export const resetVoucherInventory = async (): Promise<{ cleared: number; error:
         console.warn('Vouchers table unavailable in Supabase, continuing in local mode:', error.message);
         return { cleared: 0, error: null };
       }
+      console.error('Failed to reset voucher inventory in Supabase:', error);
+      reportCloudSyncError('resetVoucherInventory', error);
       return { cleared: 0, error: error.message };
     }
     return { cleared: count ?? 0, error: null };
   } catch (err: any) {
+    console.error('Exception in resetVoucherInventory:', err);
+    reportCloudSyncError('resetVoucherInventory', err);
     return { cleared: 0, error: err?.message || 'Unknown error' };
   }
 };
@@ -152,13 +237,13 @@ export const clearInvalidVoucherCodes = async (): Promise<{ cleared: number }> =
       .in('voucher_code', badCodes);
     if (error) {
       if (!isMissingSupabaseSchemaError(error)) {
-        console.warn('Failed to clear bad voucher codes:', error.message);
+        console.error('Failed to clear bad voucher codes:', error);
       }
       return { cleared: 0 };
     }
     return { cleared: count || 0 };
   } catch (err) {
-    console.warn('Failed to clear bad voucher codes:', err);
+    console.error('Failed to clear bad voucher codes:', err);
     return { cleared: 0 };
   }
 };
@@ -170,10 +255,12 @@ export const checkSupabaseConnection = async (): Promise<{ connected: boolean; e
   try {
     const { error } = await client.from('permits').select('id').limit(1);
     if (error) {
+      console.error('Supabase connection check failed:', error);
       return { connected: false, error: error.message };
     }
     return { connected: true };
   } catch (err: any) {
+    console.error('Supabase connection check exception:', err);
     return { connected: false, error: err?.message || String(err) };
   }
 };
@@ -238,7 +325,8 @@ export const fetchPermitsFromSupabase = async (options?: { daysLimit?: number | 
 
       const { data, error } = await query;
       if (error) {
-        console.warn('Failed to fetch permits from Supabase:', error.message);
+        console.error('Failed to fetch permits from Supabase:', error);
+        reportCloudSyncError('fetchPermits', error);
         return null;
       }
 
@@ -256,11 +344,15 @@ export const fetchPermitsFromSupabase = async (options?: { daysLimit?: number | 
 
     let exactTotalCount = allData.length;
     try {
-      const { count } = await client.from('permits').select('*', { count: 'exact', head: true });
-      if (typeof count === 'number' && count > 0) {
+      const { count, error: countError } = await client.from('permits').select('*', { count: 'exact', head: true });
+      if (countError) {
+        console.warn('Failed to fetch exact permits count from Supabase:', countError);
+      } else if (typeof count === 'number' && count > 0) {
         exactTotalCount = count;
       }
-    } catch {}
+    } catch (countErr) {
+      console.warn('Exception fetching exact permits count from Supabase:', countErr);
+    }
 
     let mappedRecords: CsvPermitRecord[] = allData.map((item: SupabasePermit) => ({
       id: item.id,
@@ -302,7 +394,8 @@ export const fetchPermitsFromSupabase = async (options?: { daysLimit?: number | 
     resultRecords.totalCount = exactTotalCount > 0 ? exactTotalCount : mappedRecords.length;
     return resultRecords;
   } catch (err) {
-    console.warn('Failed to fetch permits from Supabase:', err);
+    console.error('Failed to fetch permits from Supabase:', err);
+    reportCloudSyncError('fetchPermits', err);
     return null;
   }
 };
@@ -315,7 +408,10 @@ export const syncPermitsToSupabase = async (records: CsvPermitRecord[], replaceA
     if (replaceAll === true) {
       const existing = await client.from('permits').select('id');
       if (existing.error) {
-        if (isMissingSupabaseSchemaError(existing.error)) return false;
+        console.error('Failed to query existing permits before replaceAll sync:', existing.error);
+        if (!isMissingSupabaseSchemaError(existing.error)) {
+          reportCloudSyncError('syncPermits', existing.error);
+        }
         return false;
       }
       if (existing.data && existing.data.length > 0) {
@@ -324,6 +420,8 @@ export const syncPermitsToSupabase = async (records: CsvPermitRecord[], replaceA
           const chunk = idsToDelete.slice(i, i + 200);
           const { error: delErr } = await client.from('permits').delete().in('id', chunk);
           if (delErr) {
+            console.error('Failed to delete permits batch during replaceAll sync:', delErr);
+            reportCloudSyncError('syncPermits', delErr);
             return false;
           }
         }
@@ -392,14 +490,25 @@ export const syncPermitsToSupabase = async (records: CsvPermitRecord[], replaceA
         }
       }
       if (error) {
-        console.warn('Failed to sync permits batch to Supabase:', error.message);
+        if (isVoucherCodeConflictError(error)) {
+          console.error('Duplicate voucher_code conflict (23505) during permits batch upsert:', error);
+          const conflictErr = new VoucherCodeConflictError('selected');
+          reportCloudSyncError('syncPermits', conflictErr, true);
+          throw conflictErr;
+        }
+        console.error('Failed to sync permits batch to Supabase:', error);
+        reportCloudSyncError('syncPermits', error);
         return false;
       }
     }
 
     return true;
   } catch (err) {
-    console.warn('Failed to sync permits to Supabase:', err);
+    if (err instanceof VoucherCodeConflictError) {
+      throw err;
+    }
+    console.error('Failed to sync permits to Supabase:', err);
+    reportCloudSyncError('syncPermits', err);
     return false;
   }
 };
@@ -482,13 +591,26 @@ export const updatePermitInSupabase = async (record: CsvPermitRecord): Promise<b
     }
 
     if (error) {
-      console.warn(`Supabase permit update error for id ${permitId}:`, error.message);
+      if (isVoucherCodeConflictError(error)) {
+        const attemptedCode =
+          clean(record.voucherCode || (record as any).prePaidCode || record.replacementCode) || 'SELECTED';
+        console.error(`Supabase duplicate voucher_code conflict (23505) for permit ${permitId} (${attemptedCode}):`, error);
+        const conflictErr = new VoucherCodeConflictError(attemptedCode);
+        reportCloudSyncError('updatePermit', conflictErr, true);
+        throw conflictErr;
+      }
+      console.error(`Supabase permit update error for id ${permitId}:`, error);
+      reportCloudSyncError('updatePermit', error);
       return false;
     }
 
     return true;
   } catch (err) {
-    console.warn(`Failed to update permit ${permitId} in Supabase:`, err);
+    if (err instanceof VoucherCodeConflictError) {
+      throw err;
+    }
+    console.error(`Failed to update permit ${permitId} in Supabase:`, err);
+    reportCloudSyncError('updatePermit', err);
     return false;
   }
 };
@@ -569,7 +691,8 @@ export const fetchVouchersFromSupabase = async (): Promise<ParsedVoucherData[] |
       }
 
       if (result.error) {
-        console.warn('Failed to fetch vouchers from Supabase:', result.error.message);
+        console.error('Failed to fetch vouchers from Supabase:', result.error);
+        reportCloudSyncError('fetchVouchers', result.error);
         return null;
       }
 
@@ -625,7 +748,8 @@ export const fetchVouchersFromSupabase = async (): Promise<ParsedVoucherData[] |
 
     return Array.from(uniqueVouchers.values());
   } catch (err) {
-    console.warn('Failed to fetch vouchers from Supabase:', err);
+    console.error('Failed to fetch vouchers from Supabase:', err);
+    reportCloudSyncError('fetchVouchers', err);
     return null;
   }
 };
@@ -637,13 +761,21 @@ export const syncVouchersToSupabase = async (vouchers: ParsedVoucherData[], repl
   try {
     if (replaceAll === true) {
       const existing = await client.from('vouchers').select('code');
-      if (existing.error) return false;
+      if (existing.error) {
+        console.error('Failed to query existing vouchers before replaceAll sync:', existing.error);
+        reportCloudSyncError('syncVouchers', existing.error);
+        return false;
+      }
       if (existing.data && existing.data.length > 0) {
         const codesToDelete = existing.data.map((d: any) => d.code).filter(Boolean);
         for (let i = 0; i < codesToDelete.length; i += 200) {
           const chunk = codesToDelete.slice(i, i + 200);
           const { error: delErr } = await client.from('vouchers').delete().in('code', chunk);
-          if (delErr) return false;
+          if (delErr) {
+            console.error('Failed to delete vouchers batch during replaceAll sync:', delErr);
+            reportCloudSyncError('syncVouchers', delErr);
+            return false;
+          }
         }
       }
     }
@@ -728,7 +860,8 @@ export const syncVouchersToSupabase = async (vouchers: ParsedVoucherData[], repl
         }
       }
       if (error) {
-        console.warn('Failed to sync vouchers batch to Supabase:', error.message);
+        console.error('Failed to sync vouchers batch to Supabase:', error);
+        reportCloudSyncError('syncVouchers', error);
         return false;
       }
     }
@@ -738,7 +871,8 @@ export const syncVouchersToSupabase = async (vouchers: ParsedVoucherData[], repl
     }
     return true;
   } catch (err) {
-    console.warn('Failed to sync vouchers to Supabase:', err);
+    console.error('Failed to sync vouchers to Supabase:', err);
+    reportCloudSyncError('syncVouchers', err);
     return false;
   }
 };
@@ -788,7 +922,8 @@ export const fetchDispatchedFromSupabase = async (): Promise<{
       }
 
       if (error) {
-        console.warn('Failed to fetch dispatched history from Supabase:', error.message);
+        console.error('Failed to fetch dispatched history from Supabase:', error);
+        reportCloudSyncError('fetchDispatched', error);
         return null;
       }
 
@@ -819,7 +954,8 @@ export const fetchDispatchedFromSupabase = async (): Promise<{
     });
     return { dispatchedKeys, dispatchDates, dispatchBy };
   } catch (err) {
-    console.warn('Failed to fetch dispatched from Supabase:', err);
+    console.error('Failed to fetch dispatched from Supabase:', err);
+    reportCloudSyncError('fetchDispatched', err);
     return null;
   }
 };
@@ -850,9 +986,15 @@ export const checkDispatchedKeysViaServer = async (
       data = retry.data;
       error = retry.error;
     }
-    if (error) return [];
+    if (error) {
+      console.error('Failed to check dispatched keys in Supabase:', error);
+      reportCloudSyncError('checkDispatchedKeys', error);
+      return [];
+    }
     return (Array.isArray(data) ? data : []) as unknown as SupabaseDispatched[];
-  } catch {
+  } catch (err) {
+    console.error('Exception checking dispatched keys in Supabase:', err);
+    reportCloudSyncError('checkDispatchedKeys', err);
     return [];
   }
 };
@@ -891,7 +1033,10 @@ export const cleanupCorruptedDispatchedKeys = async (): Promise<{ count: number;
 
   try {
     const { data, error } = await client.from('dispatched_history').select('key');
-    if (error || !data) return { count: 0, deletedKeys: [] };
+    if (error || !data) {
+      if (error) console.error('Failed to read dispatched_history for cleanup:', error);
+      return { count: 0, deletedKeys: [] };
+    }
 
     const invalidKeys = data
       .filter((item: any) => {
@@ -906,7 +1051,10 @@ export const cleanupCorruptedDispatchedKeys = async (): Promise<{ count: number;
 
     if (invalidKeys.length > 0) {
       const { error: delErr } = await client.from('dispatched_history').delete().in('key', invalidKeys);
-      if (delErr) return { count: 0, deletedKeys: [] };
+      if (delErr) {
+        console.error('Failed to delete corrupted dispatched keys:', delErr);
+        return { count: 0, deletedKeys: [] };
+      }
     }
 
     return { count: invalidKeys.length, deletedKeys: invalidKeys };
@@ -949,6 +1097,8 @@ export const bulkSyncDispatchedToSupabase = async (
         }));
         const { error: basicErr } = await client.from('dispatched_history').upsert(basicChunk, { onConflict: 'key' });
         if (basicErr) {
+          console.error('Failed to bulk sync dispatched batch to Supabase:', basicErr);
+          reportCloudSyncError('bulkSyncDispatched', basicErr);
           return false;
         }
       }
@@ -957,6 +1107,7 @@ export const bulkSyncDispatchedToSupabase = async (
     return true;
   } catch (err) {
     console.error('Exception in bulkSyncDispatchedToSupabase:', err);
+    reportCloudSyncError('bulkSyncDispatched', err);
     return false;
   }
 };
@@ -1001,8 +1152,12 @@ export const syncDispatchedToSupabase = async (
       });
       if (!rpcErr) {
         written = true;
+      } else {
+        console.warn('log_dispatch RPC unavailable, falling back to direct dispatched_history upsert:', rpcErr.message);
       }
-    } catch {}
+    } catch (rpcException) {
+      console.warn('log_dispatch RPC threw, falling back to direct dispatched_history upsert:', rpcException);
+    }
 
     if (!written) {
       const payload = {
@@ -1020,6 +1175,8 @@ export const syncDispatchedToSupabase = async (
         error = retry.error;
       }
       if (error) {
+        console.error('Failed to write dispatch status to Supabase:', error);
+        reportCloudSyncError('syncDispatched', error);
         return {
           success: false,
           error: error.message || 'Failed to write dispatch status',
@@ -1030,6 +1187,8 @@ export const syncDispatchedToSupabase = async (
 
     return { success: true };
   } catch (err: any) {
+    console.error('Exception in syncDispatchedToSupabase:', err);
+    reportCloudSyncError('syncDispatched', err);
     return {
       success: false,
       error: err?.message || 'Database connection error',
@@ -1054,12 +1213,14 @@ export const deleteDispatchedKeysFromSupabase = async (keys: string[]): Promise<
   try {
     const { error } = await client.from('dispatched_history').delete().in('key', cleanKeys);
     if (error) {
-      console.warn('Failed to delete dispatched keys from Supabase:', error.message);
+      console.error('Failed to delete dispatched keys from Supabase:', error);
+      reportCloudSyncError('deleteDispatched', error);
       return false;
     }
     return true;
   } catch (err) {
     console.error('[Supabase Delete Exception]', err);
+    reportCloudSyncError('deleteDispatched', err);
     return false;
   }
 };
@@ -1070,10 +1231,15 @@ export const clearSupabaseDispatches = async (): Promise<boolean> => {
 
   try {
     const { error } = await client.from('dispatched_history').delete().neq('key', '___non_existent___');
-    if (error) return false;
+    if (error) {
+      console.error('Failed to clear dispatched history in Supabase:', error);
+      reportCloudSyncError('clearDispatched', error);
+      return false;
+    }
     return true;
   } catch (err) {
-    console.warn('Failed to clear dispatched in Supabase:', err);
+    console.error('Failed to clear dispatched in Supabase:', err);
+    reportCloudSyncError('clearDispatched', err);
     return false;
   }
 };
@@ -1117,10 +1283,10 @@ export const subscribeToSupabaseChanges = (
 
     return () => {
       if (timer) clearTimeout(timer);
-      client.removeChannel(channel);
+      client.removeChannel?.(channel);
     };
   } catch (err) {
-    console.warn('Failed to subscribe to Supabase Realtime:', err);
+    console.error('Failed to subscribe to Supabase Realtime:', err);
     return null;
   }
 };

@@ -255,7 +255,16 @@ export function PermitForm({
                   dateRequired: newDate
                 });
               }}
-              onClick={e => { try { e.currentTarget.showPicker(); } catch {} }}
+              onClick={e => {
+                if (typeof e.currentTarget.showPicker === "function") {
+                  try {
+                    e.currentTarget.showPicker();
+                  } catch (pickerErr) {
+                    // Some browsers disallow showPicker() when not triggered by a direct user gesture
+                    console.debug("Native date picker could not be opened programmatically:", pickerErr);
+                  }
+                }
+              }}
               className={`${inputClass} cursor-pointer`}
             />
           </div>
