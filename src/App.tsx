@@ -1486,6 +1486,8 @@ export default function App() {
   const [editingResolvedVoucherCode, setEditingResolvedVoucherCode] = useState<string>("");
   const [isEditModalOpen, setIsEditModalOpen] = useState<boolean>(false);
   const [isPreviewCardOpen, setIsPreviewCardOpen] = useState<boolean>(false);
+  const [reappliedNotices, setReappliedNotices] = useState<string[]>([]);
+  const [requestedStatusFilter, setRequestedStatusFilter] = useState<{ status: "ALL" | "PENDING" | "SENT" | "CANCELLED" | "BLOCKED" | "REPLACEMENT" | "REAPPLIED"; seq: number } | null>(null);
 
   const isUnmountedRef = useRef(false);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -3883,6 +3885,14 @@ export default function App() {
     permitCardRef.current?.print();
   }, [showToast]);
 
+  const handleSelectReappliedFilter = useCallback(() => {
+    setActiveTab("dispatcher");
+    setRequestedStatusFilter((prev) => ({
+      status: "REAPPLIED",
+      seq: (prev?.seq ?? 0) + 1
+    }));
+  }, []);
+
   const handleResendRecord = useCallback(async (record: CsvPermitRecord, clipboardSession?: ClipboardWriteSession) => {
     return executeReplacementResendTransaction(record, clipboardSession, {
       getFormData: () => formDataRef.current,
@@ -4188,6 +4198,8 @@ export default function App() {
         onPrint={handleHeaderPrint}
         userEmail={authSession?.user?.email ?? null}
         onSignOut={isSupabaseConfigured() && authSession ? handleSignOut : undefined}
+        reappliedNotices={reappliedNotices}
+        onClickReappliedNotice={handleSelectReappliedFilter}
       />
 
       {activeTab === "dispatcher" && (
@@ -4274,6 +4286,8 @@ export default function App() {
             onEditRecord={handleEditRecord}
             onSaveRecord={handleSaveRecord}
             onPreviewRecord={handlePreviewRecord}
+            onReappliedNoticesChange={setReappliedNotices}
+            requestedStatusFilter={requestedStatusFilter}
           />
 
           <HiddenPermitCardEngine

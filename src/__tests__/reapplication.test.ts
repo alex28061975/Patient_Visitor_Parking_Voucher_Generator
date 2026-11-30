@@ -394,12 +394,13 @@ describe('Re-application and Replacement Flow Tests', () => {
     assert.equal(pastRow.textContent?.includes('Send replacement'), false, 'Pre-30/11/2026 row must NOT show Send replacement');
     assert.equal(pastRow.textContent?.includes('Re-applied · original sent'), false, 'Pre-30/11/2026 row must only show CANCELLED badge');
 
-    // Today Send-state row shows amber note in Status and Send replacement in Actions
+    // Today Send-state row shows plain CANCELLED in Status (no amber text) and Send replacement in Actions
     const sendStateRow = rows.find(tr => tr.textContent?.includes('Alice Reapplied Send'));
     assert.ok(sendStateRow);
     const sendStateStatusCell = sendStateRow.querySelectorAll('td')[11];
     const sendStateActionsCell = sendStateRow.querySelectorAll('td')[12];
-    assert.ok(sendStateStatusCell?.textContent?.includes('Re-applied · original sent'), 'Status cell shows read-only Re-applied note');
+    assert.equal(sendStateStatusCell?.textContent?.trim(), 'CANCELLED', 'Cancelled row Status cell must show only plain CANCELLED');
+    assert.equal(sendStateStatusCell?.textContent?.includes('Re-applied · original sent'), false, 'Cancelled row Status cell must not contain amber Re-applied text');
     assert.equal(sendStateActionsCell?.querySelector('button[title*="Send replacement"]')?.textContent?.trim(), 'Send replacement');
 
     // Today Unsend-state row also overrides Unsend with Send replacement in Actions
@@ -537,4 +538,221 @@ describe('Re-application and Replacement Flow Tests', () => {
       false
     );
   });
+
+  it('Header notice under title shows exact wording, max 3 newest-first + "+N more", hides at 0, sets REAPPLIED filter on click, and removes lines as replacements are sent', async () => {
+    const { createRequire } = await import('node:module');
+    const require = createRequire(import.meta.url);
+    let JSDOMClass: any = null;
+    try {
+      JSDOMClass = require('jsdom').JSDOM;
+    } catch {
+      return;
+    }
+
+    const dom = new JSDOMClass('<!doctype html><html><body><div id="root"></div></body></html>', {
+      url: 'http://localhost/'
+    });
+    const win = dom.window;
+    globalThis.window = win as any;
+    globalThis.document = win.document;
+    Object.defineProperty(globalThis, 'navigator', { value: win.navigator, configurable: true });
+    globalThis.localStorage = {
+      getItem: () => null,
+      setItem: () => {},
+      removeItem: () => {},
+      clear: () => {}
+    } as any;
+    globalThis.matchMedia = win.matchMedia || ((query: string) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false
+    }) as any);
+    globalThis.ResizeObserver = win.ResizeObserver || class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    };
+    globalThis.MutationObserver = win.MutationObserver || class {
+      observe() {}
+      disconnect() {}
+      takeRecords() { return []; }
+    };
+    globalThis.MouseEvent = win.MouseEvent;
+    globalThis.KeyboardEvent = win.KeyboardEvent;
+    globalThis.getComputedStyle = win.getComputedStyle;
+    globalThis.requestAnimationFrame = win.requestAnimationFrame || ((cb: FrameRequestCallback) => setTimeout(cb, 0));
+
+    const React = await import('react');
+    const ReactDOMClient = await import('react-dom/client');
+    const { act } = await import('react');
+    const { Header } = await import('../components/Header');
+    const { DispatchCentre } = await import('../components/DispatchCentre');
+    const { getRecordPrimaryKey, getRecordKeys } = await import('../utils/dispatchUtils');
+
+    function TestHarness({ db, dispKeys }: { db: CsvPermitRecord[]; dispKeys: string[] }) {
+      const [notices, setNotices] = React.useState([] as string[]);
+      const [requestedFilter, setRequestedFilter] = React.useState(null as { status: 'REAPPLIED'; seq: number } | null);
+      const handleNoticeClick = React.useCallback(() => {
+        setRequestedFilter((prev: { status: 'REAPPLIED'; seq: number } | null) => ({ status: 'REAPPLIED', seq: (prev?.seq ?? 0) + 1 }));
+      }, []);
+
+      return React.createElement(
+        React.Fragment,
+        null,
+        React.createElement(Header, {
+          darkMode: false,
+          onToggleDarkMode: () => {},
+          reappliedNotices: notices,
+          onClickReappliedNotice: handleNoticeClick
+        }),
+        React.createElement(DispatchCentre, {
+          database: db,
+          vouchersDatabase: [],
+          dispatchedKeys: dispKeys,
+          unsentKeys: [],
+          dateRangeFilter: 'all',
+          processingDate: '2026-11-30',
+          onSelectRecord: () => {},
+          onReappliedNoticesChange: setNotices,
+          requestedStatusFilter: requestedFilter
+        })
+      );
+    }
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = ReactDOMClient.createRoot(container);
+
+    // 1. Zero re-applied cases -> notice is completely hidden
+    const singleNormal = makePermit({
+      id: '10',
+      formId: '10',
+      vrm: 'AA11AAA',
+      validFrom: '2026-11-28',
+      validTo: '2026-12-04',
+      status: 'SENT',
+      isDispatched: true
+    });
+    const keys0 = [getRecordPrimaryKey(singleNormal), ...getRecordKeys(singleNormal)].filter(Boolean) as string[];
+
+    await act(async () => {
+      root.render(React.createElement(TestHarness, { db: [singleNormal], dispKeys: keys0 }));
+    });
+    assert.equal(container.querySelector('[data-testid="reapplied-header-notice"]'), null, 'Notice must be hidden when there are 0 cases');
+
+    // 2. Five re-applied cases -> shows exact wording, newest 3 first + "+2 more", cancelled rows stay plain CANCELLED
+    const originals: CsvPermitRecord[] = [];
+    const reapplieds: CsvPermitRecord[] = [];
+    const allKeys: string[] = [];
+    const vrms = ['AB11AAA', 'CD22BBB', 'EF33CCC', 'GH44DDD', 'IJ55EEE'];
+
+    for (let i = 0; i < 5; i++) {
+      const origId = String(100 + i);
+      const reapId = String(200 + i);
+      const orig = makePermit({
+        id: origId,
+        formId: origId,
+        vrm: vrms[i],
+        driverName: `Orig Driver ${i}`,
+        validFrom: '2026-11-28',
+        validTo: '2026-12-04',
+        dateRequired: '2026-11-28',
+        dateExpiry: '2026-12-04',
+        dispatchedAt: `28/11/2026 09:0${i}:00`,
+        startTime: `28/11/2026 09:0${i}:00`,
+        voucherCode: `VCH_${origId}`,
+        status: 'SENT',
+        isDispatched: true
+      });
+      const reap = makePermit({
+        id: reapId,
+        formId: reapId,
+        vrm: vrms[i],
+        driverName: `Reap Driver ${i}`,
+        validFrom: '2026-11-28',
+        validTo: '2026-12-04',
+        dateRequired: '2026-11-28',
+        dateExpiry: '2026-12-04',
+        startTime: `30/11/2026 10:0${i}:00`,
+        voucherCode: 'CANCELLED',
+        status: 'CANCELLED',
+        isCancelled: true,
+        cancellationReason: 'DUPLICATE_VRM'
+      });
+      originals.push(orig);
+      reapplieds.push(reap);
+      allKeys.push(...[getRecordPrimaryKey(orig), ...getRecordKeys(orig)].filter(Boolean) as string[]);
+    }
+
+    await act(async () => {
+      root.render(React.createElement(TestHarness, { db: [...originals, ...reapplieds], dispKeys: allKeys }));
+    });
+
+    const noticeBox = container.querySelector('[data-testid="reapplied-header-notice"]');
+    assert.ok(noticeBox, 'Header notice must render directly under the title when re-applied cases exist');
+    const noticeButtons = Array.from(noticeBox.querySelectorAll('span[role="button"]'));
+    assert.equal(noticeButtons.length, 4, 'Should show at most 3 case lines plus 1 "+2 more" line');
+    assert.equal(noticeBox.querySelectorAll('button').length, 0, 'Must use <span role="button"> instead of <button>');
+
+    // Newest first (reapplieds #204 -> orig #104, #203 -> orig #103, #202 -> orig #102)
+    assert.equal(noticeButtons[0].textContent?.trim(), 'Re-applied · original sent 28/11, valid until 04/12 (#104)');
+    assert.equal(noticeButtons[1].textContent?.trim(), 'Re-applied · original sent 28/11, valid until 04/12 (#103)');
+    assert.equal(noticeButtons[2].textContent?.trim(), 'Re-applied · original sent 28/11, valid until 04/12 (#102)');
+    assert.equal(noticeButtons[3].textContent?.trim(), '+2 more');
+
+    // Cancelled table rows do not contain the amber Re-applied text, and keep Send replacement in Actions
+    const tbodyText = container.querySelector('tbody')?.textContent || '';
+    assert.equal(tbodyText.includes('Re-applied · original sent'), false, 'Cancelled rows must not show the amber Re-applied text');
+    const actionSendRepButtons = Array.from(container.querySelectorAll('tbody button')).filter(b => b.textContent?.trim() === 'Send replacement');
+    assert.equal(actionSendRepButtons.length, 5, 'Actions column must still show Send replacement on each active re-applied row');
+
+    // 3. Clicking "+2 more" (or any notice line) sets Status filter to REAPPLIED
+    await act(async () => {
+      noticeButtons[3].dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+    });
+    const statusSelect = Array.from(container.querySelectorAll('select')).find(s =>
+      Array.from(s.options).some(o => o.value === 'REAPPLIED')
+    );
+    assert.ok(statusSelect, 'Status filter select must exist');
+    assert.equal(statusSelect.value, 'REAPPLIED', 'Clicking notice must set Status filter to REAPPLIED');
+    assert.equal(container.querySelectorAll('tbody tr').length, 5, 'Only the 5 re-applied rows should remain visible under REAPPLIED filter');
+
+    // 4. Send replacement on the newest original (#104) -> line disappears, leaving #103, #102, #101 + "+1 more"
+    const updatedOne = originals.map((o, idx) =>
+      idx === 4 ? { ...o, voucherCode: 'VCH_NEW_104', originalVoucherCode: 'VCH_104' } : o
+    );
+    await act(async () => {
+      root.render(React.createElement(TestHarness, { db: [...updatedOne, ...reapplieds], dispKeys: allKeys }));
+    });
+
+    const noticeAfterOne = container.querySelector('[data-testid="reapplied-header-notice"]');
+    assert.ok(noticeAfterOne);
+    const linesAfterOne = Array.from(noticeAfterOne.querySelectorAll('span[role="button"]')).map(el => el.textContent?.trim());
+    assert.deepEqual(linesAfterOne, [
+      'Re-applied · original sent 28/11, valid until 04/12 (#103)',
+      'Re-applied · original sent 28/11, valid until 04/12 (#102)',
+      'Re-applied · original sent 28/11, valid until 04/12 (#101)',
+      '+1 more'
+    ]);
+
+    // 5. All replacements sent -> entire notice vanishes
+    const allReplaced = originals.map(o => ({
+      ...o,
+      voucherCode: `VCH_NEW_${o.id}`,
+      originalVoucherCode: `VCH_${o.id}`
+    }));
+    await act(async () => {
+      root.render(React.createElement(TestHarness, { db: [...allReplaced, ...reapplieds], dispKeys: allKeys }));
+    });
+    assert.equal(container.querySelector('[data-testid="reapplied-header-notice"]'), null, 'Whole notice must disappear once all replacements are sent');
+
+    await act(async () => root.unmount());
+    container.remove();
+  });
 });
+

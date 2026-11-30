@@ -65,10 +65,9 @@ import {
   parseFullDateTimeMs,
   findOriginalSentPermit,
   hasReplacementBeenSent,
-  isSubmittedBeforeReplacementCutoff,
-  formatDateDDMM
+  isSubmittedBeforeReplacementCutoff
 } from "../utils/csvParser";
-import { checkIsRecordDispatched, isRecordMatch, isPlaceholderVrm, getPrimaryDispatchKey, getRecordPrimaryKey, getRecordKeys, buildReplacementRecord, buildReplacementFormUpdate, getRowState, startQrClipboardWrite, ClipboardWriteSession } from "../utils/dispatchUtils";
+import { checkIsRecordDispatched, isRecordMatch, isPlaceholderVrm, getPrimaryDispatchKey, getRecordPrimaryKey, getRecordKeys, buildReplacementRecord, buildReplacementFormUpdate, getRowState, startQrClipboardWrite, ClipboardWriteSession, formatReappliedNoticeText } from "../utils/dispatchUtils";
 import { safeLocalStorage } from "../utils/safeLocalStorage";
 import { isVrmSilentBlockedSync } from "../lib/blocklist";
 import { VoucherCodePicker } from "./VoucherCodePicker";
@@ -126,6 +125,8 @@ interface DispatchCentreProps {
   onResendRecord?: (record: CsvPermitRecord, clipboardSession?: ClipboardWriteSession) => Promise<void> | void;
   onPreviewRecord?: (record: CsvPermitRecord) => void;
   emailTracking?: Record<string, { status: "SENT"; sentAt?: string; trackingId?: string }>;
+  onReappliedNoticesChange?: (notices: string[]) => void;
+  requestedStatusFilter?: { status: "ALL" | "PENDING" | "SENT" | "CANCELLED" | "BLOCKED" | "REPLACEMENT" | "REAPPLIED"; seq: number } | null;
 }
 
 const formatDate = (dateStr?: any) => {
@@ -416,7 +417,9 @@ function DispatchCentreComponent({
   onEditRecord,
   onResendRecord,
   onPreviewRecord,
-  emailTracking = {}
+  emailTracking = {},
+  onReappliedNoticesChange,
+  requestedStatusFilter
 }: DispatchCentreProps) {
   const HEADER_BOX = "inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md text-xs font-mono font-semibold leading-none whitespace-nowrap bg-slate-100 dark:bg-[#07152b] border border-slate-200 dark:border-[#132A4A] text-slate-800 dark:text-slate-200";
   const isControlled = searchQueryProp !== undefined;
@@ -986,13 +989,40 @@ function DispatchCentreComponent({
     return map;
   }, [database]);
 
-  const reappliedCount = useMemo(() => {
-    return database.filter(r => {
-      if (isSubmittedBeforeReplacementCutoff(r)) return false;
-      const orig = findOriginalSentPermit(r, vrmIndexMap, dispatchedKeysSet, unsentKeysSet, (rec) => checkIsRecordDispatched(rec, rec.vrm, rec.driverName, rec.dateRequired, dispatchedKeysSet, unsentKeysSet));
-      return orig && !hasReplacementBeenSent(orig);
-    }).length;
-  }, [database, vrmIndexMap, dispatchedKeysSet, unsentKeysSet]);
+  const reappliedNotices = useMemo(() => {
+    const notices: string[] = [];
+    for (const r of baseRecords) {
+      if (isSubmittedBeforeReplacementCutoff(r)) continue;
+      const orig = findOriginalSentPermit(
+        r,
+        vrmIndexMap,
+        dispatchedKeysSet,
+        unsentKeysSet,
+        (rec) => checkIsRecordDispatched(rec, rec.vrm, rec.driverName, rec.dateRequired, dispatchedKeysSet, unsentKeysSet)
+      );
+      if (orig && !hasReplacementBeenSent(orig)) {
+        notices.push(formatReappliedNoticeText(orig, dispatchDates));
+      }
+    }
+    return notices;
+  }, [baseRecords, vrmIndexMap, dispatchedKeysSet, unsentKeysSet, dispatchDates]);
+
+  const reappliedCount = reappliedNotices.length;
+
+  const lastReportedNoticesRef = useRef<string>("");
+  useEffect(() => {
+    if (!onReappliedNoticesChange) return;
+    const serialized = JSON.stringify(reappliedNotices);
+    if (serialized === lastReportedNoticesRef.current) return;
+    lastReportedNoticesRef.current = serialized;
+    onReappliedNoticesChange(reappliedNotices);
+  }, [reappliedNotices, onReappliedNoticesChange]);
+
+  useEffect(() => {
+    if (requestedStatusFilter?.status) {
+      setStatusFilter(requestedStatusFilter.status);
+    }
+  }, [requestedStatusFilter]);
 
   useEffect(() => {
     if (dateFilter === "TODAY" || dateFilter === "CUSTOM") return;
@@ -2730,27 +2760,9 @@ function DispatchCentreComponent({
                           BLOCKED
                         </span>
                       ) : isCancelledRow ? (
-                        showSendReplacementAction && origSentPermit ? (
-                          (() => {
-                            const origSentDate = dispatchDates?.[getPrimaryDispatchKey(origSentPermit)] || origSentPermit.dispatchedAt || origSentPermit.dateRequired || origSentPermit.validFrom;
-                            const origValidTo = origSentPermit.validTo || origSentPermit.dateExpiry || addDays(parseDateToISO(origSentPermit.dateRequired || origSentPermit.validFrom || "") || getTodayISO(), 6);
-                            const origId = origSentPermit.formId || origSentPermit.id;
-                            return (
-                              <div className="flex flex-col items-center gap-1">
-                                <span className="border border-red-300 dark:border-red-800/60 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-400 font-bold px-2 py-0.5 rounded text-[9px] tracking-wider uppercase inline-flex items-center justify-center whitespace-nowrap">
-                                  CANCELLED
-                                </span>
-                                <span className="text-[9px] text-amber-600 dark:text-amber-400 font-medium whitespace-nowrap">
-                                  Re-applied · original sent {formatDateDDMM(origSentDate)}, valid until {formatDateDDMM(origValidTo)} (#{origId})
-                                </span>
-                              </div>
-                            );
-                          })()
-                        ) : (
-                          <span className="border border-red-300 dark:border-red-800/60 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-400 font-bold px-2 py-0.5 rounded text-[9px] tracking-wider uppercase inline-flex items-center justify-center whitespace-nowrap">
-                            CANCELLED
-                          </span>
-                        )
+                        <span className="border border-red-300 dark:border-red-800/60 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-400 font-bold px-2 py-0.5 rounded text-[9px] tracking-wider uppercase inline-flex items-center justify-center whitespace-nowrap">
+                          CANCELLED
+                        </span>
                       ) : replacementPending ? (
                         <span className="bg-amber-500/15 text-amber-400 border-amber-500/30 border font-bold px-2 py-0.5 rounded text-[9px] tracking-wider uppercase inline-flex items-center justify-center gap-1.5 whitespace-nowrap">
                           <RefreshCw className="h-2.5 w-2.5" aria-hidden="true" />

@@ -10,7 +10,8 @@ import {
   Cloud,
   HardDrive,
   RefreshCw,
-  LogOut
+  LogOut,
+  AlertTriangle
 } from "lucide-react";
 
 interface HeaderProps {
@@ -33,6 +34,8 @@ interface HeaderProps {
   onOutlook?: () => void;
   userEmail?: string | null;
   onSignOut?: () => void;
+  reappliedNotices?: string[];
+  onClickReappliedNotice?: () => void;
 }
 
 function HeaderInner({
@@ -52,6 +55,8 @@ function HeaderInner({
   vouchersCount = 0,
   userEmail,
   onSignOut,
+  reappliedNotices = [],
+  onClickReappliedNotice,
 }: HeaderProps) {
   const [showSettings, setShowSettings] = useState(false);
   const settingsRef = useRef<HTMLDivElement>(null);
@@ -88,7 +93,50 @@ function HeaderInner({
         </div>
 
         {/* Main Title */}
-        <h1 className="park-main-title">Patient &amp; Visitor Parking Voucher Generator</h1>
+        <div className="flex flex-col min-w-0 flex-1">
+          <h1 className="park-main-title">Patient &amp; Visitor Parking Voucher Generator</h1>
+          {reappliedNotices.length > 0 && (
+            <div className="mt-1 flex flex-col items-start gap-0.5 min-w-0 max-w-full" data-testid="reapplied-header-notice">
+              {reappliedNotices.slice(0, 3).map((notice, idx) => (
+                <span
+                  key={`${notice}_${idx}`}
+                  role="button"
+                  tabIndex={0}
+                  onClick={onClickReappliedNotice}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      onClickReappliedNotice?.();
+                    }
+                  }}
+                  title={notice}
+                  className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-600 dark:text-amber-400 hover:underline cursor-pointer min-w-0 max-w-full leading-snug"
+                >
+                  <AlertTriangle size={12} className="shrink-0" aria-hidden="true" />
+                  <span className="truncate">{notice}</span>
+                </span>
+              ))}
+              {reappliedNotices.length > 3 && (
+                <span
+                  role="button"
+                  tabIndex={0}
+                  onClick={onClickReappliedNotice}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      onClickReappliedNotice?.();
+                    }
+                  }}
+                  title={`Show ${reappliedNotices.length - 3} more re-applied permits`}
+                  className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-600 dark:text-amber-400 hover:underline cursor-pointer min-w-0 max-w-full leading-snug"
+                >
+                  <AlertTriangle size={12} className="shrink-0" aria-hidden="true" />
+                  <span className="truncate">+{reappliedNotices.length - 3} more</span>
+                </span>
+              )}
+            </div>
+          )}
+        </div>
       </div>
 
       <div className="park-header-controls">

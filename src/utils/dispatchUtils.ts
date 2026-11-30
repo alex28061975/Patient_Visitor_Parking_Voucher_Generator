@@ -1,4 +1,4 @@
-import { CsvPermitRecord, getTodayISO, parseDateToISO, cleanVoucherCodeValue } from "./csvParser";
+import { CsvPermitRecord, getTodayISO, parseDateToISO, cleanVoucherCodeValue, addDays, formatDateDDMM } from "./csvParser";
 import {
   syncDispatchedToSupabase,
   deleteDispatchedKeysFromSupabase,
@@ -126,6 +126,23 @@ export function getPrimaryDispatchKey(
   fallbackDate?: string | null
 ): string {
   return getRecordPrimaryKey(record, fallbackVrm, fallbackDate);
+}
+
+export function formatReappliedNoticeText(
+  origSentPermit: CsvPermitRecord,
+  dispatchDates?: Record<string, string>
+): string {
+  const origSentDate =
+    dispatchDates?.[getPrimaryDispatchKey(origSentPermit)] ||
+    origSentPermit.dispatchedAt ||
+    origSentPermit.dateRequired ||
+    origSentPermit.validFrom;
+  const origValidTo =
+    origSentPermit.validTo ||
+    origSentPermit.dateExpiry ||
+    addDays(parseDateToISO(origSentPermit.dateRequired || origSentPermit.validFrom || "") || getTodayISO(), 6);
+  const origId = origSentPermit.formId || origSentPermit.id;
+  return `Re-applied · original sent ${formatDateDDMM(origSentDate)}, valid until ${formatDateDDMM(origValidTo)} (#${origId})`;
 }
 
 /**
