@@ -3586,11 +3586,69 @@ export function formatDateDDMM(dateStr?: string | null): string {
 
 export function hasReplacementBeenSent(record?: CsvPermitRecord | null): boolean {
   if (!record) return false;
+  const cleanOrig = record.originalVoucherCode ? cleanVoucherCodeValue(record.originalVoucherCode).toUpperCase() : "";
+  const cleanCurr = record.voucherCode ? cleanVoucherCodeValue(record.voucherCode).toUpperCase() : "";
+  const hasReplacedVoucher = Boolean(
+    cleanOrig &&
+    cleanOrig !== "-" &&
+    cleanOrig !== "CANCELLED" &&
+    cleanOrig !== "PENDING" &&
+    cleanCurr &&
+    cleanCurr !== "-" &&
+    cleanCurr !== "CANCELLED" &&
+    cleanCurr !== "PENDING" &&
+    cleanOrig !== cleanCurr
+  );
   return Boolean(
     (record.replacementCode && record.replacementCode !== "-" && record.replacementCode !== "CANCELLED") ||
     record.isResend ||
-    record.emailTemplate === "replacement"
+    record.emailTemplate === "replacement" ||
+    hasReplacedVoucher
   );
+}
+
+export const REPLACEMENT_BUTTON_CUTOFF_DATE_ISO = "2026-11-30";
+
+export function isSubmittedBeforeReplacementCutoff(
+  record?: CsvPermitRecord | null,
+  cutoffISO: string = REPLACEMENT_BUTTON_CUTOFF_DATE_ISO
+): boolean {
+  if (!record) return true;
+  const r = record as any;
+  const candidates = [
+    r.completionTime,
+    r.completion_time,
+    r.startTime,
+    r.start_time,
+    r.submissionTime,
+    r.submission_time,
+    r.submittedAt,
+    r.submitted_at,
+    r.submissionDate,
+    r.submission_date,
+    r.createdAt,
+    r.created_at,
+    r.todayDate,
+    r.processingDate,
+    r.dateRequired,
+    r.validFrom
+  ];
+  let submittedISO = "";
+  for (const cand of candidates) {
+    if (cand === undefined || cand === null) continue;
+    const iso = parseDateToISO(String(cand));
+    if (iso && /^\d{4}-\d{2}-\d{2}$/.test(iso)) {
+      submittedISO = iso;
+      break;
+    }
+  }
+  if (!submittedISO) {
+    submittedISO = getRecordSubmittedDateISO(record);
+  }
+  if (!submittedISO || !/^\d{4}-\d{2}-\d{2}$/.test(submittedISO)) {
+    return true;
+  }
+  return submittedISO < cutoffISO;
 }
 
 export function findOriginalSentPermit(
@@ -3625,7 +3683,15 @@ export function findOriginalSentPermit(
   for (const candidate of candidates) {
     if (!candidate) continue;
     if (isSamePermitRecord(candidate, record)) continue;
-    if (isRecordCancelled(candidate)) continue;
+    const candStatus = String(candidate.status || "").trim().toUpperCase();
+    const candVoucher = String(candidate.voucherCode || "").trim().toUpperCase();
+    if (
+      candidate.isCancelled === true ||
+      candStatus === "CANCELLED" ||
+      candVoucher === "CANCELLED" ||
+      Boolean(candidate.cancellationReason) ||
+      isRecordCancelled(candidate, undefined, candidates)
+    ) continue;
 
     // Must be dispatched
     const isDisp = customIsDispatched 

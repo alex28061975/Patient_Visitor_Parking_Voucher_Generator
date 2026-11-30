@@ -65,9 +65,10 @@ import {
   parseFullDateTimeMs,
   findOriginalSentPermit,
   hasReplacementBeenSent,
+  isSubmittedBeforeReplacementCutoff,
   formatDateDDMM
 } from "../utils/csvParser";
-import { checkIsRecordDispatched, isRecordMatch, isPlaceholderVrm, getPrimaryDispatchKey, getRecordPrimaryKey, getRecordKeys, buildReplacementFormUpdate, getRowState, startQrClipboardWrite, ClipboardWriteSession } from "../utils/dispatchUtils";
+import { checkIsRecordDispatched, isRecordMatch, isPlaceholderVrm, getPrimaryDispatchKey, getRecordPrimaryKey, getRecordKeys, buildReplacementRecord, buildReplacementFormUpdate, getRowState, startQrClipboardWrite, ClipboardWriteSession } from "../utils/dispatchUtils";
 import { safeLocalStorage } from "../utils/safeLocalStorage";
 import { isVrmSilentBlockedSync } from "../lib/blocklist";
 import { VoucherCodePicker } from "./VoucherCodePicker";
@@ -987,6 +988,7 @@ function DispatchCentreComponent({
 
   const reappliedCount = useMemo(() => {
     return database.filter(r => {
+      if (isSubmittedBeforeReplacementCutoff(r)) return false;
       const orig = findOriginalSentPermit(r, vrmIndexMap, dispatchedKeysSet, unsentKeysSet, (rec) => checkIsRecordDispatched(rec, rec.vrm, rec.driverName, rec.dateRequired, dispatchedKeysSet, unsentKeysSet));
       return orig && !hasReplacementBeenSent(orig);
     }).length;
@@ -1398,6 +1400,9 @@ function DispatchCentreComponent({
   const [activeUserPopoverKey, setActiveUserPopoverKey] = useState<string | null>(null);
   const [popoverAnchorRect, setPopoverAnchorRect] = useState<DOMRect | null>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
+  const [openActionDropdownKey, setOpenActionDropdownKey] = useState<string | null>(null);
+  const [actionDropdownAnchorRect, setActionDropdownAnchorRect] = useState<DOMRect | null>(null);
+  const actionDropdownRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
@@ -1413,6 +1418,33 @@ function DispatchCentreComponent({
       document.removeEventListener("mousedown", handleClickOutside);
     };
   }, [activeUserPopoverKey]);
+
+  useEffect(() => {
+    if (!openActionDropdownKey) return;
+    function handleActionOutside(event: MouseEvent) {
+      const target = event.target as Node | null;
+      if (
+        actionDropdownRef.current &&
+        !actionDropdownRef.current.contains(target) &&
+        !(target instanceof Element && target.closest("[data-action-dropdown-trigger]"))
+      ) {
+        setOpenActionDropdownKey(null);
+        setActionDropdownAnchorRect(null);
+      }
+    }
+    function handleEscapeKey(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        setOpenActionDropdownKey(null);
+        setActionDropdownAnchorRect(null);
+      }
+    }
+    document.addEventListener("mousedown", handleActionOutside);
+    document.addEventListener("keydown", handleEscapeKey);
+    return () => {
+      document.removeEventListener("mousedown", handleActionOutside);
+      document.removeEventListener("keydown", handleEscapeKey);
+    };
+  }, [openActionDropdownKey]);
 
   useEffect(() => {
     setCurrentPage(1);
@@ -1483,6 +1515,7 @@ function DispatchCentreComponent({
         if (statusFilter === "BLOCKED" && status !== "BLOCKED") return false;
         if (statusFilter === "REPLACEMENT" && status !== "REPLACEMENT") return false;
         if (statusFilter === "REAPPLIED") {
+          if (isSubmittedBeforeReplacementCutoff(record)) return false;
           const orig = findOriginalSentPermit(record, vrmIndexMap, dispatchedKeysSet, unsentKeysSet, (rec) => checkIsRecordDispatched(rec, rec.vrm, rec.driverName, rec.dateRequired, dispatchedKeysSet, unsentKeysSet));
           if (!orig || hasReplacementBeenSent(orig)) return false;
         }
@@ -1876,6 +1909,45 @@ function DispatchCentreComponent({
     } finally {
       setBusyKey(null);
     }
+  };
+
+  const handleSendReplacement = async (origPermit: CsvPermitRecord) => {
+    setSelectedRowRecord(origPermit);
+    onSelectRecord(origPermit);
+
+    const pendingCode = getPendingReplacementCode(origPermit);
+    if (pendingCode) {
+      await handleAction(origPermit, true, true, false);
+      return;
+    }
+
+    const w = getPermitVoucherWindow(origPermit);
+    const selectableForOrig = getSelectableActiveDateCodes({
+      vouchersDatabase,
+      database,
+      permitDateRequired: w.fromISO,
+      permitDateExpiry: w.toISO || w.fromISO,
+      currentRecord: origPermit,
+      extraExcludedCodes: [
+        origPermit.voucherCode,
+        origPermit.prePaidCode,
+        origPermit.voucherCodesText,
+        origPermit.replacementCode
+      ]
+    });
+    const availableForOrig = excludeRecordOwnCodes(selectableForOrig, origPermit);
+    if (availableForOrig.length > 0) {
+      const nextCode = cleanVoucherCodeValue(availableForOrig[0].code).toUpperCase();
+      if (nextCode && nextCode !== "-" && nextCode !== "CANCELLED") {
+        const repRecord = buildReplacementRecord(origPermit, nextCode) as CsvPermitRecord;
+        await handleAction(repRecord, true, true, false);
+        return;
+      }
+    }
+
+    setAssignmentError("No unused replacement voucher codes available for this permit's date range. Upload vouchers or use Edit / Choose Code.");
+    setTimeout(() => setAssignmentError(null), 6000);
+    await handleAction(origPermit, true, true, false);
   };
 
   const handleExportZip = () => {
@@ -2438,6 +2510,20 @@ function DispatchCentreComponent({
                 const isDispatched = checkIsRecordDispatched(record, record?.vrm, record?.driverName, record?.dateRequired, dispatchedKeysSet, unsentKeysSet);
                 const isDisp = isDispatched;
                 const replacementPending = !isBlocked && !isCancelled && isReplacementPending(record);
+                const isCancelledRow = Boolean(isCancelled || (record.status && String(record.status).trim().toUpperCase() === "CANCELLED"));
+                const isBeforeCutoff = isSubmittedBeforeReplacementCutoff(record);
+                const origSentPermit = (!isBlocked && isCancelledRow && !isBeforeCutoff)
+                  ? findOriginalSentPermit(
+                      record,
+                      vrmIndexMap,
+                      dispatchedKeysSet,
+                      unsentKeysSet,
+                      (rec) => checkIsRecordDispatched(rec, rec.vrm, rec.driverName, rec.dateRequired, dispatchedKeysSet, unsentKeysSet)
+                    )
+                  : null;
+                const repSent = hasReplacementBeenSent(origSentPermit);
+                const showSendReplacementAction = Boolean(!isBlocked && isCancelledRow && origSentPermit && !repSent);
+                const origBusyKey = origSentPermit ? String(origSentPermit.formId ?? origSentPermit.id ?? origSentPermit.vrm) : "";
                 const recordPk = getRecordPrimaryKey(record) || record?.vrm || String(record?.id || "");
                 const cleanVrmKey = record?.vrm ? record.vrm.toUpperCase().replace(/\s+/g, "") : "";
                 const trackInfo = emailTracking?.[recordPk] || (cleanVrmKey ? emailTracking?.[cleanVrmKey] : undefined) || (record?.formId ? emailTracking?.[String(record.formId)] : undefined);
@@ -2643,12 +2729,10 @@ function DispatchCentreComponent({
                         <span className="border border-rose-300 dark:border-rose-800/60 bg-rose-50 dark:bg-rose-950/30 text-rose-700 dark:text-rose-300 font-bold px-2 py-0.5 rounded text-[9px] tracking-wider uppercase inline-flex items-center justify-center whitespace-nowrap">
                           BLOCKED
                         </span>
-                      ) : (isCancelled || (record.status && String(record.status).trim().toUpperCase() === "CANCELLED")) ? (
-                        (() => {
-                          const origSentPermit = findOriginalSentPermit(record, vrmIndexMap, dispatchedKeysSet, unsentKeysSet, (rec) => checkIsRecordDispatched(rec, rec.vrm, rec.driverName, rec.dateRequired, dispatchedKeysSet, unsentKeysSet));
-                          const repSent = hasReplacementBeenSent(origSentPermit);
-                          if (origSentPermit && !repSent) {
-                            const origSentDate = dispatchDates[getPrimaryDispatchKey(origSentPermit)] || origSentPermit.dispatchedAt || origSentPermit.dateRequired || origSentPermit.validFrom;
+                      ) : isCancelledRow ? (
+                        showSendReplacementAction && origSentPermit ? (
+                          (() => {
+                            const origSentDate = dispatchDates?.[getPrimaryDispatchKey(origSentPermit)] || origSentPermit.dispatchedAt || origSentPermit.dateRequired || origSentPermit.validFrom;
                             const origValidTo = origSentPermit.validTo || origSentPermit.dateExpiry || addDays(parseDateToISO(origSentPermit.dateRequired || origSentPermit.validFrom || "") || getTodayISO(), 6);
                             const origId = origSentPermit.formId || origSentPermit.id;
                             return (
@@ -2656,29 +2740,17 @@ function DispatchCentreComponent({
                                 <span className="border border-red-300 dark:border-red-800/60 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-400 font-bold px-2 py-0.5 rounded text-[9px] tracking-wider uppercase inline-flex items-center justify-center whitespace-nowrap">
                                   CANCELLED
                                 </span>
-                                <div className="flex items-center gap-1.5 text-[9px] text-amber-600 dark:text-amber-400 font-medium whitespace-nowrap">
-                                  <span>Re-applied · original sent {formatDateDDMM(origSentDate)}, valid until {formatDateDDMM(origValidTo)} (#{origId})</span>
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      onSelectRecord(origSentPermit);
-                                    }}
-                                    className="px-1.5 py-0.5 bg-amber-600 hover:bg-amber-700 text-white rounded text-[9px] font-semibold cursor-pointer transition-colors shadow-xs"
-                                    title={`Select original permit #${origId} to send replacement`}
-                                  >
-                                    Send replacement
-                                  </button>
-                                </div>
+                                <span className="text-[9px] text-amber-600 dark:text-amber-400 font-medium whitespace-nowrap">
+                                  Re-applied · original sent {formatDateDDMM(origSentDate)}, valid until {formatDateDDMM(origValidTo)} (#{origId})
+                                </span>
                               </div>
                             );
-                          }
-                          return (
-                            <span className="border border-red-300 dark:border-red-800/60 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-400 font-bold px-2 py-0.5 rounded text-[9px] tracking-wider uppercase inline-flex items-center justify-center whitespace-nowrap">
-                              CANCELLED
-                            </span>
-                          );
-                        })()
+                          })()
+                        ) : (
+                          <span className="border border-red-300 dark:border-red-800/60 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-400 font-bold px-2 py-0.5 rounded text-[9px] tracking-wider uppercase inline-flex items-center justify-center whitespace-nowrap">
+                            CANCELLED
+                          </span>
+                        )
                       ) : replacementPending ? (
                         <span className="bg-amber-500/15 text-amber-400 border-amber-500/30 border font-bold px-2 py-0.5 rounded text-[9px] tracking-wider uppercase inline-flex items-center justify-center gap-1.5 whitespace-nowrap">
                           <RefreshCw className="h-2.5 w-2.5" aria-hidden="true" />
@@ -2736,57 +2808,129 @@ function DispatchCentreComponent({
                           <span>Edit</span>
                         </button>
                         {(() => {
+                          const baseActionLabel = getRowState({ isBlocked, isCancelled, isDispatched, replacementPending }).actionLabel;
+                          const isActionBusy = busyKey === rowKey || (Boolean(origBusyKey) && busyKey === origBusyKey);
+                          const isDropdownOpen = showSendReplacementAction && openActionDropdownKey === rowKey;
+                          const fallbackActionLabel = isDispatched ? "Unsend" : "Send cancellation";
+
                           const splitActionClasses = isBlocked
                             ? {
                                 main: "bg-slate-400 dark:bg-slate-700 cursor-not-allowed opacity-60",
                                 chevron: "bg-slate-400 dark:bg-slate-700 cursor-not-allowed opacity-60 border-l border-slate-500/50",
                               }
-                            : replacementPending
+                            : showSendReplacementAction
                               ? {
-                                  main: "cursor-pointer bg-amber-500/15 text-amber-400 border border-amber-500/30 hover:bg-amber-500/25",
-                                  chevron: "cursor-pointer bg-amber-500/15 text-amber-400 border-l border-amber-500/30 hover:bg-amber-500/25",
+                                  main: "cursor-pointer bg-amber-600 hover:bg-amber-700",
+                                  chevron: "cursor-pointer bg-amber-600 hover:bg-amber-700 border-l border-amber-700",
                                 }
-                              : isDispatched
+                              : replacementPending
                                 ? {
-                                    main: "cursor-pointer bg-[#dc2626] hover:bg-[#b91c1c]",
-                                    chevron: "cursor-pointer bg-[#dc2626] hover:bg-[#b91c1c] border-l border-[#b91c1c]",
+                                    main: "cursor-pointer bg-amber-500/15 text-amber-400 border border-amber-500/30 hover:bg-amber-500/25",
+                                    chevron: "cursor-pointer bg-amber-500/15 text-amber-400 border-l border-amber-500/30 hover:bg-amber-500/25",
                                   }
-                                : {
-                                    main: "cursor-pointer bg-[#1d75f2] hover:bg-[#1565d8]",
-                                    chevron: "cursor-pointer bg-[#1d75f2] hover:bg-[#1565d8] border-l border-[#1565d8]",
-                                  };
+                                : isDispatched
+                                  ? {
+                                      main: "cursor-pointer bg-[#dc2626] hover:bg-[#b91c1c]",
+                                      chevron: "cursor-pointer bg-[#dc2626] hover:bg-[#b91c1c] border-l border-[#b91c1c]",
+                                    }
+                                  : {
+                                      main: "cursor-pointer bg-[#1d75f2] hover:bg-[#1565d8]",
+                                      chevron: "cursor-pointer bg-[#1d75f2] hover:bg-[#1565d8] border-l border-[#1565d8]",
+                                    };
 
                           return (
-                            <div className="inline-flex items-center gap-1.5">
+                            <div className="relative inline-flex items-center gap-1.5">
                               <div className="inline-flex items-center justify-center rounded-md overflow-hidden shadow-xs">
                                 <button 
                                   type="button" 
-                                  disabled={busyKey === rowKey || isBlocked} 
-                                  onClick={() => { if (!isBlocked) handleAction(record, isDispatched, replacementPending, isCancelled); }} 
-                                  title={isBlocked ? "This VRM is on the Manage Blocklist — dispatch disabled" : undefined}
+                                  disabled={isActionBusy || isBlocked} 
+                                  onClick={() => {
+                                    if (isBlocked) return;
+                                    if (showSendReplacementAction && origSentPermit) {
+                                      setOpenActionDropdownKey(null);
+                                      setActionDropdownAnchorRect(null);
+                                      handleSendReplacement(origSentPermit);
+                                      return;
+                                    }
+                                    handleAction(record, isDispatched, replacementPending, isCancelled);
+                                  }} 
+                                  title={
+                                    isBlocked
+                                      ? "This VRM is on the Manage Blocklist — dispatch disabled"
+                                      : showSendReplacementAction && origSentPermit
+                                        ? `Send replacement email for original permit #${origSentPermit.formId || origSentPermit.id}`
+                                        : undefined
+                                  }
                                   className={`flex items-center gap-1 px-2 py-0.5 text-[10px] font-medium transition-colors disabled:opacity-50 whitespace-nowrap ${replacementPending ? "text-amber-400" : "text-white"} ${splitActionClasses.main}`}
                                 >
-                                  {busyKey === rowKey ? (
+                                  {isActionBusy ? (
                                     <RefreshCw className="w-2.5 h-2.5 animate-spin" />
                                   ) : (
-                                    replacementPending ? (
+                                    (showSendReplacementAction || replacementPending) ? (
                                       <RefreshCw className="w-2.5 h-2.5" aria-hidden="true" />
                                     ) : (
                                       <Mail className="w-2.5 h-2.5" />
                                     )
                                   )}
-                                  <span>{getRowState({ isBlocked, isCancelled, isDispatched, replacementPending }).actionLabel}</span>
+                                  <span>{showSendReplacementAction ? "Send replacement" : baseActionLabel}</span>
                                 </button>
                                 <button 
                                   type="button" 
-                                  disabled={isBlocked}
-                                  onClick={() => { if (!isBlocked) onSelectRecord(record); }} 
-                                  className={`px-1.5 py-0.5 transition-colors ${replacementPending ? "text-amber-400" : "text-white"} ${splitActionClasses.chevron}`}
-                                  title={isBlocked ? "Disabled" : "Select Record"}
+                                  disabled={isBlocked || isActionBusy}
+                                  data-action-dropdown-trigger={showSendReplacementAction ? rowKey : undefined}
+                                  aria-haspopup={showSendReplacementAction ? "menu" : undefined}
+                                  aria-expanded={showSendReplacementAction ? isDropdownOpen : undefined}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    if (isBlocked) return;
+                                    if (showSendReplacementAction) {
+                                      if (isDropdownOpen) {
+                                        setOpenActionDropdownKey(null);
+                                        setActionDropdownAnchorRect(null);
+                                      } else {
+                                        setActionDropdownAnchorRect(e.currentTarget.getBoundingClientRect());
+                                        setOpenActionDropdownKey(rowKey);
+                                      }
+                                      return;
+                                    }
+                                    onSelectRecord(record);
+                                  }} 
+                                  className={`px-1.5 py-0.5 transition-colors disabled:opacity-50 ${replacementPending ? "text-amber-400" : "text-white"} ${splitActionClasses.chevron}`}
+                                  title={isBlocked ? "Disabled" : showSendReplacementAction ? "More actions" : "Select Record"}
                                 >
                                   <ChevronDown className="w-2.5 h-2.5" />
                                 </button>
                               </div>
+                              {isDropdownOpen && actionDropdownAnchorRect && createPortal(
+                                <div
+                                  ref={actionDropdownRef}
+                                  role="menu"
+                                  aria-label="Fallback permit actions"
+                                  className="fixed z-[99999] min-w-[140px] bg-white dark:bg-[#071b30] border border-slate-200 dark:border-[#1e436c] rounded-md shadow-xl py-1 text-left"
+                                  style={{
+                                    top: `${actionDropdownAnchorRect.bottom + 4}px`,
+                                    right: `${Math.max(12, window.innerWidth - actionDropdownAnchorRect.right)}px`
+                                  }}
+                                  onClick={(e) => e.stopPropagation()}
+                                >
+                                  <button
+                                    type="button"
+                                    role="menuitem"
+                                    disabled={isActionBusy}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setOpenActionDropdownKey(null);
+                                      setActionDropdownAnchorRect(null);
+                                      handleAction(record, isDispatched, replacementPending, isCancelled);
+                                    }}
+                                    className="w-full flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#0d2847] cursor-pointer transition-colors"
+                                  >
+                                    <Mail className="w-3 h-3 text-slate-500 dark:text-slate-400" />
+                                    <span>{fallbackActionLabel}</span>
+                                  </button>
+                                </div>,
+                                document.body
+                              )}
                               <button
                                 type="button"
                                 onClick={(e) => {

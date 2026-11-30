@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { findOriginalSentPermit, hasReplacementBeenSent } from '../utils/csvParser';
+import { findOriginalSentPermit, hasReplacementBeenSent, isSubmittedBeforeReplacementCutoff } from '../utils/csvParser';
 import type { CsvPermitRecord } from '../utils/csvParser';
 
 const makePermit = (overrides: Partial<CsvPermitRecord> & { id: string; vrm: string; validFrom: string }): CsvPermitRecord => ({
@@ -128,8 +128,8 @@ describe('Re-application and Replacement Flow Tests', () => {
     assert.equal(found, null);
   });
 
-  it('hasReplacementBeenSent detects replacement after original permit is replaced/resent', () => {
-    const original = makePermit({
+  it('hasReplacementBeenSent detects replacement after original permit is replaced/resent (pending and completed)', () => {
+    const pendingReplacement = makePermit({
       id: '100',
       formId: '100',
       vrm: 'AB12CDE',
@@ -139,14 +139,31 @@ describe('Re-application and Replacement Flow Tests', () => {
       isResend: true
     });
 
-    assert.equal(hasReplacementBeenSent(original), true);
+    assert.equal(hasReplacementBeenSent(pendingReplacement), true);
+
+    const completedReplacement = makePermit({
+      id: '100',
+      formId: '100',
+      vrm: 'AB12CDE',
+      validFrom: '2026-11-20',
+      voucherCode: 'VCH_NEW_1',
+      originalVoucherCode: 'VCH_ORIG',
+      replacementCode: undefined,
+      emailTemplate: undefined,
+      isResend: false,
+      status: 'SENT',
+      isDispatched: true
+    });
+
+    assert.equal(hasReplacementBeenSent(completedReplacement), true);
 
     const pristineOriginal = makePermit({
       id: '100',
       formId: '100',
       vrm: 'AB12CDE',
       validFrom: '2026-11-20',
-      voucherCode: 'VCH_ORIG'
+      voucherCode: 'VCH_ORIG',
+      originalVoucherCode: 'VCH_ORIG'
     });
 
     assert.equal(hasReplacementBeenSent(pristineOriginal), false);
@@ -165,5 +182,359 @@ describe('Re-application and Replacement Flow Tests', () => {
 
     assert.equal(reapplication.cancellationReason, 'DUPLICATE_VRM');
     assert.equal(reapplication.isCancelled, true);
+  });
+
+  it('renders Send replacement in Actions (not Status) for 30/11/2026+ rows in both Send and Unsend states, exposes fallback dropdown, triggers onResendRecord, and reverts after completion', async () => {
+    const { createRequire } = await import('node:module');
+    const require = createRequire(import.meta.url);
+    let JSDOMClass: any = null;
+    try {
+      JSDOMClass = require('jsdom').JSDOM;
+    } catch {
+      return;
+    }
+
+    const dom = new JSDOMClass('<!doctype html><html><body><div id="root"></div></body></html>', {
+      url: 'http://localhost/'
+    });
+    const win = dom.window;
+    globalThis.window = win as any;
+    globalThis.document = win.document;
+    Object.defineProperty(globalThis, 'navigator', { value: win.navigator, configurable: true });
+    globalThis.localStorage = {
+      getItem: () => null,
+      setItem: () => {},
+      removeItem: () => {},
+      clear: () => {}
+    } as any;
+    globalThis.matchMedia = win.matchMedia || ((query: string) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false
+    }) as any);
+    globalThis.ResizeObserver = win.ResizeObserver || class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    };
+    globalThis.MutationObserver = win.MutationObserver || class {
+      observe() {}
+      disconnect() {}
+      takeRecords() { return []; }
+    };
+    globalThis.MouseEvent = win.MouseEvent;
+    globalThis.KeyboardEvent = win.KeyboardEvent;
+    globalThis.getComputedStyle = win.getComputedStyle;
+    globalThis.requestAnimationFrame = win.requestAnimationFrame || ((cb: FrameRequestCallback) => setTimeout(cb, 0));
+
+    const React = await import('react');
+    const ReactDOMClient = await import('react-dom/client');
+    const { act } = await import('react');
+    const { DispatchCentre } = await import('../components/DispatchCentre');
+    const { getRecordPrimaryKey, getRecordKeys } = await import('../utils/dispatchUtils');
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = ReactDOMClient.createRoot(container);
+
+    const original = makePermit({
+      id: '100',
+      formId: '100',
+      vrm: 'AB12CDE',
+      driverName: 'Alice Driver',
+      validFrom: '2026-11-28',
+      validTo: '2026-12-04',
+      dateRequired: '2026-11-28',
+      dateExpiry: '2026-12-04',
+      startTime: '28/11/2026 09:00:00',
+      voucherCode: 'VCH_ORIG',
+      prePaidCode: 'VCH_ORIG',
+      status: 'SENT',
+      isDispatched: true
+    });
+
+    const pastReapplication = makePermit({
+      id: '101',
+      formId: '101',
+      vrm: 'AB12CDE',
+      driverName: 'Alice Past',
+      validFrom: '2026-11-28',
+      validTo: '2026-12-04',
+      dateRequired: '2026-11-28',
+      dateExpiry: '2026-12-04',
+      startTime: '29/11/2026 23:55:00',
+      voucherCode: 'CANCELLED',
+      status: 'CANCELLED',
+      isCancelled: true,
+      cancellationReason: 'DUPLICATE_VRM'
+    });
+
+    // Today re-application in Send state (!isDispatched)
+    const todayReapplicationSendState = makePermit({
+      id: '102',
+      formId: '102',
+      vrm: 'AB12CDE',
+      driverName: 'Alice Reapplied Send',
+      validFrom: '2026-11-28',
+      validTo: '2026-12-04',
+      dateRequired: '2026-11-28',
+      dateExpiry: '2026-12-04',
+      startTime: '30/11/2026 08:15:00',
+      voucherCode: 'CANCELLED',
+      status: 'CANCELLED',
+      isCancelled: true,
+      cancellationReason: 'DUPLICATE_VRM'
+    });
+
+    // Today re-application in Unsend state (isDispatched = true via dispatchedKeys)
+    const secondOriginal = makePermit({
+      id: '200',
+      formId: '200',
+      vrm: 'XY99ZZZ',
+      driverName: 'Bob Driver',
+      validFrom: '2026-11-28',
+      validTo: '2026-12-04',
+      dateRequired: '2026-11-28',
+      dateExpiry: '2026-12-04',
+      startTime: '28/11/2026 10:00:00',
+      voucherCode: 'VCH_BOB_ORIG',
+      prePaidCode: 'VCH_BOB_ORIG',
+      status: 'SENT',
+      isDispatched: true
+    });
+
+    const todayReapplicationUnsendState = makePermit({
+      id: '202',
+      formId: '202',
+      vrm: 'XY99ZZZ',
+      driverName: 'Bob Reapplied Unsend',
+      validFrom: '2026-11-28',
+      validTo: '2026-12-04',
+      dateRequired: '2026-11-28',
+      dateExpiry: '2026-12-04',
+      startTime: '30/11/2026 09:30:00',
+      voucherCode: 'CANCELLED',
+      status: 'CANCELLED',
+      isCancelled: true,
+      cancellationReason: 'DUPLICATE_VRM'
+    });
+
+    assert.equal(isSubmittedBeforeReplacementCutoff(pastReapplication), true);
+    assert.equal(isSubmittedBeforeReplacementCutoff(todayReapplicationSendState), false);
+    assert.equal(isSubmittedBeforeReplacementCutoff(todayReapplicationUnsendState), false);
+
+    const dispatchedKeys = [
+      getRecordPrimaryKey(original),
+      ...getRecordKeys(original),
+      getRecordPrimaryKey(secondOriginal),
+      ...getRecordKeys(secondOriginal),
+      getRecordPrimaryKey(todayReapplicationUnsendState),
+      ...getRecordKeys(todayReapplicationUnsendState)
+    ].filter(Boolean) as string[];
+
+    const vouchers = [
+      { code: 'VCH_ORIG', validFrom: '2026-11-28', validTo: '2026-12-04', status: 'used', isUsed: true },
+      { code: 'VCH_BOB_ORIG', validFrom: '2026-11-28', validTo: '2026-12-04', status: 'used', isUsed: true },
+      { code: 'VCH_NEW_1', validFrom: '2026-11-28', validTo: '2026-12-04', status: 'active', isUsed: false }
+    ];
+
+    const selectedCalls: CsvPermitRecord[] = [];
+    const sendCalls: CsvPermitRecord[] = [];
+    const unsendCalls: CsvPermitRecord[] = [];
+    const resendCalls: CsvPermitRecord[] = [];
+
+    await act(async () => {
+      root.render(
+        React.createElement(DispatchCentre, {
+          database: [
+            original,
+            pastReapplication,
+            todayReapplicationSendState,
+            secondOriginal,
+            todayReapplicationUnsendState
+          ],
+          vouchersDatabase: vouchers as any,
+          dispatchedKeys,
+          unsentKeys: [],
+          dateRangeFilter: 'all',
+          processingDate: '2026-11-30',
+          onSelectRecord: (rec) => { selectedCalls.push(rec); },
+          onSendRecord: (rec) => { sendCalls.push(rec); },
+          onResendRecord: async (rec) => {
+            resendCalls.push(rec);
+            return true;
+          },
+          onUnsendRecord: (rec) => { unsendCalls.push(rec); }
+        })
+      );
+    });
+
+    const sendRepButtons = Array.from(container.querySelectorAll('button')).filter(
+      (b) => b.textContent?.trim() === 'Send replacement'
+    );
+    assert.equal(sendRepButtons.length, 2, 'Both today re-application rows (Send and Unsend states) should show Send replacement in Actions');
+    assert.ok(container.textContent?.includes('Re-applied (2)'), 'Re-applied filter count should only count records from 30/11/2026 onwards');
+
+    // Verify Status column (col index 11) is strictly read-only on all rows
+    const rows = Array.from(container.querySelectorAll('tbody tr'));
+    for (const tr of rows) {
+      const cells = tr.querySelectorAll('td');
+      const statusCell = cells[11];
+      assert.equal(statusCell?.querySelectorAll('button').length ?? 0, 0, 'Status column must be strictly read-only with zero buttons');
+    }
+
+    // Past row keeps plain CANCELLED status and normal Send/Unsend button in Actions (no Send replacement)
+    const pastRow = rows.find(tr => tr.textContent?.includes('Alice Past'));
+    assert.ok(pastRow, 'Past re-application row must render');
+    assert.equal(pastRow.textContent?.includes('Send replacement'), false, 'Pre-30/11/2026 row must NOT show Send replacement');
+    assert.equal(pastRow.textContent?.includes('Re-applied · original sent'), false, 'Pre-30/11/2026 row must only show CANCELLED badge');
+
+    // Today Send-state row shows amber note in Status and Send replacement in Actions
+    const sendStateRow = rows.find(tr => tr.textContent?.includes('Alice Reapplied Send'));
+    assert.ok(sendStateRow);
+    const sendStateStatusCell = sendStateRow.querySelectorAll('td')[11];
+    const sendStateActionsCell = sendStateRow.querySelectorAll('td')[12];
+    assert.ok(sendStateStatusCell?.textContent?.includes('Re-applied · original sent'), 'Status cell shows read-only Re-applied note');
+    assert.equal(sendStateActionsCell?.querySelector('button[title*="Send replacement"]')?.textContent?.trim(), 'Send replacement');
+
+    // Today Unsend-state row also overrides Unsend with Send replacement in Actions
+    const unsendStateRow = rows.find(tr => tr.textContent?.includes('Bob Reapplied Unsend'));
+    assert.ok(unsendStateRow);
+    const unsendStateActionsCell = unsendStateRow.querySelectorAll('td')[12];
+    const unsendRowActionLabels = Array.from(unsendStateActionsCell?.querySelectorAll('button') || []).map(b => b.textContent?.trim());
+    assert.ok(unsendRowActionLabels.includes('Send replacement'), 'Unsend-state re-application row must replace Unsend with Send replacement');
+    assert.equal(unsendRowActionLabels.includes('Unsend'), false, 'Primary button must not show Unsend while Send replacement is active');
+
+    // Open dropdown on Send-state row -> exposes "Send cancellation" and calls onSendRecord when clicked
+    const sendChevron = sendStateActionsCell?.querySelector('button[data-action-dropdown-trigger]') as HTMLButtonElement;
+    assert.ok(sendChevron, 'Chevron trigger should exist for Send-state re-applied row');
+    await act(async () => {
+      sendChevron.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+    });
+    const sendCancellationItem = Array.from(document.querySelectorAll('[role="menuitem"]')).find(
+      el => el.textContent?.trim() === 'Send cancellation'
+    ) as HTMLButtonElement | undefined;
+    assert.ok(sendCancellationItem, 'Dropdown must expose Send cancellation for non-dispatched cancelled row');
+    await act(async () => {
+      sendCancellationItem.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+    });
+    assert.equal(sendCalls.length, 1);
+    assert.equal(String(sendCalls[0].formId), '102');
+
+    // Open dropdown on Unsend-state row -> exposes "Unsend" and calls onUnsendRecord when clicked
+    const unsendChevron = unsendStateActionsCell?.querySelector('button[data-action-dropdown-trigger]') as HTMLButtonElement;
+    assert.ok(unsendChevron, 'Chevron trigger should exist for Unsend-state re-applied row');
+    await act(async () => {
+      unsendChevron.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+    });
+    const unsendMenuItem = Array.from(document.querySelectorAll('[role="menuitem"]')).find(
+      el => el.textContent?.trim() === 'Unsend'
+    ) as HTMLButtonElement | undefined;
+    assert.ok(unsendMenuItem, 'Dropdown must expose Unsend for dispatched cancelled row');
+    await act(async () => {
+      unsendMenuItem.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+    });
+    assert.equal(unsendCalls.length, 1);
+    assert.equal(String(unsendCalls[0].formId), '202');
+
+    // Click primary "Send replacement" button on Alice Reapplied Send -> selects #100 & calls onResendRecord
+    const sendRepBtn = Array.from(sendStateActionsCell?.querySelectorAll('button') || []).find(
+      b => b.textContent?.trim() === 'Send replacement'
+    )!;
+    await act(async () => {
+      sendRepBtn.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+    });
+
+    assert.equal(selectedCalls.length, 1);
+    assert.equal(String(selectedCalls[0].formId), '100');
+    assert.equal(resendCalls.length, 1, 'onResendRecord must be triggered once when Send replacement is pressed');
+    assert.equal(String(resendCalls[0].formId), '100');
+    assert.equal(resendCalls[0].replacementCode, 'VCH_NEW_1');
+    assert.equal(resendCalls[0].originalVoucherCode, 'VCH_ORIG');
+    assert.equal(resendCalls[0].isResend, true);
+    assert.equal(resendCalls[0].emailTemplate, 'replacement');
+
+    // Simulate post-send database update where both #100 and #200 have completed replacements
+    const updatedOriginal: CsvPermitRecord = {
+      ...original,
+      voucherCode: 'VCH_NEW_1',
+      prePaidCode: 'VCH_NEW_1',
+      originalVoucherCode: 'VCH_ORIG',
+      replacementCode: undefined,
+      isResend: false,
+      emailTemplate: undefined,
+      status: 'SENT',
+      isDispatched: true
+    };
+    const updatedSecondOriginal: CsvPermitRecord = {
+      ...secondOriginal,
+      voucherCode: 'VCH_BOB_NEW',
+      prePaidCode: 'VCH_BOB_NEW',
+      originalVoucherCode: 'VCH_BOB_ORIG',
+      replacementCode: undefined,
+      isResend: false,
+      emailTemplate: undefined,
+      status: 'SENT',
+      isDispatched: true
+    };
+
+    await act(async () => {
+      root.render(
+        React.createElement(DispatchCentre, {
+          database: [
+            updatedOriginal,
+            pastReapplication,
+            todayReapplicationSendState,
+            updatedSecondOriginal,
+            todayReapplicationUnsendState
+          ],
+          vouchersDatabase: vouchers.map(v => ({ ...v, status: 'used', isUsed: true })) as any,
+          dispatchedKeys,
+          unsentKeys: [],
+          dateRangeFilter: 'all',
+          processingDate: '2026-11-30',
+          onSelectRecord: () => {},
+          onSendRecord: () => {},
+          onResendRecord: async () => true,
+          onUnsendRecord: () => {}
+        })
+      );
+    });
+
+    const sendRepBtnAfter = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === 'Send replacement'
+    );
+    assert.equal(sendRepBtnAfter, undefined, 'Send replacement button must revert to Send/Unsend after replacement has been sent');
+    assert.equal(container.textContent?.includes('Re-applied · original sent'), false);
+
+    const rowsAfter = Array.from(container.querySelectorAll('tbody tr'));
+    const sendRowAfter = rowsAfter.find(tr => tr.textContent?.includes('Alice Reapplied Send'));
+    const unsendRowAfter = rowsAfter.find(tr => tr.textContent?.includes('Bob Reapplied Unsend'));
+    assert.ok(sendRowAfter?.querySelectorAll('td')[12]?.textContent?.includes('Send'), 'Non-dispatched cancelled row reverts to Send');
+    assert.ok(unsendRowAfter?.querySelectorAll('td')[12]?.textContent?.includes('Unsend'), 'Dispatched cancelled row reverts to Unsend');
+
+    await act(async () => root.unmount());
+    container.remove();
+  });
+
+
+  it('isSubmittedBeforeReplacementCutoff treats pre-30/11/2026 records as past and 30/11/2026+ as active', () => {
+    assert.equal(
+      isSubmittedBeforeReplacementCutoff(makePermit({ id: '1', vrm: 'AB12CDE', validFrom: '2026-11-28', startTime: '29/11/2026 23:59:59', createdAt: '2026-11-30T08:00:00Z' })),
+      true
+    );
+    assert.equal(
+      isSubmittedBeforeReplacementCutoff(makePermit({ id: '2', vrm: 'AB12CDE', validFrom: '2026-11-28', startTime: '30/11/2026 00:01:00' })),
+      false
+    );
+    assert.equal(
+      isSubmittedBeforeReplacementCutoff(makePermit({ id: '3', vrm: 'AB12CDE', validFrom: '2026-12-01', createdAt: '2026-12-01T10:00:00Z' })),
+      false
+    );
   });
 });
