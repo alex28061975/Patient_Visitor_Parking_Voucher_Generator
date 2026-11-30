@@ -3569,3 +3569,90 @@ export function cleanVrm(value: string, driverName: string): { vrm: string; driv
 export function isVrmPending(vrm: string): boolean {
   return vrm === "PENDING" || vrm === "PENDING_CORRECTION";
 }
+
+export function formatDateDDMM(dateStr?: string | null): string {
+  if (!dateStr) return "";
+  const iso = parseDateToISO(dateStr) || String(dateStr).trim();
+  const match = iso.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (match) {
+    return `${match[3]}/${match[2]}`;
+  }
+  const ukMatch = iso.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})/);
+  if (ukMatch) {
+    return `${ukMatch[1].padStart(2, "0")}/${ukMatch[2].padStart(2, "0")}`;
+  }
+  return iso.substring(0, 5);
+}
+
+export function hasReplacementBeenSent(record?: CsvPermitRecord | null): boolean {
+  if (!record) return false;
+  return Boolean(
+    (record.replacementCode && record.replacementCode !== "-" && record.replacementCode !== "CANCELLED") ||
+    record.isResend ||
+    record.emailTemplate === "replacement"
+  );
+}
+
+export function findOriginalSentPermit(
+  record?: CsvPermitRecord | null,
+  vrmIndex?: Map<string, CsvPermitRecord[]> | CsvPermitRecord[] | null,
+  dispatchedKeys?: string[] | Set<string>,
+  unsentKeys?: string[] | Set<string>,
+  customIsDispatched?: (rec: CsvPermitRecord) => boolean
+): CsvPermitRecord | null {
+  if (!record) return null;
+  const cancelReason = String(record.cancellationReason || "").trim().toUpperCase();
+  if (cancelReason !== "DUPLICATE_VRM") return null;
+
+  const cleanVrm = (record.vrm || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  if (!cleanVrm) return null;
+
+  const targetDateISO = parseDateToISO(record.dateRequired || record.validFrom || "");
+  if (!targetDateISO) return null;
+
+  let candidates: CsvPermitRecord[] = [];
+  if (vrmIndex instanceof Map) {
+    candidates = vrmIndex.get(cleanVrm) || [];
+  } else if (Array.isArray(vrmIndex)) {
+    candidates = vrmIndex.filter(r => (r?.vrm || "").toUpperCase().replace(/[^A-Z0-9]/g, "") === cleanVrm);
+  }
+
+  if (candidates.length === 0) return null;
+
+  let bestOriginal: CsvPermitRecord | null = null;
+  let bestTime = -1;
+
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    if (isSamePermitRecord(candidate, record)) continue;
+    if (isRecordCancelled(candidate)) continue;
+
+    // Must be dispatched
+    const isDisp = customIsDispatched 
+      ? customIsDispatched(candidate)
+      : (dispatchedKeys ? (Array.isArray(dispatchedKeys) ? dispatchedKeys : Array.from(dispatchedKeys)).some(k => {
+          const sK = String(k);
+          return sK === String(candidate.formId) || sK === String(candidate.id) || sK === String(candidate.formId ? `form_${candidate.formId}` : "") || sK === String(candidate.id ? `id_${candidate.id}` : "");
+        }) : false);
+
+    if (!isDisp) continue;
+
+    // Must be strictly earlier
+    const isEarlier = isRecordStrictlyEarlier(candidate, record) ||
+      (extractRecordSubmissionTimeMs(candidate) > 0 && extractRecordSubmissionTimeMs(record) > 0 && extractRecordSubmissionTimeMs(candidate) < extractRecordSubmissionTimeMs(record)) ||
+      (extractRecordNumericFormId(candidate) > 0 && extractRecordNumericFormId(record) > 0 && extractRecordNumericFormId(candidate) < extractRecordNumericFormId(record));
+    if (!isEarlier) continue;
+
+    // Must have same valid-from ISO date
+    const candDateISO = parseDateToISO(candidate.dateRequired || candidate.validFrom || "");
+    if (!candDateISO || candDateISO !== targetDateISO) continue;
+
+    const timeCand = extractRecordSubmissionTimeMs(candidate) || extractRecordNumericFormId(candidate) || 0;
+    if (timeCand >= bestTime) {
+      bestTime = timeCand;
+      bestOriginal = candidate;
+    }
+  }
+
+  return bestOriginal;
+}

@@ -62,9 +62,12 @@ import {
   cleanVrm,
   safeParseDateToTimestamp,
   safeParseDMYToISO,
-  parseFullDateTimeMs
+  parseFullDateTimeMs,
+  findOriginalSentPermit,
+  hasReplacementBeenSent,
+  formatDateDDMM
 } from "../utils/csvParser";
-import { checkIsRecordDispatched, isRecordMatch, isPlaceholderVrm, getRecordPrimaryKey, getRecordKeys, buildReplacementFormUpdate, getRowState, startQrClipboardWrite, ClipboardWriteSession } from "../utils/dispatchUtils";
+import { checkIsRecordDispatched, isRecordMatch, isPlaceholderVrm, getPrimaryDispatchKey, getRecordPrimaryKey, getRecordKeys, buildReplacementFormUpdate, getRowState, startQrClipboardWrite, ClipboardWriteSession } from "../utils/dispatchUtils";
 import { safeLocalStorage } from "../utils/safeLocalStorage";
 import { isVrmSilentBlockedSync } from "../lib/blocklist";
 import { VoucherCodePicker } from "./VoucherCodePicker";
@@ -961,10 +964,33 @@ function DispatchCentreComponent({
   const [sortKey, setSortKey] = useState<SortKey | null>(null);
   const [sortDirection, setSortDirection] = useState<SortDirection>(null);
 
-  const [statusFilter, setStatusFilter] = useState<"ALL" | "PENDING" | "SENT" | "CANCELLED" | "BLOCKED" | "REPLACEMENT">("ALL");
+  const [statusFilter, setStatusFilter] = useState<"ALL" | "PENDING" | "SENT" | "CANCELLED" | "BLOCKED" | "REPLACEMENT" | "REAPPLIED">("ALL");
   const [hospitalFilter, setHospitalFilter] = useState<string>("ALL");
   const [wardFilter, setWardFilter] = useState<string>("ALL");
   const [dateFilter, setDateFilter] = useState<"ALL" | "TODAY" | "THIS_WEEK" | "THIS_MONTH" | "CUSTOM">("THIS_WEEK");
+
+  const vrmIndexMap = useMemo(() => {
+    const map = new Map<string, CsvPermitRecord[]>();
+    for (const r of database) {
+      const cv = (r.vrm || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+      if (cv) {
+        let arr = map.get(cv);
+        if (!arr) {
+          arr = [];
+          map.set(cv, arr);
+        }
+        arr.push(r);
+      }
+    }
+    return map;
+  }, [database]);
+
+  const reappliedCount = useMemo(() => {
+    return database.filter(r => {
+      const orig = findOriginalSentPermit(r, vrmIndexMap, dispatchedKeysSet, unsentKeysSet, (rec) => checkIsRecordDispatched(rec, rec.vrm, rec.driverName, rec.dateRequired, dispatchedKeysSet, unsentKeysSet));
+      return orig && !hasReplacementBeenSent(orig);
+    }).length;
+  }, [database, vrmIndexMap, dispatchedKeysSet, unsentKeysSet]);
 
   useEffect(() => {
     if (dateFilter === "TODAY" || dateFilter === "CUSTOM") return;
@@ -1456,6 +1482,10 @@ function DispatchCentreComponent({
         if (statusFilter === "CANCELLED" && status.toUpperCase() !== "CANCELLED") return false;
         if (statusFilter === "BLOCKED" && status !== "BLOCKED") return false;
         if (statusFilter === "REPLACEMENT" && status !== "REPLACEMENT") return false;
+        if (statusFilter === "REAPPLIED") {
+          const orig = findOriginalSentPermit(record, vrmIndexMap, dispatchedKeysSet, unsentKeysSet, (rec) => checkIsRecordDispatched(rec, rec.vrm, rec.driverName, rec.dateRequired, dispatchedKeysSet, unsentKeysSet));
+          if (!orig || hasReplacementBeenSent(orig)) return false;
+        }
       }
 
       if (cleanHospitalFilter) {
@@ -2077,6 +2107,7 @@ function DispatchCentreComponent({
                 <option value="PENDING" className="bg-white dark:bg-[#020B19] text-slate-900 dark:text-white">PENDING</option>
                 <option value="SENT" className="bg-white dark:bg-[#020B19] text-slate-900 dark:text-white">SENT</option>
                 <option value="CANCELLED" className="bg-white dark:bg-[#020B19] text-slate-900 dark:text-white">CANCELLED</option>
+                <option value="REAPPLIED" className="bg-white dark:bg-[#020B19] text-slate-900 dark:text-white">Re-applied ({reappliedCount})</option>
                 <option value="BLOCKED" className="bg-white dark:bg-[#020B19] text-slate-900 dark:text-white">BLOCKED</option>
                 <option value="REPLACEMENT" className="bg-white dark:bg-[#020B19] text-slate-900 dark:text-white">REPLACEMENT</option>
               </select>
@@ -2613,9 +2644,41 @@ function DispatchCentreComponent({
                           BLOCKED
                         </span>
                       ) : (isCancelled || (record.status && String(record.status).trim().toUpperCase() === "CANCELLED")) ? (
-                        <span className="border border-red-300 dark:border-red-800/60 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-400 font-bold px-2 py-0.5 rounded text-[9px] tracking-wider uppercase inline-flex items-center justify-center whitespace-nowrap">
-                          CANCELLED
-                        </span>
+                        (() => {
+                          const origSentPermit = findOriginalSentPermit(record, vrmIndexMap, dispatchedKeysSet, unsentKeysSet, (rec) => checkIsRecordDispatched(rec, rec.vrm, rec.driverName, rec.dateRequired, dispatchedKeysSet, unsentKeysSet));
+                          const repSent = hasReplacementBeenSent(origSentPermit);
+                          if (origSentPermit && !repSent) {
+                            const origSentDate = dispatchDates[getPrimaryDispatchKey(origSentPermit)] || origSentPermit.dispatchedAt || origSentPermit.dateRequired || origSentPermit.validFrom;
+                            const origValidTo = origSentPermit.validTo || origSentPermit.dateExpiry || addDays(parseDateToISO(origSentPermit.dateRequired || origSentPermit.validFrom || "") || getTodayISO(), 6);
+                            const origId = origSentPermit.formId || origSentPermit.id;
+                            return (
+                              <div className="flex flex-col items-center gap-1">
+                                <span className="border border-red-300 dark:border-red-800/60 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-400 font-bold px-2 py-0.5 rounded text-[9px] tracking-wider uppercase inline-flex items-center justify-center whitespace-nowrap">
+                                  CANCELLED
+                                </span>
+                                <div className="flex items-center gap-1.5 text-[9px] text-amber-600 dark:text-amber-400 font-medium whitespace-nowrap">
+                                  <span>Re-applied · original sent {formatDateDDMM(origSentDate)}, valid until {formatDateDDMM(origValidTo)} (#{origId})</span>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      onSelectRecord(origSentPermit);
+                                    }}
+                                    className="px-1.5 py-0.5 bg-amber-600 hover:bg-amber-700 text-white rounded text-[9px] font-semibold cursor-pointer transition-colors shadow-xs"
+                                    title={`Select original permit #${origId} to send replacement`}
+                                  >
+                                    Send replacement
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          }
+                          return (
+                            <span className="border border-red-300 dark:border-red-800/60 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-400 font-bold px-2 py-0.5 rounded text-[9px] tracking-wider uppercase inline-flex items-center justify-center whitespace-nowrap">
+                              CANCELLED
+                            </span>
+                          );
+                        })()
                       ) : replacementPending ? (
                         <span className="bg-amber-500/15 text-amber-400 border-amber-500/30 border font-bold px-2 py-0.5 rounded text-[9px] tracking-wider uppercase inline-flex items-center justify-center gap-1.5 whitespace-nowrap">
                           <RefreshCw className="h-2.5 w-2.5" aria-hidden="true" />
