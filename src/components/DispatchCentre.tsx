@@ -1861,6 +1861,23 @@ function DispatchCentreComponent({
   const availableWards = allWardsList;
 
   const handleAction = async (record: CsvPermitRecord, sent: boolean, replacement = false, cancelled = false) => {
+    const isBeforeCutoff = isSubmittedBeforeReplacementCutoff(record);
+    const isCancelledForAction = Boolean(cancelled || recordCancellationMap.get(record) || record.isCancelled || (record.status && String(record.status).trim().toUpperCase() === "CANCELLED"));
+    const origSentForAction = (!isBeforeCutoff && isCancelledForAction)
+      ? findOriginalSentPermit(
+          record,
+          vrmIndexMap,
+          dispatchedKeysSet,
+          unsentKeysSet,
+          (rec) => checkIsRecordDispatched(rec, rec.vrm, rec.driverName, rec.dateRequired, dispatchedKeysSet, unsentKeysSet)
+        )
+      : null;
+    if (origSentForAction && hasReplacementBeenSent(origSentForAction) && !sent) {
+      setAssignmentError("Replacement already sent, no cancellation email needed.");
+      setTimeout(() => setAssignmentError(null), 6000);
+      return;
+    }
+
     // Initiate clipboard write synchronously on the click tick before any awaits
     const isBlockedRow = isVrmSilentBlockedSync(record?.vrm);
     const isCancelledRow = Boolean(cancelled || recordCancellationMap.get(record));
@@ -2553,6 +2570,14 @@ function DispatchCentreComponent({
                   : null;
                 const repSent = hasReplacementBeenSent(origSentPermit);
                 const showSendReplacementAction = Boolean(!isBlocked && isCancelledRow && origSentPermit && !repSent);
+                const showUnsendReplacementSent = Boolean(
+                  !isBlocked &&
+                  !isDispatched &&
+                  isCancelledRow &&
+                  !isBeforeCutoff &&
+                  origSentPermit &&
+                  repSent
+                );
                 const origBusyKey = origSentPermit ? String(origSentPermit.formId ?? origSentPermit.id ?? origSentPermit.vrm) : "";
                 const recordPk = getRecordPrimaryKey(record) || record?.vrm || String(record?.id || "");
                 const cleanVrmKey = record?.vrm ? record.vrm.toUpperCase().replace(/\s+/g, "") : "";
@@ -2820,9 +2845,11 @@ function DispatchCentreComponent({
                           <span>Edit</span>
                         </button>
                         {(() => {
-                          const baseActionLabel = getRowState({ isBlocked, isCancelled, isDispatched, replacementPending }).actionLabel;
+                          const baseActionLabel = showUnsendReplacementSent
+                            ? "Unsend"
+                            : getRowState({ isBlocked, isCancelled, isDispatched, replacementPending }).actionLabel;
                           const isActionBusy = busyKey === rowKey || (Boolean(origBusyKey) && busyKey === origBusyKey);
-                          const isDropdownOpen = showSendReplacementAction && openActionDropdownKey === rowKey;
+                          const isDropdownOpen = !showUnsendReplacementSent && showSendReplacementAction && openActionDropdownKey === rowKey;
                           const fallbackActionLabel = isDispatched ? "Unsend" : "Send cancellation";
 
                           const splitActionClasses = isBlocked
@@ -2830,20 +2857,20 @@ function DispatchCentreComponent({
                                 main: "bg-slate-400 dark:bg-slate-700 cursor-not-allowed opacity-60",
                                 chevron: "bg-slate-400 dark:bg-slate-700 cursor-not-allowed opacity-60 border-l border-slate-500/50",
                               }
-                            : showSendReplacementAction
+                            : (showUnsendReplacementSent || isDispatched)
                               ? {
-                                  main: "cursor-pointer bg-amber-600 hover:bg-amber-700",
-                                  chevron: "cursor-pointer bg-amber-600 hover:bg-amber-700 border-l border-amber-700",
+                                  main: "cursor-pointer bg-[#dc2626] hover:bg-[#b91c1c]",
+                                  chevron: "cursor-pointer bg-[#dc2626] hover:bg-[#b91c1c] border-l border-[#b91c1c]",
                                 }
-                              : replacementPending
+                              : showSendReplacementAction
                                 ? {
-                                    main: "cursor-pointer bg-amber-500/15 text-amber-400 border border-amber-500/30 hover:bg-amber-500/25",
-                                    chevron: "cursor-pointer bg-amber-500/15 text-amber-400 border-l border-amber-500/30 hover:bg-amber-500/25",
+                                    main: "cursor-pointer bg-amber-600 hover:bg-amber-700",
+                                    chevron: "cursor-pointer bg-amber-600 hover:bg-amber-700 border-l border-amber-700",
                                   }
-                                : isDispatched
+                                : replacementPending
                                   ? {
-                                      main: "cursor-pointer bg-[#dc2626] hover:bg-[#b91c1c]",
-                                      chevron: "cursor-pointer bg-[#dc2626] hover:bg-[#b91c1c] border-l border-[#b91c1c]",
+                                      main: "cursor-pointer bg-amber-500/15 text-amber-400 border border-amber-500/30 hover:bg-amber-500/25",
+                                      chevron: "cursor-pointer bg-amber-500/15 text-amber-400 border-l border-amber-500/30 hover:bg-amber-500/25",
                                     }
                                   : {
                                       main: "cursor-pointer bg-[#1d75f2] hover:bg-[#1565d8]",
@@ -2855,9 +2882,9 @@ function DispatchCentreComponent({
                               <div className="inline-flex items-center justify-center rounded-md overflow-hidden shadow-xs">
                                 <button 
                                   type="button" 
-                                  disabled={isActionBusy || isBlocked} 
+                                  disabled={isActionBusy || isBlocked || showUnsendReplacementSent} 
                                   onClick={() => {
-                                    if (isBlocked) return;
+                                    if (isBlocked || showUnsendReplacementSent) return;
                                     if (showSendReplacementAction && origSentPermit) {
                                       setOpenActionDropdownKey(null);
                                       setActionDropdownAnchorRect(null);
@@ -2869,9 +2896,11 @@ function DispatchCentreComponent({
                                   title={
                                     isBlocked
                                       ? "This VRM is on the Manage Blocklist — dispatch disabled"
-                                      : showSendReplacementAction && origSentPermit
-                                        ? `Send replacement email for original permit #${origSentPermit.formId || origSentPermit.id}`
-                                        : undefined
+                                      : showUnsendReplacementSent
+                                        ? `Replacement sent on #${origSentPermit?.formId || origSentPermit?.id}. Click to undo it.`
+                                        : showSendReplacementAction && origSentPermit
+                                          ? `Send replacement email for original permit #${origSentPermit.formId || origSentPermit.id}`
+                                          : undefined
                                   }
                                   className={`flex items-center gap-1 px-2 py-0.5 text-[10px] font-medium transition-colors disabled:opacity-50 whitespace-nowrap ${replacementPending ? "text-amber-400" : "text-white"} ${splitActionClasses.main}`}
                                 >
@@ -2888,13 +2917,13 @@ function DispatchCentreComponent({
                                 </button>
                                 <button 
                                   type="button" 
-                                  disabled={isBlocked || isActionBusy}
-                                  data-action-dropdown-trigger={showSendReplacementAction ? rowKey : undefined}
-                                  aria-haspopup={showSendReplacementAction ? "menu" : undefined}
-                                  aria-expanded={showSendReplacementAction ? isDropdownOpen : undefined}
+                                  disabled={isBlocked || isActionBusy || showUnsendReplacementSent}
+                                  data-action-dropdown-trigger={showSendReplacementAction && !showUnsendReplacementSent ? rowKey : undefined}
+                                  aria-haspopup={showSendReplacementAction && !showUnsendReplacementSent ? "menu" : undefined}
+                                  aria-expanded={showSendReplacementAction && !showUnsendReplacementSent ? isDropdownOpen : undefined}
                                   onClick={(e) => {
                                     e.stopPropagation();
-                                    if (isBlocked) return;
+                                    if (isBlocked || showUnsendReplacementSent) return;
                                     if (showSendReplacementAction) {
                                       if (isDropdownOpen) {
                                         setOpenActionDropdownKey(null);
@@ -2908,12 +2937,12 @@ function DispatchCentreComponent({
                                     onSelectRecord(record);
                                   }} 
                                   className={`px-1.5 py-0.5 transition-colors disabled:opacity-50 ${replacementPending ? "text-amber-400" : "text-white"} ${splitActionClasses.chevron}`}
-                                  title={isBlocked ? "Disabled" : showSendReplacementAction ? "More actions" : "Select Record"}
+                                  title={isBlocked ? "Disabled" : showUnsendReplacementSent ? `Replacement sent on #${origSentPermit?.formId || origSentPermit?.id}. Click to undo it.` : showSendReplacementAction ? "More actions" : "Select Record"}
                                 >
                                   <ChevronDown className="w-2.5 h-2.5" />
                                 </button>
                               </div>
-                              {isDropdownOpen && actionDropdownAnchorRect && createPortal(
+                              {isDropdownOpen && !showUnsendReplacementSent && actionDropdownAnchorRect && createPortal(
                                 <div
                                   ref={actionDropdownRef}
                                   role="menu"

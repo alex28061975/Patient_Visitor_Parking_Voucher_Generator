@@ -516,8 +516,8 @@ describe('Re-application and Replacement Flow Tests', () => {
     const rowsAfter = Array.from(container.querySelectorAll('tbody tr'));
     const sendRowAfter = rowsAfter.find(tr => tr.textContent?.includes('Alice Reapplied Send'));
     const unsendRowAfter = rowsAfter.find(tr => tr.textContent?.includes('Bob Reapplied Unsend'));
-    assert.ok(sendRowAfter?.querySelectorAll('td')[12]?.textContent?.includes('Send'), 'Non-dispatched cancelled row reverts to Send');
-    assert.ok(unsendRowAfter?.querySelectorAll('td')[12]?.textContent?.includes('Unsend'), 'Dispatched cancelled row reverts to Unsend');
+    assert.ok(sendRowAfter?.querySelectorAll('td')[12]?.textContent?.includes('Unsend'), 'Cancelled re-application row shows Unsend button after replacement sent on original');
+    assert.ok(unsendRowAfter?.querySelectorAll('td')[12]?.textContent?.includes('Unsend'), 'Dispatched cancelled row shows Unsend');
 
     await act(async () => root.unmount());
     container.remove();
@@ -753,6 +753,477 @@ describe('Re-application and Replacement Flow Tests', () => {
 
     await act(async () => root.unmount());
     container.remove();
+  });
+
+  it('renders disabled red Unsend button matching sent row style with tooltip, preserves dispatched Unsend, Edit, Eye, and excludes from PENDING/REAPPLIED filters', async () => {
+    const { createRequire } = await import('node:module');
+    const require = createRequire(import.meta.url);
+    let JSDOMClass: any = null;
+    try {
+      JSDOMClass = require('jsdom').JSDOM;
+    } catch {
+      return;
+    }
+
+    const dom = new JSDOMClass('<!doctype html><html><body><div id="root"></div></body></html>', {
+      url: 'http://localhost/'
+    });
+    const win = dom.window;
+    globalThis.window = win as any;
+    globalThis.document = win.document;
+    Object.defineProperty(globalThis, 'navigator', { value: win.navigator, configurable: true });
+    globalThis.localStorage = {
+      getItem: () => null,
+      setItem: () => {},
+      removeItem: () => {},
+      clear: () => {}
+    } as any;
+    globalThis.matchMedia = win.matchMedia || ((query: string) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false
+    }) as any);
+    globalThis.ResizeObserver = win.ResizeObserver || class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    };
+    globalThis.MutationObserver = win.MutationObserver || class {
+      observe() {}
+      disconnect() {}
+      takeRecords() { return []; }
+    };
+    globalThis.MouseEvent = win.MouseEvent;
+    globalThis.KeyboardEvent = win.KeyboardEvent;
+    globalThis.getComputedStyle = win.getComputedStyle;
+    globalThis.requestAnimationFrame = win.requestAnimationFrame || ((cb: FrameRequestCallback) => setTimeout(cb, 0));
+
+    const React = await import('react');
+    const ReactDOMClient = await import('react-dom/client');
+    const { act } = await import('react');
+    const { DispatchCentre } = await import('../components/DispatchCentre');
+    const { getRecordPrimaryKey, getRecordKeys } = await import('../utils/dispatchUtils');
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = ReactDOMClient.createRoot(container);
+
+    const originalWithRep = makePermit({
+      id: '300',
+      formId: '300',
+      vrm: 'REPL999',
+      driverName: 'Original Driver',
+      validFrom: '2026-11-28',
+      validTo: '2026-12-04',
+      dateRequired: '2026-11-28',
+      dateExpiry: '2026-12-04',
+      startTime: '28/11/2026 10:00:00',
+      voucherCode: 'VCH_NEW_300',
+      originalVoucherCode: 'VCH_ORIG_300',
+      status: 'SENT',
+      isDispatched: true
+    });
+
+    const reappliedDuplicate = makePermit({
+      id: '301',
+      formId: '301',
+      vrm: 'REPL999',
+      driverName: 'Reapplied Driver',
+      validFrom: '2026-11-28',
+      validTo: '2026-12-04',
+      dateRequired: '2026-11-28',
+      dateExpiry: '2026-12-04',
+      startTime: '30/11/2026 11:00:00',
+      voucherCode: 'CANCELLED',
+      status: 'CANCELLED',
+      isCancelled: true,
+      cancellationReason: 'DUPLICATE_VRM'
+    });
+
+    const dispatchedCancelDuplicate = makePermit({
+      id: '302',
+      formId: '302',
+      vrm: 'REPL999',
+      driverName: 'Already Cancelled Driver',
+      validFrom: '2026-11-28',
+      validTo: '2026-12-04',
+      dateRequired: '2026-11-28',
+      dateExpiry: '2026-12-04',
+      startTime: '30/11/2026 12:00:00',
+      voucherCode: 'CANCELLED',
+      status: 'CANCELLED',
+      isCancelled: true,
+      cancellationReason: 'DUPLICATE_VRM',
+      isDispatched: true
+    });
+
+    const dispatchedKeys = [
+      getRecordPrimaryKey(originalWithRep),
+      ...getRecordKeys(originalWithRep),
+      getRecordPrimaryKey(dispatchedCancelDuplicate),
+      ...getRecordKeys(dispatchedCancelDuplicate)
+    ].filter(Boolean) as string[];
+
+    await act(async () => {
+      root.render(
+        React.createElement(DispatchCentre, {
+          database: [originalWithRep, reappliedDuplicate, dispatchedCancelDuplicate],
+          vouchersDatabase: [],
+          dispatchedKeys,
+          unsentKeys: [],
+          dateRangeFilter: 'all',
+          processingDate: '2026-11-30',
+          onSelectRecord: () => {},
+          onSendRecord: () => {}
+        })
+      );
+    });
+
+    const rows = Array.from(container.querySelectorAll('tbody tr'));
+    const origRow = rows.find(tr => tr.textContent?.includes('Original Driver'));
+    const reappliedRow = rows.find(tr => tr.textContent?.includes('Reapplied Driver'));
+    const dispatchedCancelRow = rows.find(tr => tr.textContent?.includes('Already Cancelled Driver'));
+
+    assert.ok(origRow && reappliedRow && dispatchedCancelRow);
+
+    const origActionsCell = origRow.querySelectorAll('td')[12];
+    const reappliedActionsCell = reappliedRow.querySelectorAll('td')[12];
+    const dispatchedCancelActionsCell = dispatchedCancelRow.querySelectorAll('td')[12];
+
+    const origButtons = Array.from(origActionsCell.querySelectorAll('button'));
+    const reappliedButtons = Array.from(reappliedActionsCell.querySelectorAll('button'));
+    const dispatchedCancelButtons = Array.from(dispatchedCancelActionsCell.querySelectorAll('button'));
+
+    // Buttons order: [Edit, PrimaryAction, Chevron, EyePreview]
+    assert.equal(reappliedButtons.length, 4);
+    const [editBtn, unsendBtn, chevronBtn, eyeBtn] = reappliedButtons;
+    const origUnsendBtn = origButtons[1];
+    const origChevronBtn = origButtons[2];
+
+    assert.equal(editBtn.disabled, false, 'Edit button must remain enabled');
+    assert.ok(editBtn.textContent?.includes('Edit'));
+    assert.equal(eyeBtn.disabled, false, 'Eye preview button must remain enabled');
+    assert.equal(eyeBtn.title, 'Preview Permit Card');
+
+    assert.ok(unsendBtn.textContent?.includes('Unsend'), 'Primary action button text should be Unsend');
+    assert.equal(unsendBtn.disabled, true, 'Red Unsend button must be disabled when no rollback exists');
+    assert.equal(unsendBtn.title, 'Replacement sent on #300. Click to undo it.');
+    assert.ok(unsendBtn.className.includes('bg-[#dc2626]') && unsendBtn.className.includes('hover:bg-[#b91c1c]'));
+    assert.equal(unsendBtn.className, origUnsendBtn.className, 'Unsend button classes must match normal sent Unsend button');
+    assert.equal(chevronBtn.className, origChevronBtn.className, 'Chevron classes must match normal sent Unsend chevron');
+    assert.equal(chevronBtn.disabled, true, 'Chevron must be disabled along with Unsend');
+    assert.equal(reappliedActionsCell.querySelector('[data-action-dropdown-trigger]'), null, 'No Send cancellation dropdown trigger');
+
+    // Already-dispatched cancellation row keeps normal enabled Unsend behavior
+    const dispatchedCancelUnsendBtn = dispatchedCancelButtons[1];
+    assert.ok(dispatchedCancelUnsendBtn.textContent?.includes('Unsend'));
+    assert.equal(dispatchedCancelUnsendBtn.disabled, false, 'Already-dispatched cancellation notice Unsend must remain enabled');
+    assert.equal(dispatchedCancelUnsendBtn.title, '', 'Already-dispatched cancellation notice must not show replacement-sent undo tooltip');
+
+    // Verify PENDING and REAPPLIED filters both exclude Reapplied Driver
+    const selects = Array.from(container.querySelectorAll('select'));
+    const statusSelect = selects.find(s => Array.from(s.options).some(o => o.value === 'REAPPLIED')) as HTMLSelectElement | undefined;
+    assert.ok(statusSelect, 'Status filter select should exist');
+
+    await act(async () => {
+      statusSelect.value = 'PENDING';
+      statusSelect.dispatchEvent(new win.Event('change', { bubbles: true }));
+    });
+    assert.equal(container.textContent?.includes('Reapplied Driver'), false, 'PENDING filter must exclude replacement-sent re-application row');
+
+    await act(async () => {
+      statusSelect.value = 'REAPPLIED';
+      statusSelect.dispatchEvent(new win.Event('change', { bubbles: true }));
+    });
+    assert.equal(container.textContent?.includes('Reapplied Driver'), false, 'REAPPLIED filter must exclude replacement-sent re-application row');
+
+    await act(async () => root.unmount());
+    container.remove();
+  });
+
+  it('PermitCard sendOne and bulkEmail refuse/exclude replacement-sent re-applications and matchingStats excludes them from pending', async () => {
+    const { createRequire } = await import('node:module');
+    const require = createRequire(import.meta.url);
+    let JSDOMClass: any = null;
+    try {
+      JSDOMClass = require('jsdom').JSDOM;
+    } catch {
+      return;
+    }
+
+    const dom = new JSDOMClass('<!doctype html><html><body><div id="root"></div></body></html>', {
+      url: 'http://localhost/'
+    });
+    const win = dom.window;
+    globalThis.window = win as any;
+    globalThis.document = win.document;
+    Object.defineProperty(globalThis, 'navigator', {
+      value: {
+        ...win.navigator,
+        clipboard: {
+          write: async () => {},
+          writeText: async () => {}
+        }
+      },
+      configurable: true
+    });
+    globalThis.ClipboardItem = class {
+      constructor(public items: Record<string, Blob>) {}
+    } as any;
+    globalThis.localStorage = {
+      getItem: () => null,
+      setItem: () => {},
+      removeItem: () => {},
+      clear: () => {}
+    } as any;
+    globalThis.matchMedia = win.matchMedia || ((query: string) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false
+    }) as any);
+    globalThis.ResizeObserver = win.ResizeObserver || class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    };
+    globalThis.MutationObserver = win.MutationObserver || class {
+      observe() {}
+      disconnect() {}
+      takeRecords() { return []; }
+    };
+    globalThis.MouseEvent = win.MouseEvent;
+    globalThis.KeyboardEvent = win.KeyboardEvent;
+    globalThis.getComputedStyle = win.getComputedStyle;
+    globalThis.requestAnimationFrame = win.requestAnimationFrame || ((cb: FrameRequestCallback) => setTimeout(cb, 0));
+
+    const openedUrls: string[] = [];
+    win.open = (url: string) => {
+      openedUrls.push(String(url));
+      return null;
+    };
+    (globalThis as any).window.open = win.open;
+
+    const origCreateElement = document.createElement.bind(document);
+    document.createElement = ((tagName: string, options?: any) => {
+      const el = origCreateElement(tagName, options);
+      if (tagName.toLowerCase() === 'canvas') {
+        (el as any).getContext = () => ({
+          fillRect: () => {},
+          clearRect: () => {},
+          drawImage: () => {},
+          fillText: () => {},
+          measureText: () => ({ width: 10 }),
+          save: () => {},
+          restore: () => {},
+          translate: () => {},
+          scale: () => {}
+        });
+        (el as any).toBlob = (cb: any) => cb(new Blob(['png'], { type: 'image/png' }));
+      }
+      if (tagName.toLowerCase() === 'a') {
+        el.click = () => {
+          openedUrls.push(el.getAttribute('href') || '');
+        };
+      }
+      return el;
+    }) as any;
+
+    const React = await import('react');
+    const ReactDOMClient = await import('react-dom/client');
+    const { act } = await import('react');
+    const { PermitCard } = await import('../components/PermitCard');
+    const { getRecordPrimaryKey, getRecordKeys } = await import('../utils/dispatchUtils');
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = ReactDOMClient.createRoot(container);
+    const cardRef: { current: any } = { current: null };
+    const dispatchedCalls: string[] = [];
+
+    const originalWithRep = makePermit({
+      id: '400',
+      formId: '400',
+      vrm: 'GUARD88',
+      driverName: 'Orig Guard',
+      email: 'orig@example.com',
+      validFrom: '2026-11-28',
+      validTo: '2026-12-04',
+      dateRequired: '2026-11-28',
+      dateExpiry: '2026-12-04',
+      startTime: '28/11/2026 09:00:00',
+      voucherCode: 'VCH_REP_400',
+      originalVoucherCode: 'VCH_ORIG_400',
+      status: 'SENT',
+      isDispatched: true
+    });
+
+    const reappliedDuplicate = makePermit({
+      id: '401',
+      formId: '401',
+      vrm: 'GUARD88',
+      driverName: 'Dup Guard',
+      email: 'dup@example.com',
+      validFrom: '2026-11-28',
+      validTo: '2026-12-04',
+      dateRequired: '2026-11-28',
+      dateExpiry: '2026-12-04',
+      startTime: '30/11/2026 11:00:00',
+      voucherCode: 'CANCELLED',
+      status: 'CANCELLED',
+      isCancelled: true,
+      cancellationReason: 'DUPLICATE_VRM'
+    });
+
+    const normalPending = makePermit({
+      id: '402',
+      formId: '402',
+      vrm: 'NORM123',
+      driverName: 'Normal Pending',
+      email: 'normal@example.com',
+      validFrom: '2026-11-30',
+      validTo: '2026-12-06',
+      dateRequired: '2026-11-30',
+      dateExpiry: '2026-12-06',
+      startTime: '30/11/2026 12:00:00',
+      voucherCode: 'VCH_NORM_402',
+      status: 'PENDING'
+    });
+
+    const dispatchedKeys = [
+      getRecordPrimaryKey(originalWithRep),
+      ...getRecordKeys(originalWithRep)
+    ].filter(Boolean) as string[];
+
+    await act(async () => {
+      root.render(
+        React.createElement(PermitCard, {
+          ref: cardRef,
+          data: {
+            title: 'Whipps Cross Concession',
+            site: 'Whipps Cross Hospital',
+            name: 'Dup Guard',
+            phone: '',
+            vrm: 'GUARD88',
+            validFrom: '2026-11-28',
+            validTo: '2026-12-04',
+            ward: 'Acorn Ward',
+            email: 'dup@example.com',
+            voucherCodesText: 'CANCELLED',
+            qrOverride: ''
+          },
+          database: [originalWithRep, reappliedDuplicate, normalPending],
+          vouchersDatabase: [{ code: 'VCH_NORM_402', validFrom: '2026-11-30', validTo: '2026-12-06', status: 'active' }],
+          dispatchedKeys,
+          unsentKeys: [],
+          onRecordDispatched: (rec: any) => {
+            dispatchedCalls.push(String(rec.formId || rec.id));
+          }
+        })
+      );
+    });
+
+    // Verify matchingStats pending text shows 1 Pending (only normalPending, not reappliedDuplicate)
+    assert.ok(container.textContent?.includes('1 Pending'), 'Only the normal unsent record should be counted as pending');
+
+    // Attempt to send cancellation email directly for reappliedDuplicate
+    let sendResult: any;
+    await act(async () => {
+      sendResult = await cardRef.current.sendOne(reappliedDuplicate);
+    });
+
+    assert.equal(sendResult, false, 'sendOne must refuse sending cancellation email for replacement-sent re-application');
+    assert.equal(dispatchedCalls.length, 0, 'Must not mark as dispatched');
+    assert.equal(openedUrls.length, 0, 'Must not open mailto/Outlook');
+    assert.ok(
+      container.textContent?.includes('Replacement already sent, no cancellation email needed.'),
+      'Toast message must explain why cancellation email was blocked'
+    );
+
+    // Verify bulkEmail excludes reappliedDuplicate even if explicitly passed
+    await act(async () => {
+      await cardRef.current.bulkEmail([reappliedDuplicate]);
+    });
+    assert.equal(dispatchedCalls.length, 0, 'bulkEmail must skip reappliedDuplicate when explicitly passed');
+    assert.equal(openedUrls.length, 0, 'bulkEmail must not open mailto/Outlook for reappliedDuplicate');
+
+    await act(async () => root.unmount());
+    container.remove();
+  });
+
+  it('isReappliedReplacementSentUnsend helper matches post-cutoff non-dispatched duplicates with replacement sent only', async () => {
+    const { isReappliedReplacementSentUnsend } = await import('../utils/csvParser');
+    const origSent = makePermit({
+      id: '500',
+      formId: '500',
+      vrm: 'HLP500',
+      validFrom: '2026-11-28',
+      startTime: '28/11/2026 09:00:00',
+      voucherCode: 'VCH_NEW',
+      originalVoucherCode: 'VCH_OLD',
+      status: 'SENT',
+      isDispatched: true
+    });
+    const origNoRep = makePermit({
+      id: '501',
+      formId: '501',
+      vrm: 'HLP501',
+      validFrom: '2026-11-28',
+      startTime: '28/11/2026 09:00:00',
+      voucherCode: 'VCH_OLD',
+      status: 'SENT',
+      isDispatched: true
+    });
+    const dupWithRep = makePermit({
+      id: '502',
+      formId: '502',
+      vrm: 'HLP500',
+      validFrom: '2026-11-28',
+      startTime: '30/11/2026 10:00:00',
+      voucherCode: 'CANCELLED',
+      status: 'CANCELLED',
+      isCancelled: true,
+      cancellationReason: 'DUPLICATE_VRM'
+    });
+    const dupPreCutoff = makePermit({
+      id: '503',
+      formId: '503',
+      vrm: 'HLP500',
+      validFrom: '2026-11-28',
+      startTime: '29/11/2026 23:00:00',
+      voucherCode: 'CANCELLED',
+      status: 'CANCELLED',
+      isCancelled: true,
+      cancellationReason: 'DUPLICATE_VRM'
+    });
+    const dupNoRep = makePermit({
+      id: '504',
+      formId: '504',
+      vrm: 'HLP501',
+      validFrom: '2026-11-28',
+      startTime: '30/11/2026 10:00:00',
+      voucherCode: 'CANCELLED',
+      status: 'CANCELLED',
+      isCancelled: true,
+      cancellationReason: 'DUPLICATE_VRM'
+    });
+
+    const db = [origSent, origNoRep, dupWithRep, dupPreCutoff, dupNoRep];
+    const disp = ['form_500', 'form_501'];
+
+    assert.equal(isReappliedReplacementSentUnsend(dupWithRep, db, disp, []), true);
+    assert.equal(isReappliedReplacementSentUnsend(dupWithRep, db, [...disp, 'form_502'], []), false, 'Already dispatched cancellation returns false');
+    assert.equal(isReappliedReplacementSentUnsend(dupPreCutoff, db, disp, []), false, 'Pre-cutoff row returns false');
+    assert.equal(isReappliedReplacementSentUnsend(dupNoRep, db, disp, []), false, 'No replacement sent returns false');
   });
 });
 

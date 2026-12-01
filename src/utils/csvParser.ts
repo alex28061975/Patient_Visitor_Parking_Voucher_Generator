@@ -3722,3 +3722,30 @@ export function findOriginalSentPermit(
 
   return bestOriginal;
 }
+
+export function isReappliedReplacementSentUnsend(
+  record?: CsvPermitRecord | null,
+  vrmIndex?: Map<string, CsvPermitRecord[]> | CsvPermitRecord[] | null,
+  dispatchedKeys?: string[] | Set<string>,
+  unsentKeys?: string[] | Set<string>,
+  customIsDispatched?: (rec: CsvPermitRecord) => boolean
+): boolean {
+  if (!record) return false;
+  const isCancelledRow = Boolean(
+    record.isCancelled ||
+    (record.status && String(record.status).trim().toUpperCase() === "CANCELLED") ||
+    (record.voucherCode && String(record.voucherCode).trim().toUpperCase() === "CANCELLED") ||
+    (record.voucherCodesText && String(record.voucherCodesText).trim().toUpperCase() === "CANCELLED")
+  );
+  if (!isCancelledRow) return false;
+  if (isSubmittedBeforeReplacementCutoff(record)) return false;
+  const isDisp = customIsDispatched 
+    ? customIsDispatched(record)
+    : (dispatchedKeys ? (Array.isArray(dispatchedKeys) ? dispatchedKeys : Array.from(dispatchedKeys)).some(k => {
+        const sK = String(k);
+        return sK === String(record.formId) || sK === String(record.id) || sK === String(record.formId ? `form_${record.formId}` : "") || sK === String(record.id ? `id_${record.id}` : "");
+      }) : false);
+  if (isDisp) return false;
+  const orig = findOriginalSentPermit(record, vrmIndex, dispatchedKeys, unsentKeys, customIsDispatched);
+  return Boolean(orig && hasReplacementBeenSent(orig));
+}

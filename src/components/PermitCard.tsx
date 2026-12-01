@@ -24,7 +24,11 @@ import {
   getRequestedPermitDateISO,
   getVoucherDateISO,
   isVoucherInValidityPeriod,
-  cleanVoucherCodeValue
+  cleanVoucherCodeValue,
+  findOriginalSentPermit,
+  hasReplacementBeenSent,
+  isSubmittedBeforeReplacementCutoff,
+  isReappliedReplacementSentUnsend
 } from "../utils/csvParser";
 import { getRecordKeys, checkIsRecordDispatched, getRecordPrimaryKey, startQrClipboardWrite, type ClipboardWriteSession } from "../utils/dispatchUtils";
 export { startQrClipboardWrite, type ClipboardWriteSession };
@@ -417,20 +421,6 @@ function PermitCardInner({
     return "";
   }, [isCurrentDispatched, data, activeIndex, matchingPermits, dispatchBy]);
 
-  const matchingStats = useMemo(() => {
-    // Metrics are per permit, never per dispatch-key alias.
-    const unique = new Map<string, CsvPermitRecord>();
-    matchingPermits.forEach((p, index) => {
-      const key = getRecordPrimaryKey(p) || `row_${index}`;
-      if (!unique.has(key)) unique.set(key, p);
-    });
-    const records = Array.from(unique.values());
-    const sent = records.filter(isRecordDispatched).length;
-    const total = records.length;
-    const pending = Math.max(0, total - sent);
-    return { sent, pending, total };
-  }, [matchingPermits, isRecordDispatched]);
-
   // ⭐ Pre-calculate record cancellation statuses once per dataset update
   const recordCancellationStatus = useMemo(() => {
     if (isOffscreen) return new WeakMap<object, boolean>();
@@ -452,6 +442,28 @@ function PermitCardInner({
     });
     return cancelledMap;
   }, [isOffscreen, database, matchingPermits, data.todayDate]);
+
+  const matchingStats = useMemo(() => {
+    // Metrics are per permit, never per dispatch-key alias.
+    const unique = new Map<string, CsvPermitRecord>();
+    matchingPermits.forEach((p, index) => {
+      const key = getRecordPrimaryKey(p) || `row_${index}`;
+      if (!unique.has(key)) unique.set(key, p);
+    });
+    const records = Array.from(unique.values());
+    const lookupDb = (database && database.length > 0) ? database : matchingPermits;
+    const sent = records.filter(isRecordDispatched).length;
+    const cancelledOrSuperseded = records.filter(p => {
+      if (isRecordDispatched(p)) return false;
+      const recCancelled = recordCancellationStatus.has(p)
+        ? recordCancellationStatus.get(p)!
+        : (p.isCancelled === true || (typeof p.status === "string" && p.status.trim().toLowerCase().includes("cancel")));
+      return recCancelled || isReappliedReplacementSentUnsend(p, lookupDb, dispatchedKeys, unsentKeys, isRecordDispatched);
+    }).length;
+    const total = records.length;
+    const pending = Math.max(0, total - sent - cancelledOrSuperseded);
+    return { sent, pending, total };
+  }, [matchingPermits, database, dispatchedKeys, unsentKeys, isRecordDispatched, recordCancellationStatus]);
 
   const allPendingRecords = useMemo(() => {
     if (isOffscreen || !showPendingModal) return [];
@@ -937,6 +949,18 @@ function PermitCardInner({
       (!targetRecord && isCancelled)
     );
     const vrm = rec?.vrm || data.vrm || "";
+
+    const lookupDb = (database && database.length > 0) ? database : matchingPermits;
+    const origSent = findOriginalSentPermit(record, lookupDb, dispatchedKeys, unsentKeys, (r) => checkIsRecordDispatched(r, r.vrm, r.driverName, r.dateRequired, dispatchedKeys, unsentKeys));
+    const repSent = hasReplacementBeenSent(origSent);
+    const isSubmittedBeforeCutoff = isSubmittedBeforeReplacementCutoff(record);
+    const isCancelledRow = isCancelledRec || Boolean(record.isCancelled || (record.status && String(record.status).trim().toUpperCase() === "CANCELLED"));
+    const isRecordAlreadyDispatched = checkIsRecordDispatched(record, vrm, record.driverName, record.dateRequired, dispatchedKeys, unsentKeys);
+    if (isCancelledRow && !isSubmittedBeforeCutoff && origSent && repSent && !isRecordAlreadyDispatched) {
+      showToast("Replacement already sent, no cancellation email needed.");
+      options?.clipboardSession?.rejectBlob(new Error("Replacement already sent"));
+      return false;
+    }
 
     // Start clipboard session synchronously on this tick if not already started upstream
     if (isCancelledRec) {
@@ -2281,9 +2305,23 @@ function PermitCardInner({
   };
 
   const bulkEmail = async (records?: CsvPermitRecord[]) => {
-    const targets = records && records.length > 0
+    const lookupDb = (database && database.length > 0) ? database : matchingPermits;
+    const isExcludedReapplied = (r: CsvPermitRecord) => {
+      if (isReappliedReplacementSentUnsend(r, lookupDb, dispatchedKeys, unsentKeys, isRecordDispatched)) {
+        return true;
+      }
+      const recCancelled = recordCancellationStatus.has(r) ? recordCancellationStatus.get(r)! : false;
+      if (recCancelled && !isSubmittedBeforeReplacementCutoff(r) && !isRecordDispatched(r)) {
+        const origSent = findOriginalSentPermit(r, lookupDb, dispatchedKeys, unsentKeys, isRecordDispatched);
+        if (origSent && hasReplacementBeenSent(origSent)) return true;
+      }
+      return false;
+    };
+
+    const targets = (records && records.length > 0
       ? records
-      : matchingPermits.filter(r => !isRecordDispatched(r));
+      : matchingPermits.filter(r => !isRecordDispatched(r) && !isVrmSilentBlocked(r.vrm))
+    ).filter(r => !isExcludedReapplied(r));
 
     if (targets.length === 0) {
       showToast("No unsent records to dispatch.");
