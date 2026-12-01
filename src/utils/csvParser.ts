@@ -3292,6 +3292,28 @@ export function clearDuplicateCheckCache(): void {
   blockedDuplicateCheckCache.clear();
 }
 
+export function getPermitWindowISORange(
+  record?: { validFrom?: string; validTo?: string; dateExpiry?: string; dateRequired?: string; startTime?: string; createdAt?: string } | null,
+  fallbackFromISO?: string
+): { fromISO: string; toISO: string } | null {
+  if (!record) return null;
+  const fromISO = parseDateToISO(record.dateRequired || record.validFrom || "") || fallbackFromISO || "";
+  if (!fromISO || !/^\d{4}-\d{2}-\d{2}$/.test(fromISO)) return null;
+  const toISO = record.validTo
+    ? parseDateToISO(record.validTo)
+    : (record.dateExpiry ? parseDateToISO(record.dateExpiry) : addDaysSafe(fromISO, 6));
+  if (!toISO || !/^\d{4}-\d{2}-\d{2}$/.test(toISO)) return null;
+  return { fromISO, toISO };
+}
+
+export function doPermitWindowsOverlap(
+  windowA: { fromISO: string; toISO: string } | null,
+  windowB: { fromISO: string; toISO: string } | null
+): boolean {
+  if (!windowA || !windowB) return false;
+  return windowA.fromISO <= windowB.toISO && windowA.toISO >= windowB.fromISO;
+}
+
 export function checkIsBlockedDuplicate(
   record: { vrm?: string; validFrom?: string; validTo?: string; dateExpiry?: string; dateRequired?: string; id?: string | number; formId?: string | number; voucherCode?: string; createdAt?: string; startTime?: string; driverName?: string; isCancelled?: boolean; status?: string; voucherCodesText?: string; prePaidCode?: string; cancellationReason?: string },
   database: CsvPermitRecord[],
@@ -3425,17 +3447,17 @@ export function checkIsBlockedDuplicate(
       }
     }
 
-    const earlierReqIso = parseDateToISO(earlier?.dateRequired || earlier?.validFrom || "") || 
-                          parseDateToISO(earlier?.startTime || earlier?.createdAt || "") || 
-                          refDateISO || getTodayISO();
-    const reqToIsoX = record?.validTo ? parseDateToISO(record.validTo) : (record?.dateExpiry ? parseDateToISO(record.dateExpiry) : (reqIsoX ? addDaysSafe(reqIsoX, 6) : undefined));
-    const earlierToIso = earlier?.validTo ? parseDateToISO(earlier.validTo) : (earlier?.dateExpiry ? parseDateToISO(earlier.dateExpiry) : (earlierReqIso ? addDaysSafe(earlierReqIso, 6) : undefined));
-    if (reqIsoX && reqToIsoX && earlierReqIso && earlierToIso) {
-      const startA = safeParseDateToTimestamp(reqIsoX) ?? 0;
-      const endA = safeParseDateToTimestamp(reqToIsoX) ?? (startA + 6 * 86400000);
-      const startB = safeParseDateToTimestamp(earlierReqIso) ?? 0;
-      const endB = safeParseDateToTimestamp(earlierToIso) ?? (startB + 6 * 86400000);
-      if (startA <= endB && startB <= endA) {
+    const earlierFallbackFromISO =
+      parseDateToISO(earlier?.startTime || earlier?.createdAt || "") ||
+      refDateISO ||
+      getTodayISO();
+    const earlierReqIso =
+      parseDateToISO(earlier?.dateRequired || earlier?.validFrom || "") ||
+      earlierFallbackFromISO;
+    const windowA = getPermitWindowISORange(record, reqIsoX);
+    const windowB = getPermitWindowISORange(earlier, earlierReqIso);
+    if (windowA && windowB) {
+      if (doPermitWindowsOverlap(windowA, windowB)) {
         blockedDuplicateCheckCache.set(cacheKey, true);
         return true;
       }
@@ -3665,8 +3687,8 @@ export function findOriginalSentPermit(
   const cleanVrm = (record.vrm || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
   if (!cleanVrm) return null;
 
-  const targetDateISO = parseDateToISO(record.dateRequired || record.validFrom || "");
-  if (!targetDateISO) return null;
+  const targetWindow = getPermitWindowISORange(record);
+  if (!targetWindow) return null;
 
   let candidates: CsvPermitRecord[] = [];
   if (vrmIndex instanceof Map) {
@@ -3709,9 +3731,9 @@ export function findOriginalSentPermit(
       (extractRecordNumericFormId(candidate) > 0 && extractRecordNumericFormId(record) > 0 && extractRecordNumericFormId(candidate) < extractRecordNumericFormId(record));
     if (!isEarlier) continue;
 
-    // Must have same valid-from ISO date
-    const candDateISO = parseDateToISO(candidate.dateRequired || candidate.validFrom || "");
-    if (!candDateISO || candDateISO !== targetDateISO) continue;
+    // Validity window must overlap (using shared overlap helper with validFrom + 6d fallback)
+    const candWindow = getPermitWindowISORange(candidate);
+    if (!doPermitWindowsOverlap(targetWindow, candWindow)) continue;
 
     const timeCand = extractRecordSubmissionTimeMs(candidate) || extractRecordNumericFormId(candidate) || 0;
     if (timeCand >= bestTime) {

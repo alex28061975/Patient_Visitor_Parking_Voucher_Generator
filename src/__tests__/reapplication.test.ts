@@ -13,7 +13,7 @@ const makePermit = (overrides: Partial<CsvPermitRecord> & { id: string; vrm: str
 });
 
 describe('Re-application and Replacement Flow Tests', () => {
-  it('detects re-application with same cleaned VRM (spaces/lowercase) and same valid-from date when original is dispatched', () => {
+  it('detects re-application with same cleaned VRM (spaces/lowercase) and overlapping validity window when original is dispatched', () => {
     const original = makePermit({
       id: '100',
       formId: '100',
@@ -101,31 +101,86 @@ describe('Re-application and Replacement Flow Tests', () => {
     assert.equal(found, null);
   });
 
-  it('returns null when the valid-from date differs even if VRM matches', () => {
+  it('detects overlapping validity windows with a different valid-from (+1 day and -1 day, inclusive, +6d fallback) and returns null when windows do not overlap', () => {
     const original = makePermit({
       id: '100',
       formId: '100',
       vrm: 'AB12CDE',
       validFrom: '2026-11-20',
+      validTo: '2026-11-26',
       status: 'SENT',
       isCancelled: false
     });
 
-    const reapplication = makePermit({
+    const vrmIndex = new Map<string, CsvPermitRecord[]>();
+
+    // One day later: 2026-11-21..2026-11-27 overlaps 2026-11-20..2026-11-26
+    const oneDayLater = makePermit({
       id: '101',
       formId: '101',
       vrm: 'AB12CDE',
-      validFrom: '2026-11-21', // differs
+      validFrom: '2026-11-21',
+      validTo: '2026-11-27',
       status: 'CANCELLED',
       isCancelled: true,
       cancellationReason: 'DUPLICATE_VRM'
     });
+    vrmIndex.set('AB12CDE', [original, oneDayLater]);
+    assert.deepEqual(findOriginalSentPermit(oneDayLater, vrmIndex, ['100'], [], () => true), original);
 
-    const vrmIndex = new Map<string, CsvPermitRecord[]>();
-    vrmIndex.set('AB12CDE', [original, reapplication]);
+    // One day earlier (without explicit validTo, uses +6 days => 2026-11-19..2026-11-25) overlaps 2026-11-20..2026-11-26
+    const oneDayEarlier = makePermit({
+      id: '102',
+      formId: '102',
+      vrm: 'AB12CDE',
+      validFrom: '2026-11-19',
+      status: 'CANCELLED',
+      isCancelled: true,
+      cancellationReason: 'DUPLICATE_VRM'
+    });
+    vrmIndex.set('AB12CDE', [original, oneDayEarlier]);
+    assert.deepEqual(findOriginalSentPermit(oneDayEarlier, vrmIndex, ['100'], [], () => true), original);
 
-    const found = findOriginalSentPermit(reapplication, vrmIndex, ['100'], [], () => true);
-    assert.equal(found, null);
+    // Boundary inclusive: starts exactly on original validTo (2026-11-26)
+    const boundaryDay = makePermit({
+      id: '103',
+      formId: '103',
+      vrm: 'AB12CDE',
+      validFrom: '2026-11-26',
+      status: 'CANCELLED',
+      isCancelled: true,
+      cancellationReason: 'DUPLICATE_VRM'
+    });
+    vrmIndex.set('AB12CDE', [original, boundaryDay]);
+    assert.deepEqual(findOriginalSentPermit(boundaryDay, vrmIndex, ['100'], [], () => true), original);
+
+    // Non-overlapping after (starts 2026-11-27 > original validTo 2026-11-26)
+    const nonOverlapAfter = makePermit({
+      id: '104',
+      formId: '104',
+      vrm: 'AB12CDE',
+      validFrom: '2026-11-27',
+      validTo: '2026-12-03',
+      status: 'CANCELLED',
+      isCancelled: true,
+      cancellationReason: 'DUPLICATE_VRM'
+    });
+    vrmIndex.set('AB12CDE', [original, nonOverlapAfter]);
+    assert.equal(findOriginalSentPermit(nonOverlapAfter, vrmIndex, ['100'], [], () => true), null);
+
+    // Non-overlapping before (2026-11-13..2026-11-19 < original validFrom 2026-11-20)
+    const nonOverlapBefore = makePermit({
+      id: '105',
+      formId: '105',
+      vrm: 'AB12CDE',
+      validFrom: '2026-11-13',
+      validTo: '2026-11-19',
+      status: 'CANCELLED',
+      isCancelled: true,
+      cancellationReason: 'DUPLICATE_VRM'
+    });
+    vrmIndex.set('AB12CDE', [original, nonOverlapBefore]);
+    assert.equal(findOriginalSentPermit(nonOverlapBefore, vrmIndex, ['100'], [], () => true), null);
   });
 
   it('hasReplacementBeenSent detects replacement after original permit is replaced/resent (pending and completed)', () => {
