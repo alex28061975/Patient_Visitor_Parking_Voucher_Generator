@@ -968,9 +968,12 @@ describe('Re-application and Replacement Flow Tests', () => {
     assert.ok(unsendBtn.textContent?.includes('Unsend'), 'Primary action button text should be Unsend');
     assert.equal(unsendBtn.disabled, true, 'Red Unsend button must be disabled when no rollback exists');
     assert.equal(unsendBtn.title, 'Replacement sent on #300. Click to undo it.');
-    assert.ok(unsendBtn.className.includes('bg-[#dc2626]') && unsendBtn.className.includes('hover:bg-[#b91c1c]'));
-    assert.equal(unsendBtn.className, origUnsendBtn.className, 'Unsend button classes must match normal sent Unsend button');
-    assert.equal(chevronBtn.className, origChevronBtn.className, 'Chevron classes must match normal sent Unsend chevron');
+    assert.ok(unsendBtn.className.includes('bg-[#dc2626]') && unsendBtn.className.includes('hover:bg-[#b91c1c]') && unsendBtn.className.includes('text-white'));
+    assert.equal(unsendBtn.className.includes('disabled:opacity-50'), false, 'Unsend button must omit disabled:opacity-50 to render at full solid red opacity');
+    assert.equal(unsendBtn.className, origUnsendBtn.className.replace('disabled:opacity-50 ', ''), 'Unsend button classes must match normal sent Unsend button minus disabled:opacity-50');
+    assert.equal(chevronBtn.className.includes('disabled:opacity-50'), false, 'Chevron must omit disabled:opacity-50 to render at full solid red opacity');
+    assert.ok(chevronBtn.className.includes('bg-[#dc2626]') && chevronBtn.className.includes('border-[#b91c1c]') && chevronBtn.className.includes('text-white'));
+    assert.equal(chevronBtn.className, origChevronBtn.className.replace('disabled:opacity-50 ', ''), 'Chevron classes must match normal sent Unsend chevron minus disabled:opacity-50');
     assert.equal(chevronBtn.disabled, true, 'Chevron must be disabled along with Unsend');
     assert.equal(reappliedActionsCell.querySelector('[data-action-dropdown-trigger]'), null, 'No Send cancellation dropdown trigger');
 

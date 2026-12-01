@@ -2916,7 +2916,7 @@ function DispatchCentreComponent({
                                           ? `Send replacement email for original permit #${origSentPermit.formId || origSentPermit.id}`
                                           : undefined
                                   }
-                                  className={`flex items-center gap-1 px-2 py-0.5 text-[10px] font-medium transition-colors disabled:opacity-50 whitespace-nowrap ${replacementPending ? "text-amber-400" : "text-white"} ${splitActionClasses.main}`}
+                                  className={`flex items-center gap-1 px-2 py-0.5 text-[10px] font-medium transition-colors ${showUnsendReplacementSent ? "" : "disabled:opacity-50 "}whitespace-nowrap ${replacementPending ? "text-amber-400" : "text-white"} ${splitActionClasses.main}`}
                                 >
                                   {isActionBusy ? (
                                     <RefreshCw className="w-2.5 h-2.5 animate-spin" />
@@ -2950,7 +2950,7 @@ function DispatchCentreComponent({
                                     }
                                     onSelectRecord(record);
                                   }} 
-                                  className={`px-1.5 py-0.5 transition-colors disabled:opacity-50 ${replacementPending ? "text-amber-400" : "text-white"} ${splitActionClasses.chevron}`}
+                                  className={`px-1.5 py-0.5 transition-colors ${showUnsendReplacementSent ? "" : "disabled:opacity-50 "}${replacementPending ? "text-amber-400" : "text-white"} ${splitActionClasses.chevron}`}
                                   title={isBlocked ? "Disabled" : showUnsendReplacementSent ? `Replacement sent on #${origSentPermit?.formId || origSentPermit?.id}. Click to undo it.` : showSendReplacementAction ? "More actions" : "Select Record"}
                                 >
                                   <ChevronDown className="w-2.5 h-2.5" />
