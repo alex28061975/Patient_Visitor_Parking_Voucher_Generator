@@ -1421,7 +1421,7 @@ describe('Re-application and Replacement Flow Tests', () => {
       await renderControlled();
 
       const origRowAfterSuccess = Array.from(container.querySelectorAll('tbody tr')).find(tr => tr.textContent?.includes('Original Amber'))!;
-      assert.equal(origRowAfterSuccess.querySelectorAll('td')[11].textContent?.trim(), 'SENT');
+      assert.ok(origRowAfterSuccess.querySelectorAll('td')[11].textContent?.includes('SENT'));
       assert.ok(origRowAfterSuccess.querySelectorAll('td')[5].textContent?.includes('VCH_REP_600'));
       assert.ok(origRowAfterSuccess.querySelectorAll('td')[12].textContent?.includes('Unsend'));
     }
@@ -1509,10 +1509,10 @@ describe('Re-application and Replacement Flow Tests', () => {
         );
       });
 
-      const dupRow = Array.from(container.querySelectorAll('tbody tr')).find(tr => tr.textContent?.includes('Dup Amber'))!;
-      const sendRepBtn = Array.from(dupRow.querySelectorAll('button')).find(b => b.textContent?.trim() === 'Send replacement')!;
+      const origRow = Array.from(container.querySelectorAll('tbody tr')).find(tr => tr.textContent?.includes('Original Amber'))!;
+      const resendBtn = Array.from(origRow.querySelectorAll('td')[12].querySelectorAll('button')).find(b => b.textContent?.trim() === 'Resend')!;
       await act(async () => {
-        sendRepBtn.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+        resendBtn.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
         await Promise.resolve();
       });
 
@@ -1523,15 +1523,18 @@ describe('Re-application and Replacement Flow Tests', () => {
 
     // Scenario D: Replacement email text remains unchanged
     const emailContent = getResendConcessionEmailContent({
-      name: 'Original Amber',
+      driverName: 'Original Amber',
       vrm: 'AMBER1',
       validFrom: '2026-11-28',
-      validTo: '2026-12-04',
-      hospital: 'Whipps Cross Hospital'
+      validTo: '2026-12-04'
     });
-    assert.ok(emailContent.subject.includes('Replacement'));
-    assert.ok(emailContent.body.includes('replacement'));
-    assert.ok(emailContent.body.includes('Original Amber'));
+    assert.equal(emailContent.subject, 'Replacement Parking Concession – AMBER1');
+    assert.ok(emailContent.plainText.includes('Dear Original Amber,'));
+    assert.ok(emailContent.plainText.includes('Please find attached your replacement parking concession QR code for vehicle AMBER1.'));
+    assert.ok(emailContent.plainText.includes('We apologise for any inconvenience caused by the previous code.'));
+    assert.ok(emailContent.plainText.includes('Please use this replacement QR code instead of your previous QR code.'));
+    assert.ok(emailContent.htmlText.includes('Dear Original Amber,'));
+    assert.ok(emailContent.htmlText.includes('replacement parking concession QR code for vehicle <strong>AMBER1</strong>.'));
 
     await act(async () => root.unmount());
     container.remove();

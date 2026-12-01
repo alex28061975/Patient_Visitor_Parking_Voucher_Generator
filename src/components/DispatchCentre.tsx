@@ -67,7 +67,7 @@ import {
   hasReplacementBeenSent,
   isSubmittedBeforeReplacementCutoff
 } from "../utils/csvParser";
-import { checkIsRecordDispatched, isRecordMatch, isPlaceholderVrm, getPrimaryDispatchKey, getRecordPrimaryKey, getRecordKeys, getRowState, startQrClipboardWrite, ClipboardWriteSession, formatReappliedNoticeText } from "../utils/dispatchUtils";
+import { checkIsRecordDispatched, isRecordMatch, isPlaceholderVrm, getPrimaryDispatchKey, getRecordPrimaryKey, getRecordKeys, buildReplacementFormUpdate, getRowState, startQrClipboardWrite, ClipboardWriteSession, formatReappliedNoticeText } from "../utils/dispatchUtils";
 import { safeLocalStorage } from "../utils/safeLocalStorage";
 import { isVrmSilentBlockedSync } from "../lib/blocklist";
 import { VoucherCodePicker } from "./VoucherCodePicker";
