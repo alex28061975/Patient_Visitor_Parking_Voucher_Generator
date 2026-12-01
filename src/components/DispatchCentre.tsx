@@ -67,7 +67,7 @@ import {
   hasReplacementBeenSent,
   isSubmittedBeforeReplacementCutoff
 } from "../utils/csvParser";
-import { checkIsRecordDispatched, isRecordMatch, isPlaceholderVrm, getPrimaryDispatchKey, getRecordPrimaryKey, getRecordKeys, buildReplacementRecord, buildReplacementFormUpdate, getRowState, startQrClipboardWrite, ClipboardWriteSession, formatReappliedNoticeText } from "../utils/dispatchUtils";
+import { checkIsRecordDispatched, isRecordMatch, isPlaceholderVrm, getPrimaryDispatchKey, getRecordPrimaryKey, getRecordKeys, getRowState, startQrClipboardWrite, ClipboardWriteSession, formatReappliedNoticeText } from "../utils/dispatchUtils";
 import { safeLocalStorage } from "../utils/safeLocalStorage";
 import { isVrmSilentBlockedSync } from "../lib/blocklist";
 import { VoucherCodePicker } from "./VoucherCodePicker";
@@ -891,24 +891,24 @@ function DispatchCentreComponent({
     return getVoucherInventorySummary(vouchersDatabase, assignedVoucherCodesSet, w.fromISO, w.toISO, todayIso);
   }, [vouchersDatabase, assignedVoucherCodesSet, activeRecord]);
 
-  const handleActiveDateCodeSelect = useCallback(async (codeStr: string) => {
+  const handleActiveDateCodeSelect = useCallback(async (codeStr: string, targetRecord?: CsvPermitRecord): Promise<CsvPermitRecord | null> => {
     const selectedCode = cleanVoucherCodeValue(codeStr).toUpperCase();
     if (!selectedCode || selectedCode === "-" || selectedCode === "CANCELLED") {
-      return;
+      return null;
     }
 
-    const currentRec = activeRecord || selectedRowRecord;
+    const currentRec = targetRecord || activeRecord || selectedRowRecord;
     if (!currentRec) {
       setAssignmentError("Select a permit row before choosing a replacement code");
       setTimeout(() => setAssignmentError(null), 4000);
-      return;
+      return null;
     }
 
     const assignedSet = buildAssignedCodeSet(database, currentRec);
     if (assignedSet.has(selectedCode)) {
       setAssignmentError(`${selectedCode} is no longer available`);
       setTimeout(() => setAssignmentError(null), 4000);
-      return;
+      return null;
     }
 
     setAssignmentError(null);
@@ -940,6 +940,7 @@ function DispatchCentreComponent({
 
     try {
       await onSaveRecord?.(updatedRecord);
+      return updatedRecord;
     } catch (err: any) {
       console.error("Failed to save replacement record:", err);
       setSelectedRowRecord(currentRec);
@@ -956,6 +957,7 @@ function DispatchCentreComponent({
       }
       setAssignmentError(err?.message || "Failed to save replacement code");
       setTimeout(() => setAssignmentError(null), 6000);
+      return null;
     } finally {
       setIsReplacingCode(false);
     }
@@ -1860,7 +1862,7 @@ function DispatchCentreComponent({
 
   const availableWards = allWardsList;
 
-  const handleAction = async (record: CsvPermitRecord, sent: boolean, replacement = false, cancelled = false) => {
+  const handleAction = async (record: CsvPermitRecord, sent: boolean, replacement = false, cancelled = false, existingClipboardSession?: ClipboardWriteSession) => {
     const isBeforeCutoff = isSubmittedBeforeReplacementCutoff(record);
     const isCancelledForAction = Boolean(cancelled || recordCancellationMap.get(record) || record.isCancelled || (record.status && String(record.status).trim().toUpperCase() === "CANCELLED"));
     const origSentForAction = (!isBeforeCutoff && isCancelledForAction)
@@ -1873,6 +1875,7 @@ function DispatchCentreComponent({
         )
       : null;
     if (origSentForAction && hasReplacementBeenSent(origSentForAction) && !sent) {
+      existingClipboardSession?.rejectBlob(new Error("Replacement already sent"));
       setAssignmentError("Replacement already sent, no cancellation email needed.");
       setTimeout(() => setAssignmentError(null), 6000);
       return;
@@ -1882,7 +1885,12 @@ function DispatchCentreComponent({
     const isBlockedRow = isVrmSilentBlockedSync(record?.vrm);
     const isCancelledRow = Boolean(cancelled || recordCancellationMap.get(record));
     const shouldCopyQr = !isBlockedRow && !isCancelledRow && (replacement || !sent);
-    const clipboardSession = shouldCopyQr ? startQrClipboardWrite() : undefined;
+    const clipboardSession = shouldCopyQr
+      ? (existingClipboardSession ?? startQrClipboardWrite())
+      : undefined;
+    if (!shouldCopyQr && existingClipboardSession) {
+      existingClipboardSession.rejectBlob(new Error("Clipboard copy not applicable"));
+    }
 
     const key = String(record.formId ?? record.id ?? record.vrm);
     setBusyKey(key);
@@ -1950,21 +1958,23 @@ function DispatchCentreComponent({
       else if (sent) await onUnsendRecord?.(record);
       else if (onSendRecord) await onSendRecord(record, clipboardSession);
       else clipboardSession?.rejectBlob(new Error("No send handler available"));
-    } catch (err) {
+    } catch (err: any) {
       clipboardSession?.rejectBlob(err);
-      throw err;
+      setAssignmentError(err?.message || "Failed to send replacement email");
+      setTimeout(() => setAssignmentError(null), 6000);
     } finally {
       setBusyKey(null);
     }
   };
 
   const handleSendReplacement = async (origPermit: CsvPermitRecord) => {
+    const clipboardSession = startQrClipboardWrite();
     setSelectedRowRecord(origPermit);
     onSelectRecord(origPermit);
 
     const pendingCode = getPendingReplacementCode(origPermit);
     if (pendingCode) {
-      await handleAction(origPermit, true, true, false);
+      await handleAction(origPermit, true, true, false, clipboardSession);
       return;
     }
 
@@ -1986,15 +1996,19 @@ function DispatchCentreComponent({
     if (availableForOrig.length > 0) {
       const nextCode = cleanVoucherCodeValue(availableForOrig[0].code).toUpperCase();
       if (nextCode && nextCode !== "-" && nextCode !== "CANCELLED") {
-        const repRecord = buildReplacementRecord(origPermit, nextCode) as CsvPermitRecord;
-        await handleAction(repRecord, true, true, false);
+        const savedPendingRecord = await handleActiveDateCodeSelect(nextCode, origPermit);
+        if (!savedPendingRecord) {
+          clipboardSession.rejectBlob(new Error("Failed to save pending replacement code"));
+          return;
+        }
+        await handleAction(savedPendingRecord, true, true, false, clipboardSession);
         return;
       }
     }
 
+    clipboardSession.rejectBlob(new Error("No unused replacement voucher codes available"));
     setAssignmentError("No unused replacement voucher codes available for this permit's date range. Upload vouchers or use Edit / Choose Code.");
     setTimeout(() => setAssignmentError(null), 6000);
-    await handleAction(origPermit, true, true, false);
   };
 
   const handleExportZip = () => {
@@ -2130,7 +2144,7 @@ function DispatchCentreComponent({
 
             <VoucherCodePicker
               codes={filteredUnusedVouchers}
-              onSelect={handleActiveDateCodeSelect}
+              onSelect={(code) => { void handleActiveDateCodeSelect(code); }}
               disabled={filteredUnusedVouchers.length === 0 || isReplacingCode}
               placeholder={
                 vouchersDatabase.length === 0

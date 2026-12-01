@@ -1225,5 +1225,316 @@ describe('Re-application and Replacement Flow Tests', () => {
     assert.equal(isReappliedReplacementSentUnsend(dupPreCutoff, db, disp, []), false, 'Pre-cutoff row returns false');
     assert.equal(isReappliedReplacementSentUnsend(dupNoRep, db, disp, []), false, 'No replacement sent returns false');
   });
+
+  it('Send replacement saves pending state first so original row turns amber/REPLACEMENT while sending, turns SENT on success, stays amber with Resend on failure, reuses existing pending code, and preserves replacement email template', async () => {
+    const { createRequire } = await import('node:module');
+    const require = createRequire(import.meta.url);
+    let JSDOMClass: any = null;
+    try {
+      JSDOMClass = require('jsdom').JSDOM;
+    } catch {
+      return;
+    }
+
+    const dom = new JSDOMClass('<!doctype html><html><body><div id="root"></div></body></html>', {
+      url: 'http://localhost/'
+    });
+    const win = dom.window;
+    globalThis.window = win as any;
+    globalThis.document = win.document;
+    Object.defineProperty(globalThis, 'navigator', { value: win.navigator, configurable: true });
+    globalThis.localStorage = {
+      getItem: () => null,
+      setItem: () => {},
+      removeItem: () => {},
+      clear: () => {}
+    } as any;
+    globalThis.matchMedia = win.matchMedia || ((query: string) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false
+    }) as any);
+    globalThis.ResizeObserver = win.ResizeObserver || class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    };
+    globalThis.MutationObserver = win.MutationObserver || class {
+      observe() {}
+      disconnect() {}
+      takeRecords() { return []; }
+    };
+    globalThis.MouseEvent = win.MouseEvent;
+    globalThis.KeyboardEvent = win.KeyboardEvent;
+    globalThis.getComputedStyle = win.getComputedStyle;
+    globalThis.requestAnimationFrame = win.requestAnimationFrame || ((cb: FrameRequestCallback) => setTimeout(cb, 0));
+
+    const React = await import('react');
+    const ReactDOMClient = await import('react-dom/client');
+    const { act } = await import('react');
+    const { DispatchCentre } = await import('../components/DispatchCentre');
+    const { getRecordPrimaryKey, getRecordKeys, isRecordMatch } = await import('../utils/dispatchUtils');
+    const { getResendConcessionEmailContent } = await import('../utils/emailTemplateUtils');
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = ReactDOMClient.createRoot(container);
+
+    const makeScenarioData = () => {
+      const orig = makePermit({
+        id: '600',
+        formId: '600',
+        vrm: 'AMBER1',
+        driverName: 'Original Amber',
+        validFrom: '2026-11-28',
+        validTo: '2026-12-04',
+        dateRequired: '2026-11-28',
+        dateExpiry: '2026-12-04',
+        startTime: '28/11/2026 09:00:00',
+        voucherCode: 'VCH_ORIG_600',
+        prePaidCode: 'VCH_ORIG_600',
+        status: 'SENT',
+        isDispatched: true
+      });
+      const dup = makePermit({
+        id: '601',
+        formId: '601',
+        vrm: 'AMBER1',
+        driverName: 'Dup Amber',
+        validFrom: '2026-11-28',
+        validTo: '2026-12-04',
+        dateRequired: '2026-11-28',
+        dateExpiry: '2026-12-04',
+        startTime: '30/11/2026 10:00:00',
+        voucherCode: 'CANCELLED',
+        status: 'CANCELLED',
+        isCancelled: true,
+        cancellationReason: 'DUPLICATE_VRM'
+      });
+      const vouchers = [
+        { code: 'VCH_ORIG_600', validFrom: '2026-11-28', validTo: '2026-12-04', status: 'used', isUsed: true },
+        { code: 'VCH_REP_600', validFrom: '2026-11-28', validTo: '2026-12-04', status: 'active', isUsed: false },
+        { code: 'VCH_ALT_600', validFrom: '2026-11-28', validTo: '2026-12-04', status: 'active', isUsed: false }
+      ];
+      return { orig, dup, vouchers };
+    };
+
+    // Scenario A: Pending state while in-flight -> then success -> SENT
+    {
+      const { orig, dup, vouchers } = makeScenarioData();
+      const dispKeys = [getRecordPrimaryKey(orig), ...getRecordKeys(orig)].filter(Boolean) as string[];
+      let currentDb: CsvPermitRecord[] = [orig, dup];
+      let currentVouchers = [...vouchers];
+      const savedRecords: CsvPermitRecord[] = [];
+      let resolveResend!: (val: boolean) => void;
+      const resendCalls: CsvPermitRecord[] = [];
+
+      const renderControlled = async () => {
+        await act(async () => {
+          root.render(
+            React.createElement(DispatchCentre, {
+              database: currentDb,
+              vouchersDatabase: currentVouchers as any,
+              dispatchedKeys: dispKeys,
+              unsentKeys: [],
+              dateRangeFilter: 'all',
+              processingDate: '2026-11-30',
+              onSelectRecord: () => {},
+              onSendRecord: () => {},
+              onSaveRecord: async (rec) => {
+                savedRecords.push(rec);
+                currentDb = currentDb.map(r => (isRecordMatch(r, rec) ? rec : r));
+              },
+              onResendRecord: (rec) => {
+                resendCalls.push(rec);
+                return new Promise<boolean>((resolve) => {
+                  resolveResend = resolve;
+                });
+              }
+            })
+          );
+        });
+      };
+
+      await renderControlled();
+
+      const dupRow = Array.from(container.querySelectorAll('tbody tr')).find(tr => tr.textContent?.includes('Dup Amber'))!;
+      const sendRepBtn = Array.from(dupRow.querySelectorAll('button')).find(b => b.textContent?.trim() === 'Send replacement')!;
+
+      // Click Send replacement and pause while onResendRecord is pending
+      await act(async () => {
+        sendRepBtn.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      assert.equal(savedRecords.length, 1, 'Pending replacement must be saved on original permit before sending');
+      assert.equal(String(savedRecords[0].formId), '600');
+      assert.equal(savedRecords[0].replacementCode, 'VCH_REP_600');
+      assert.equal(savedRecords[0].originalVoucherCode, 'VCH_ORIG_600');
+      assert.equal(savedRecords[0].isResend, true);
+      assert.equal(savedRecords[0].emailTemplate, 'replacement');
+      assert.equal(resendCalls.length, 1);
+
+      // Re-render controlled props as App would after onSaveRecord updated database
+      await renderControlled();
+
+      // Before send completes, original row must show amber REPLACEMENT status, amber code box with refresh icon, and disabled Resend button
+      const origRowWhileSending = Array.from(container.querySelectorAll('tbody tr')).find(tr => tr.textContent?.includes('Original Amber'))!;
+      const codeCellWhileSending = origRowWhileSending.querySelectorAll('td')[5];
+      const statusCellWhileSending = origRowWhileSending.querySelectorAll('td')[11];
+      const actionsCellWhileSending = origRowWhileSending.querySelectorAll('td')[12];
+
+      assert.equal(statusCellWhileSending.textContent?.trim(), 'REPLACEMENT', 'Original row status must be REPLACEMENT while sending');
+      assert.ok(codeCellWhileSending.textContent?.includes('VCH_REP_600'), 'Original row code cell must show pending replacement code');
+      const amberCodeBadge = codeCellWhileSending.querySelector('span.bg-amber-500\\/10');
+      assert.ok(amberCodeBadge && amberCodeBadge.querySelector('svg'), 'Original row code cell must show amber badge with refresh icon');
+      const resendBtnWhileSending = Array.from(actionsCellWhileSending.querySelectorAll('button')).find(b => b.textContent?.trim() === 'Resend') as HTMLButtonElement;
+      assert.ok(resendBtnWhileSending, 'Original row action button must be Resend while sending');
+      assert.equal(resendBtnWhileSending.disabled, true, 'Original row Resend button must be disabled in busy state while sending');
+      assert.ok(resendBtnWhileSending.querySelector('svg.animate-spin'), 'Busy spinner must render inside Resend button while sending');
+
+      // Complete transaction cleanly -> original returns to SENT with new code
+      await act(async () => {
+        resolveResend(true);
+        await Promise.resolve();
+      });
+      currentDb = currentDb.map(r => (String(r.formId) === '600' ? {
+        ...r,
+        voucherCode: 'VCH_REP_600',
+        voucherCodesText: 'VCH_REP_600',
+        prePaidCode: 'VCH_REP_600',
+        originalVoucherCode: 'VCH_ORIG_600',
+        replacementCode: undefined,
+        isResend: false,
+        emailType: undefined,
+        emailTemplate: undefined,
+        status: 'SENT',
+        isDispatched: true
+      } : r));
+      currentVouchers = currentVouchers.map(v => (v.code === 'VCH_REP_600' ? { ...v, isUsed: true, status: 'used' } : v));
+      await renderControlled();
+
+      const origRowAfterSuccess = Array.from(container.querySelectorAll('tbody tr')).find(tr => tr.textContent?.includes('Original Amber'))!;
+      assert.equal(origRowAfterSuccess.querySelectorAll('td')[11].textContent?.trim(), 'SENT');
+      assert.ok(origRowAfterSuccess.querySelectorAll('td')[5].textContent?.includes('VCH_REP_600'));
+      assert.ok(origRowAfterSuccess.querySelectorAll('td')[12].textContent?.includes('Unsend'));
+    }
+
+    // Scenario B: Failure (returns false AND thrown error) keeps original row amber with enabled Resend button and shows error
+    {
+      const { orig, dup, vouchers } = makeScenarioData();
+      const dispKeys = [getRecordPrimaryKey(orig), ...getRecordKeys(orig)].filter(Boolean) as string[];
+      let currentDb: CsvPermitRecord[] = [orig, dup];
+
+      const renderFailScenario = async (mode: 'false' | 'throw') => {
+        await act(async () => {
+          root.render(
+            React.createElement(DispatchCentre, {
+              database: currentDb,
+              vouchersDatabase: vouchers as any,
+              dispatchedKeys: dispKeys,
+              unsentKeys: [],
+              dateRangeFilter: 'all',
+              processingDate: '2026-11-30',
+              onSelectRecord: () => {},
+              onSendRecord: () => {},
+              onSaveRecord: async (rec) => {
+                currentDb = currentDb.map(r => (isRecordMatch(r, rec) ? rec : r));
+              },
+              onResendRecord: async () => {
+                if (mode === 'throw') throw new Error('Outlook launch failed');
+                return false;
+              }
+            })
+          );
+        });
+      };
+
+      await renderFailScenario('throw');
+      const dupRow = Array.from(container.querySelectorAll('tbody tr')).find(tr => tr.textContent?.includes('Dup Amber'))!;
+      const sendRepBtn = Array.from(dupRow.querySelectorAll('button')).find(b => b.textContent?.trim() === 'Send replacement')!;
+
+      await act(async () => {
+        sendRepBtn.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      await renderFailScenario('throw');
+
+      const origRowAfterFail = Array.from(container.querySelectorAll('tbody tr')).find(tr => tr.textContent?.includes('Original Amber'))!;
+      assert.equal(origRowAfterFail.querySelectorAll('td')[11].textContent?.trim(), 'REPLACEMENT', 'Original row must stay amber REPLACEMENT on failure');
+      assert.ok(origRowAfterFail.querySelectorAll('td')[5].textContent?.includes('VCH_REP_600'), 'Pending replacement code must NOT be cleared on failure');
+      const resendBtnAfterFail = Array.from(origRowAfterFail.querySelectorAll('td')[12].querySelectorAll('button')).find(b => b.textContent?.trim() === 'Resend') as HTMLButtonElement;
+      assert.ok(resendBtnAfterFail, 'Normal Resend button must stay visible after failure');
+      assert.equal(resendBtnAfterFail.disabled, false, 'Resend button must be enabled again after failure');
+      assert.ok(container.textContent?.includes('Outlook launch failed'), 'Error message must display on failure');
+    }
+
+    // Scenario C: Existing pending replacement on original permit is reused without picking another code
+    {
+      const { orig, dup, vouchers } = makeScenarioData();
+      const origWithPending = {
+        ...orig,
+        originalVoucherCode: 'VCH_ORIG_600',
+        replacementCode: 'VCH_ALT_600',
+        voucherCodesText: 'VCH_ALT_600',
+        isResend: true,
+        emailType: 'RESEND_CONCESSION',
+        emailTemplate: 'replacement'
+      } as CsvPermitRecord;
+      const dispKeys = [getRecordPrimaryKey(origWithPending), ...getRecordKeys(origWithPending)].filter(Boolean) as string[];
+      const saveCalls: CsvPermitRecord[] = [];
+      const resendCalls: CsvPermitRecord[] = [];
+
+      await act(async () => {
+        root.render(
+          React.createElement(DispatchCentre, {
+            database: [origWithPending, dup],
+            vouchersDatabase: vouchers as any,
+            dispatchedKeys: dispKeys,
+            unsentKeys: [],
+            dateRangeFilter: 'all',
+            processingDate: '2026-11-30',
+            onSelectRecord: () => {},
+            onSendRecord: () => {},
+            onSaveRecord: async (rec) => { saveCalls.push(rec); },
+            onResendRecord: async (rec) => { resendCalls.push(rec); return true; }
+          })
+        );
+      });
+
+      const dupRow = Array.from(container.querySelectorAll('tbody tr')).find(tr => tr.textContent?.includes('Dup Amber'))!;
+      const sendRepBtn = Array.from(dupRow.querySelectorAll('button')).find(b => b.textContent?.trim() === 'Send replacement')!;
+      await act(async () => {
+        sendRepBtn.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+        await Promise.resolve();
+      });
+
+      assert.equal(saveCalls.length, 0, 'Must not pick/save a new code when a pending replacement already exists');
+      assert.equal(resendCalls.length, 1);
+      assert.equal(resendCalls[0].replacementCode, 'VCH_ALT_600', 'Must reuse existing pending code VCH_ALT_600');
+    }
+
+    // Scenario D: Replacement email text remains unchanged
+    const emailContent = getResendConcessionEmailContent({
+      name: 'Original Amber',
+      vrm: 'AMBER1',
+      validFrom: '2026-11-28',
+      validTo: '2026-12-04',
+      hospital: 'Whipps Cross Hospital'
+    });
+    assert.ok(emailContent.subject.includes('Replacement'));
+    assert.ok(emailContent.body.includes('replacement'));
+    assert.ok(emailContent.body.includes('Original Amber'));
+
+    await act(async () => root.unmount());
+    container.remove();
+  });
 });
 
