@@ -3673,6 +3673,163 @@ export function isSubmittedBeforeReplacementCutoff(
   return submittedISO < cutoffISO;
 }
 
+function getRealSubmissionTimestampMs(record?: any): number {
+  if (!record) return 0;
+  const r = record as any;
+  const candidates = [
+    r.completionTime,
+    r.completion_time,
+    r.startTime,
+    r.start_time,
+    r.submissionTime,
+    r.submission_time,
+    r.submittedAt,
+    r.submitted_at,
+    r.submissionDate,
+    r.submission_date,
+    r.createdAt,
+    r.created_at
+  ];
+  for (const cand of candidates) {
+    if (cand === undefined || cand === null) continue;
+    const s = String(cand).trim();
+    if (!s || s === "-" || s === "—" || s.toLowerCase() === "null" || s.toLowerCase() === "undefined") continue;
+    const ms = parseFullDateTimeMs(s, "");
+    if (ms !== null && ms > 0) return ms;
+    const parsed = Date.parse(s);
+    if (!isNaN(parsed) && parsed > 0) return parsed;
+  }
+  return 0;
+}
+
+function isCandidateExplicitlyCancelled(candidate?: any): boolean {
+  if (!candidate) return true;
+  const candStatus = String(candidate.status || "").trim().toUpperCase();
+  const candVoucher = String(candidate.voucherCode || "").trim().toUpperCase();
+  const candVoucherText = String(candidate.voucherCodesText || "").trim().toUpperCase();
+  const candPrePaid = String(candidate.prePaidCode || "").trim().toUpperCase();
+  return Boolean(
+    candidate.isCancelled === true ||
+    candStatus === "CANCELLED" ||
+    candStatus.includes("CANCEL") ||
+    candStatus === "BLOCKED" ||
+    candVoucher === "CANCELLED" ||
+    candVoucher === "BLOCKED" ||
+    candVoucherText === "CANCELLED" ||
+    candPrePaid === "CANCELLED" ||
+    Boolean(candidate.cancellationReason) ||
+    isVrmSilentBlockedSync(candidate.vrm) ||
+    isPermitFuture(candidate)
+  );
+}
+
+function isPermitDispatchedForLookup(
+  candidate: CsvPermitRecord,
+  dispatchedKeys?: string[] | Set<string>,
+  customIsDispatched?: (rec: CsvPermitRecord) => boolean
+): boolean {
+  if (customIsDispatched) return customIsDispatched(candidate);
+  if (!dispatchedKeys) return false;
+  const keysList = Array.isArray(dispatchedKeys) ? dispatchedKeys : Array.from(dispatchedKeys);
+  return keysList.some(k => {
+    const sK = String(k);
+    return (
+      sK === String(candidate.formId) ||
+      sK === String(candidate.id) ||
+      (candidate.formId ? sK === `form_${candidate.formId}` : false) ||
+      (candidate.id ? sK === `id_${candidate.id}` : false)
+    );
+  });
+}
+
+function getVrmLookupCandidates(
+  record?: CsvPermitRecord | null,
+  vrmIndex?: Map<string, CsvPermitRecord[]> | CsvPermitRecord[] | null
+): CsvPermitRecord[] {
+  if (!record) return [];
+  const cleanVrm = (record.vrm || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  if (!cleanVrm) return [];
+  if (vrmIndex instanceof Map) {
+    return vrmIndex.get(cleanVrm) || [];
+  }
+  if (Array.isArray(vrmIndex)) {
+    return vrmIndex.filter(r => (r?.vrm || "").toUpperCase().replace(/[^A-Z0-9]/g, "") === cleanVrm);
+  }
+  return [];
+}
+
+function isCandidateStrictlyAfterRecord(candidate: CsvPermitRecord, record: CsvPermitRecord): boolean {
+  const recSubMs = getRealSubmissionTimestampMs(record);
+  const candSubMs = getRealSubmissionTimestampMs(candidate);
+
+  if (candSubMs > 0 && recSubMs > 0 && candSubMs !== recSubMs) {
+    return candSubMs > recSubMs;
+  }
+
+  const candFormId = extractRecordNumericFormId(candidate);
+  const recFormId = extractRecordNumericFormId(record);
+  if (candFormId > 0 && recFormId > 0 && candFormId !== recFormId) {
+    return candFormId > recFormId;
+  }
+
+  return false;
+}
+
+function isCandidateStrictlyEarlierThanRecord(candidate: CsvPermitRecord, record: CsvPermitRecord): boolean {
+  const recSubMs = getRealSubmissionTimestampMs(record);
+  const candSubMs = getRealSubmissionTimestampMs(candidate);
+
+  if (candSubMs > 0 && recSubMs > 0 && candSubMs !== recSubMs) {
+    return candSubMs < recSubMs;
+  }
+
+  const candFormId = extractRecordNumericFormId(candidate);
+  const recFormId = extractRecordNumericFormId(record);
+  if (candFormId > 0 && recFormId > 0 && candFormId !== recFormId) {
+    return candFormId < recFormId;
+  }
+
+  return isRecordStrictlyEarlier(candidate, record);
+}
+
+function findResolvingPermitInCandidates(
+  record: CsvPermitRecord,
+  candidates: CsvPermitRecord[],
+  targetWindow: { fromISO: string; toISO: string },
+  dispatchedKeys?: string[] | Set<string>,
+  customIsDispatched?: (rec: CsvPermitRecord) => boolean
+): CsvPermitRecord | null {
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    if (isSamePermitRecord(candidate, record)) continue;
+    if (isCandidateExplicitlyCancelled(candidate)) continue;
+    if (!isPermitDispatchedForLookup(candidate, dispatchedKeys, customIsDispatched)) continue;
+    if (!isCandidateStrictlyAfterRecord(candidate, record)) continue;
+
+    const candWindow = getPermitWindowISORange(candidate);
+    if (!doPermitWindowsOverlap(targetWindow, candWindow)) continue;
+
+    return candidate;
+  }
+
+  return null;
+}
+
+export function findResolvingSentPermit(
+  record?: CsvPermitRecord | null,
+  vrmIndex?: Map<string, CsvPermitRecord[]> | CsvPermitRecord[] | null,
+  dispatchedKeys?: string[] | Set<string>,
+  _unsentKeys?: string[] | Set<string>,
+  customIsDispatched?: (rec: CsvPermitRecord) => boolean
+): CsvPermitRecord | null {
+  if (!record) return null;
+  const targetWindow = getPermitWindowISORange(record);
+  if (!targetWindow) return null;
+  const candidates = getVrmLookupCandidates(record, vrmIndex);
+  if (candidates.length === 0) return null;
+  return findResolvingPermitInCandidates(record, candidates, targetWindow, dispatchedKeys, customIsDispatched);
+}
+
 export function findOriginalSentPermit(
   record?: CsvPermitRecord | null,
   vrmIndex?: Map<string, CsvPermitRecord[]> | CsvPermitRecord[] | null,
@@ -3684,19 +3841,10 @@ export function findOriginalSentPermit(
   const cancelReason = String(record.cancellationReason || "").trim().toUpperCase();
   if (cancelReason !== "DUPLICATE_VRM") return null;
 
-  const cleanVrm = (record.vrm || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
-  if (!cleanVrm) return null;
-
   const targetWindow = getPermitWindowISORange(record);
   if (!targetWindow) return null;
 
-  let candidates: CsvPermitRecord[] = [];
-  if (vrmIndex instanceof Map) {
-    candidates = vrmIndex.get(cleanVrm) || [];
-  } else if (Array.isArray(vrmIndex)) {
-    candidates = vrmIndex.filter(r => (r?.vrm || "").toUpperCase().replace(/[^A-Z0-9]/g, "") === cleanVrm);
-  }
-
+  const candidates = getVrmLookupCandidates(record, vrmIndex);
   if (candidates.length === 0) return null;
 
   let bestOriginal: CsvPermitRecord | null = null;
@@ -3705,44 +3853,103 @@ export function findOriginalSentPermit(
   for (const candidate of candidates) {
     if (!candidate) continue;
     if (isSamePermitRecord(candidate, record)) continue;
-    const candStatus = String(candidate.status || "").trim().toUpperCase();
-    const candVoucher = String(candidate.voucherCode || "").trim().toUpperCase();
-    if (
-      candidate.isCancelled === true ||
-      candStatus === "CANCELLED" ||
-      candVoucher === "CANCELLED" ||
-      Boolean(candidate.cancellationReason) ||
-      isRecordCancelled(candidate, undefined, candidates)
-    ) continue;
+    if (isCandidateExplicitlyCancelled(candidate) || isRecordCancelled(candidate, undefined, candidates)) continue;
 
-    // Must be dispatched
-    const isDisp = customIsDispatched 
-      ? customIsDispatched(candidate)
-      : (dispatchedKeys ? (Array.isArray(dispatchedKeys) ? dispatchedKeys : Array.from(dispatchedKeys)).some(k => {
-          const sK = String(k);
-          return sK === String(candidate.formId) || sK === String(candidate.id) || sK === String(candidate.formId ? `form_${candidate.formId}` : "") || sK === String(candidate.id ? `id_${candidate.id}` : "");
-        }) : false);
+    if (!isPermitDispatchedForLookup(candidate, dispatchedKeys, customIsDispatched)) continue;
 
-    if (!isDisp) continue;
-
-    // Must be strictly earlier
-    const isEarlier = isRecordStrictlyEarlier(candidate, record) ||
-      (extractRecordSubmissionTimeMs(candidate) > 0 && extractRecordSubmissionTimeMs(record) > 0 && extractRecordSubmissionTimeMs(candidate) < extractRecordSubmissionTimeMs(record)) ||
-      (extractRecordNumericFormId(candidate) > 0 && extractRecordNumericFormId(record) > 0 && extractRecordNumericFormId(candidate) < extractRecordNumericFormId(record));
-    if (!isEarlier) continue;
+    // Must be strictly earlier (agrees with isCandidateStrictlyAfterRecord so one permit can never be both original and resolver)
+    if (!isCandidateStrictlyEarlierThanRecord(candidate, record)) continue;
 
     // Validity window must overlap (using shared overlap helper with validFrom + 6d fallback)
     const candWindow = getPermitWindowISORange(candidate);
     if (!doPermitWindowsOverlap(targetWindow, candWindow)) continue;
 
-    const timeCand = extractRecordSubmissionTimeMs(candidate) || extractRecordNumericFormId(candidate) || 0;
+    const timeCand = getRealSubmissionTimestampMs(candidate) || extractRecordNumericFormId(candidate) || 0;
     if (timeCand >= bestTime) {
       bestTime = timeCand;
       bestOriginal = candidate;
     }
   }
 
+  if (!bestOriginal) return null;
+
+  // FIX 2: If a newer non-cancelled, dispatched permit with an overlapping validity window exists, do not flag as needing replacement.
+  if (findResolvingPermitInCandidates(record, candidates, targetWindow, dispatchedKeys, customIsDispatched)) {
+    return null;
+  }
+
   return bestOriginal;
+}
+
+export interface CancelledNoEmailResolution {
+  reason: "replacement_sent" | "newer_permit_sent";
+  relatedPermit: CsvPermitRecord;
+  tooltip: string;
+  toastMessage: string;
+}
+
+export function getCancelledNoEmailResolution(
+  record?: CsvPermitRecord | null,
+  vrmIndex?: Map<string, CsvPermitRecord[]> | CsvPermitRecord[] | null,
+  dispatchedKeys?: string[] | Set<string>,
+  unsentKeys?: string[] | Set<string>,
+  customIsDispatched?: (rec: CsvPermitRecord) => boolean,
+  isCancelledOverride?: boolean
+): CancelledNoEmailResolution | null {
+  if (!record) return null;
+  if (isVrmSilentBlockedSync(record.vrm) || String(record.status || "").trim().toUpperCase() === "BLOCKED") {
+    return null;
+  }
+  const isCancelledRow = Boolean(
+    isCancelledOverride ||
+    record.isCancelled ||
+    (record.status && String(record.status).trim().toUpperCase() === "CANCELLED") ||
+    (record.voucherCode && String(record.voucherCode).trim().toUpperCase() === "CANCELLED") ||
+    (record.voucherCodesText && String(record.voucherCodesText).trim().toUpperCase() === "CANCELLED") ||
+    (record.prePaidCode && String(record.prePaidCode).trim().toUpperCase() === "CANCELLED")
+  );
+  if (!isCancelledRow) return null;
+
+  const cancelReason = String(record.cancellationReason || "").trim().toUpperCase();
+  if (cancelReason !== "DUPLICATE_VRM") {
+    return null;
+  }
+  if (isSubmittedBeforeReplacementCutoff(record)) {
+    return null;
+  }
+
+  if (isPermitDispatchedForLookup(record, dispatchedKeys, customIsDispatched)) {
+    return null;
+  }
+
+  const targetWindow = getPermitWindowISORange(record);
+  const candidates = targetWindow ? getVrmLookupCandidates(record, vrmIndex) : [];
+
+  if (targetWindow && candidates.length > 0) {
+    const resolvingPermit = findResolvingPermitInCandidates(record, candidates, targetWindow, dispatchedKeys, customIsDispatched);
+    if (resolvingPermit) {
+      const relatedId = resolvingPermit.formId || resolvingPermit.id || "";
+      return {
+        reason: "newer_permit_sent",
+        relatedPermit: resolvingPermit,
+        tooltip: `A newer permit #${relatedId} was already sent, so no cancellation email is needed.`,
+        toastMessage: "A newer permit was already sent, no cancellation email needed."
+      };
+    }
+  }
+
+  const orig = findOriginalSentPermit(record, vrmIndex, dispatchedKeys, unsentKeys, customIsDispatched);
+  if (orig && hasReplacementBeenSent(orig)) {
+    const origId = orig.formId || orig.id || "";
+    return {
+      reason: "replacement_sent",
+      relatedPermit: orig,
+      tooltip: `Replacement sent on #${origId}. Click to undo it.`,
+      toastMessage: "Replacement already sent, no cancellation email needed."
+    };
+  }
+
+  return null;
 }
 
 export function isReappliedReplacementSentUnsend(
@@ -3752,22 +3959,6 @@ export function isReappliedReplacementSentUnsend(
   unsentKeys?: string[] | Set<string>,
   customIsDispatched?: (rec: CsvPermitRecord) => boolean
 ): boolean {
-  if (!record) return false;
-  const isCancelledRow = Boolean(
-    record.isCancelled ||
-    (record.status && String(record.status).trim().toUpperCase() === "CANCELLED") ||
-    (record.voucherCode && String(record.voucherCode).trim().toUpperCase() === "CANCELLED") ||
-    (record.voucherCodesText && String(record.voucherCodesText).trim().toUpperCase() === "CANCELLED")
-  );
-  if (!isCancelledRow) return false;
-  if (isSubmittedBeforeReplacementCutoff(record)) return false;
-  const isDisp = customIsDispatched 
-    ? customIsDispatched(record)
-    : (dispatchedKeys ? (Array.isArray(dispatchedKeys) ? dispatchedKeys : Array.from(dispatchedKeys)).some(k => {
-        const sK = String(k);
-        return sK === String(record.formId) || sK === String(record.id) || sK === String(record.formId ? `form_${record.formId}` : "") || sK === String(record.id ? `id_${record.id}` : "");
-      }) : false);
-  if (isDisp) return false;
-  const orig = findOriginalSentPermit(record, vrmIndex, dispatchedKeys, unsentKeys, customIsDispatched);
-  return Boolean(orig && hasReplacementBeenSent(orig));
+  const res = getCancelledNoEmailResolution(record, vrmIndex, dispatchedKeys, unsentKeys, customIsDispatched);
+  return res?.reason === "replacement_sent";
 }

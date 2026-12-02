@@ -25,9 +25,7 @@ import {
   getVoucherDateISO,
   isVoucherInValidityPeriod,
   cleanVoucherCodeValue,
-  findOriginalSentPermit,
-  hasReplacementBeenSent,
-  isSubmittedBeforeReplacementCutoff,
+  getCancelledNoEmailResolution,
   isReappliedReplacementSentUnsend
 } from "../utils/csvParser";
 import { getRecordKeys, checkIsRecordDispatched, getRecordPrimaryKey, startQrClipboardWrite, type ClipboardWriteSession } from "../utils/dispatchUtils";
@@ -951,14 +949,18 @@ function PermitCardInner({
     const vrm = rec?.vrm || data.vrm || "";
 
     const lookupDb = (database && database.length > 0) ? database : matchingPermits;
-    const origSent = findOriginalSentPermit(record, lookupDb, dispatchedKeys, unsentKeys, (r) => checkIsRecordDispatched(r, r.vrm, r.driverName, r.dateRequired, dispatchedKeys, unsentKeys));
-    const repSent = hasReplacementBeenSent(origSent);
-    const isSubmittedBeforeCutoff = isSubmittedBeforeReplacementCutoff(record);
     const isCancelledRow = isCancelledRec || Boolean(record.isCancelled || (record.status && String(record.status).trim().toUpperCase() === "CANCELLED"));
-    const isRecordAlreadyDispatched = checkIsRecordDispatched(record, vrm, record.driverName, record.dateRequired, dispatchedKeys, unsentKeys);
-    if (isCancelledRow && !isSubmittedBeforeCutoff && origSent && repSent && !isRecordAlreadyDispatched) {
-      showToast("Replacement already sent, no cancellation email needed.");
-      options?.clipboardSession?.rejectBlob(new Error("Replacement already sent"));
+    const noEmailResolution = getCancelledNoEmailResolution(
+      record,
+      lookupDb,
+      dispatchedKeys,
+      unsentKeys,
+      (r) => checkIsRecordDispatched(r, r === record ? vrm : r.vrm, r.driverName, r.dateRequired, dispatchedKeys, unsentKeys),
+      isCancelledRow
+    );
+    if (noEmailResolution) {
+      showToast(noEmailResolution.toastMessage);
+      options?.clipboardSession?.rejectBlob(new Error(noEmailResolution.toastMessage));
       return false;
     }
 
@@ -2307,15 +2309,8 @@ function PermitCardInner({
   const bulkEmail = async (records?: CsvPermitRecord[]) => {
     const lookupDb = (database && database.length > 0) ? database : matchingPermits;
     const isExcludedReapplied = (r: CsvPermitRecord) => {
-      if (isReappliedReplacementSentUnsend(r, lookupDb, dispatchedKeys, unsentKeys, isRecordDispatched)) {
-        return true;
-      }
       const recCancelled = recordCancellationStatus.has(r) ? recordCancellationStatus.get(r)! : false;
-      if (recCancelled && !isSubmittedBeforeReplacementCutoff(r) && !isRecordDispatched(r)) {
-        const origSent = findOriginalSentPermit(r, lookupDb, dispatchedKeys, unsentKeys, isRecordDispatched);
-        if (origSent && hasReplacementBeenSent(origSent)) return true;
-      }
-      return false;
+      return Boolean(getCancelledNoEmailResolution(r, lookupDb, dispatchedKeys, unsentKeys, isRecordDispatched, recCancelled));
     };
 
     const targets = (records && records.length > 0

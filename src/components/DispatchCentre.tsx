@@ -65,7 +65,8 @@ import {
   parseFullDateTimeMs,
   findOriginalSentPermit,
   hasReplacementBeenSent,
-  isSubmittedBeforeReplacementCutoff
+  isSubmittedBeforeReplacementCutoff,
+  getCancelledNoEmailResolution
 } from "../utils/csvParser";
 import { checkIsRecordDispatched, isRecordMatch, isPlaceholderVrm, getPrimaryDispatchKey, getRecordPrimaryKey, getRecordKeys, buildReplacementFormUpdate, getRowState, startQrClipboardWrite, ClipboardWriteSession, formatReappliedNoticeText } from "../utils/dispatchUtils";
 import { safeLocalStorage } from "../utils/safeLocalStorage";
@@ -1863,22 +1864,22 @@ function DispatchCentreComponent({
   const availableWards = allWardsList;
 
   const handleAction = async (record: CsvPermitRecord, sent: boolean, replacement = false, cancelled = false, existingClipboardSession?: ClipboardWriteSession) => {
-    const isBeforeCutoff = isSubmittedBeforeReplacementCutoff(record);
     const isCancelledForAction = Boolean(cancelled || recordCancellationMap.get(record) || record.isCancelled || (record.status && String(record.status).trim().toUpperCase() === "CANCELLED"));
-    const origSentForAction = (!isBeforeCutoff && isCancelledForAction)
-      ? findOriginalSentPermit(
-          record,
-          vrmIndexMap,
-          dispatchedKeysSet,
-          unsentKeysSet,
-          (rec) => checkIsRecordDispatched(rec, rec.vrm, rec.driverName, rec.dateRequired, dispatchedKeysSet, unsentKeysSet)
-        )
-      : null;
-    if (origSentForAction && hasReplacementBeenSent(origSentForAction) && !sent) {
-      existingClipboardSession?.rejectBlob(new Error("Replacement already sent"));
-      setAssignmentError("Replacement already sent, no cancellation email needed.");
-      setTimeout(() => setAssignmentError(null), 6000);
-      return;
+    if (!sent && isCancelledForAction) {
+      const noEmailResolution = getCancelledNoEmailResolution(
+        record,
+        vrmIndexMap,
+        dispatchedKeysSet,
+        unsentKeysSet,
+        (rec) => checkIsRecordDispatched(rec, rec.vrm, rec.driverName, rec.dateRequired, dispatchedKeysSet, unsentKeysSet),
+        true
+      );
+      if (noEmailResolution) {
+        existingClipboardSession?.rejectBlob(new Error(noEmailResolution.toastMessage));
+        setAssignmentError(noEmailResolution.toastMessage);
+        setTimeout(() => setAssignmentError(null), 6000);
+        return;
+      }
     }
 
     // Initiate clipboard write synchronously on the click tick before any awaits
@@ -2573,25 +2574,30 @@ function DispatchCentreComponent({
                 const replacementPending = !isBlocked && !isCancelled && isReplacementPending(record);
                 const isCancelledRow = Boolean(isCancelled || (record.status && String(record.status).trim().toUpperCase() === "CANCELLED"));
                 const isBeforeCutoff = isSubmittedBeforeReplacementCutoff(record);
+                const customIsDispatchedLookup = (rec: CsvPermitRecord) =>
+                  checkIsRecordDispatched(rec, rec.vrm, rec.driverName, rec.dateRequired, dispatchedKeysSet, unsentKeysSet);
                 const origSentPermit = (!isBlocked && isCancelledRow && !isBeforeCutoff)
                   ? findOriginalSentPermit(
                       record,
                       vrmIndexMap,
                       dispatchedKeysSet,
                       unsentKeysSet,
-                      (rec) => checkIsRecordDispatched(rec, rec.vrm, rec.driverName, rec.dateRequired, dispatchedKeysSet, unsentKeysSet)
+                      customIsDispatchedLookup
                     )
                   : null;
                 const repSent = hasReplacementBeenSent(origSentPermit);
                 const showSendReplacementAction = Boolean(!isBlocked && isCancelledRow && origSentPermit && !repSent);
-                const showUnsendReplacementSent = Boolean(
-                  !isBlocked &&
-                  !isDispatched &&
-                  isCancelledRow &&
-                  !isBeforeCutoff &&
-                  origSentPermit &&
-                  repSent
-                );
+                const noEmailResolution = (!isBlocked && !isDispatched && isCancelledRow && !showSendReplacementAction)
+                  ? getCancelledNoEmailResolution(
+                      record,
+                      vrmIndexMap,
+                      dispatchedKeysSet,
+                      unsentKeysSet,
+                      customIsDispatchedLookup,
+                      isCancelledRow
+                    )
+                  : null;
+                const showUnsendReplacementSent = Boolean(noEmailResolution);
                 const origBusyKey = origSentPermit ? String(origSentPermit.formId ?? origSentPermit.id ?? origSentPermit.vrm) : "";
                 const recordPk = getRecordPrimaryKey(record) || record?.vrm || String(record?.id || "");
                 const cleanVrmKey = record?.vrm ? record.vrm.toUpperCase().replace(/\s+/g, "") : "";
@@ -2871,15 +2877,15 @@ function DispatchCentreComponent({
                                 main: "bg-slate-400 dark:bg-slate-700 cursor-not-allowed opacity-60",
                                 chevron: "bg-slate-400 dark:bg-slate-700 cursor-not-allowed opacity-60 border-l border-slate-500/50",
                               }
-                            : (showUnsendReplacementSent || isDispatched)
+                            : showSendReplacementAction
                               ? {
-                                  main: "cursor-pointer bg-[#dc2626] hover:bg-[#b91c1c]",
-                                  chevron: "cursor-pointer bg-[#dc2626] hover:bg-[#b91c1c] border-l border-[#b91c1c]",
+                                  main: "cursor-pointer bg-amber-600 hover:bg-amber-700",
+                                  chevron: "cursor-pointer bg-amber-600 hover:bg-amber-700 border-l border-amber-700",
                                 }
-                              : showSendReplacementAction
+                              : (showUnsendReplacementSent || isDispatched)
                                 ? {
-                                    main: "cursor-pointer bg-amber-600 hover:bg-amber-700",
-                                    chevron: "cursor-pointer bg-amber-600 hover:bg-amber-700 border-l border-amber-700",
+                                    main: "cursor-pointer bg-[#dc2626] hover:bg-[#b91c1c]",
+                                    chevron: "cursor-pointer bg-[#dc2626] hover:bg-[#b91c1c] border-l border-[#b91c1c]",
                                   }
                                 : replacementPending
                                   ? {
@@ -2890,6 +2896,8 @@ function DispatchCentreComponent({
                                       main: "cursor-pointer bg-[#1d75f2] hover:bg-[#1565d8]",
                                       chevron: "cursor-pointer bg-[#1d75f2] hover:bg-[#1565d8] border-l border-[#1565d8]",
                                     };
+
+                          const disabledRedUnsendTooltip = noEmailResolution?.tooltip;
 
                           return (
                             <div className="relative inline-flex items-center gap-1.5">
@@ -2911,7 +2919,7 @@ function DispatchCentreComponent({
                                     isBlocked
                                       ? "This VRM is on the Manage Blocklist — dispatch disabled"
                                       : showUnsendReplacementSent
-                                        ? `Replacement sent on #${origSentPermit?.formId || origSentPermit?.id}. Click to undo it.`
+                                        ? disabledRedUnsendTooltip
                                         : showSendReplacementAction && origSentPermit
                                           ? `Send replacement email for original permit #${origSentPermit.formId || origSentPermit.id}`
                                           : undefined
@@ -2951,7 +2959,7 @@ function DispatchCentreComponent({
                                     onSelectRecord(record);
                                   }} 
                                   className={`px-1.5 py-0.5 transition-colors ${showUnsendReplacementSent ? "" : "disabled:opacity-50 "}${replacementPending ? "text-amber-400" : "text-white"} ${splitActionClasses.chevron}`}
-                                  title={isBlocked ? "Disabled" : showUnsendReplacementSent ? `Replacement sent on #${origSentPermit?.formId || origSentPermit?.id}. Click to undo it.` : showSendReplacementAction ? "More actions" : "Select Record"}
+                                  title={isBlocked ? "Disabled" : showUnsendReplacementSent ? disabledRedUnsendTooltip : showSendReplacementAction ? "More actions" : "Select Record"}
                                 >
                                   <ChevronDown className="w-2.5 h-2.5" />
                                 </button>
