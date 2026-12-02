@@ -2736,7 +2736,7 @@ function DispatchCentreComponent({
                           CANCELLED
                         </span>
                       ) : replacementPending ? (
-                        <span className="text-amber-500 bg-amber-500/10 border-amber-500/30 font-bold px-2 py-0.5 rounded border inline-flex items-center gap-1.5">
+                        <span className="text-amber-500 font-bold inline-flex items-center gap-1.5">
                           <RefreshCw className="h-2.5 w-2.5 text-amber-500" aria-hidden="true" />
                           {displayCode || "-"}
                         </span>
@@ -2882,15 +2882,15 @@ function DispatchCentreComponent({
                                   main: "cursor-pointer bg-amber-600 hover:bg-amber-700",
                                   chevron: "cursor-pointer bg-amber-600 hover:bg-amber-700 border-l border-amber-700",
                                 }
-                              : (showUnsendReplacementSent || isDispatched)
+                              : replacementPending
                                 ? {
-                                    main: "cursor-pointer bg-[#dc2626] hover:bg-[#b91c1c]",
-                                    chevron: "cursor-pointer bg-[#dc2626] hover:bg-[#b91c1c] border-l border-[#b91c1c]",
+                                    main: "cursor-pointer bg-amber-600 hover:bg-amber-700",
+                                    chevron: "cursor-pointer bg-amber-600 hover:bg-amber-700 border-l border-amber-700",
                                   }
-                                : replacementPending
+                                : (showUnsendReplacementSent || isDispatched)
                                   ? {
-                                      main: "cursor-pointer bg-amber-500/15 text-amber-400 border border-amber-500/30 hover:bg-amber-500/25",
-                                      chevron: "cursor-pointer bg-amber-500/15 text-amber-400 border-l border-amber-500/30 hover:bg-amber-500/25",
+                                      main: "cursor-pointer bg-[#dc2626] hover:bg-[#b91c1c]",
+                                      chevron: "cursor-pointer bg-[#dc2626] hover:bg-[#b91c1c] border-l border-[#b91c1c]",
                                     }
                                   : {
                                       main: "cursor-pointer bg-[#1d75f2] hover:bg-[#1565d8]",
@@ -2924,7 +2924,7 @@ function DispatchCentreComponent({
                                           ? `Send replacement email for original permit #${origSentPermit.formId || origSentPermit.id}`
                                           : undefined
                                   }
-                                  className={`flex items-center gap-1 px-2 py-0.5 text-[10px] font-medium transition-colors ${showUnsendReplacementSent ? "" : "disabled:opacity-50 "}whitespace-nowrap ${replacementPending ? "text-amber-400" : "text-white"} ${splitActionClasses.main}`}
+                                  className={`flex items-center gap-1 px-2 py-0.5 text-[10px] font-medium transition-colors ${showUnsendReplacementSent ? "" : "disabled:opacity-50 "}whitespace-nowrap text-white ${splitActionClasses.main}`}
                                 >
                                   {isActionBusy ? (
                                     <RefreshCw className="w-2.5 h-2.5 animate-spin" />
@@ -2958,7 +2958,7 @@ function DispatchCentreComponent({
                                     }
                                     onSelectRecord(record);
                                   }} 
-                                  className={`px-1.5 py-0.5 transition-colors ${showUnsendReplacementSent ? "" : "disabled:opacity-50 "}${replacementPending ? "text-amber-400" : "text-white"} ${splitActionClasses.chevron}`}
+                                  className={`px-1.5 py-0.5 transition-colors ${showUnsendReplacementSent ? "" : "disabled:opacity-50 "}text-white ${splitActionClasses.chevron}`}
                                   title={isBlocked ? "Disabled" : showUnsendReplacementSent ? disabledRedUnsendTooltip : showSendReplacementAction ? "More actions" : "Select Record"}
                                 >
                                   <ChevronDown className="w-2.5 h-2.5" />

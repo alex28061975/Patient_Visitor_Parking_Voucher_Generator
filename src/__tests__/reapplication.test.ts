@@ -1443,7 +1443,7 @@ describe('Re-application and Replacement Flow Tests', () => {
       // Re-render controlled props as App would after onSaveRecord updated database
       await renderControlled();
 
-      // Before send completes, original row must show amber REPLACEMENT status, amber code box with refresh icon, and disabled Resend button
+      // Before send completes, original row must show amber REPLACEMENT status, amber code text without pill/border, and solid amber Resend button
       const origRowWhileSending = Array.from(container.querySelectorAll('tbody tr')).find(tr => tr.textContent?.includes('Original Amber'))!;
       const codeCellWhileSending = origRowWhileSending.querySelectorAll('td')[5];
       const statusCellWhileSending = origRowWhileSending.querySelectorAll('td')[11];
@@ -1451,10 +1451,14 @@ describe('Re-application and Replacement Flow Tests', () => {
 
       assert.equal(statusCellWhileSending.textContent?.trim(), 'REPLACEMENT', 'Original row status must be REPLACEMENT while sending');
       assert.ok(codeCellWhileSending.textContent?.includes('VCH_REP_600'), 'Original row code cell must show pending replacement code');
-      const amberCodeBadge = codeCellWhileSending.querySelector('span.bg-amber-500\\/10');
-      assert.ok(amberCodeBadge && amberCodeBadge.querySelector('svg'), 'Original row code cell must show amber badge with refresh icon');
+      const amberCodeSpan = codeCellWhileSending.querySelector('span.text-amber-500');
+      assert.ok(amberCodeSpan && amberCodeSpan.querySelector('svg'), 'Original row code cell must show amber text with refresh icon');
+      assert.equal(amberCodeSpan.className.includes('bg-amber-'), false, 'Voucher code must not have pill background');
+      assert.equal(amberCodeSpan.className.split(/\s+/).includes('border'), false, 'Voucher code must not have border');
       const resendBtnWhileSending = Array.from(actionsCellWhileSending.querySelectorAll('button')).find(b => b.textContent?.trim() === 'Resend') as HTMLButtonElement;
       assert.ok(resendBtnWhileSending, 'Original row action button must be Resend while sending');
+      assert.ok(resendBtnWhileSending.className.includes('bg-amber-600') && resendBtnWhileSending.className.includes('text-white'), 'Resend button must be solid amber with white text');
+      assert.equal(resendBtnWhileSending.className.includes('bg-[#dc2626]'), false, 'Resend button must NOT be red');
       assert.equal(resendBtnWhileSending.disabled, true, 'Original row Resend button must be disabled in busy state while sending');
       assert.ok(resendBtnWhileSending.querySelector('svg.animate-spin'), 'Busy spinner must render inside Resend button while sending');
 
@@ -1529,8 +1533,14 @@ describe('Re-application and Replacement Flow Tests', () => {
       const origRowAfterFail = Array.from(container.querySelectorAll('tbody tr')).find(tr => tr.textContent?.includes('Original Amber'))!;
       assert.equal(origRowAfterFail.querySelectorAll('td')[11].textContent?.trim(), 'REPLACEMENT', 'Original row must stay amber REPLACEMENT on failure');
       assert.ok(origRowAfterFail.querySelectorAll('td')[5].textContent?.includes('VCH_REP_600'), 'Pending replacement code must NOT be cleared on failure');
-      const resendBtnAfterFail = Array.from(origRowAfterFail.querySelectorAll('td')[12].querySelectorAll('button')).find(b => b.textContent?.trim() === 'Resend') as HTMLButtonElement;
+      const actionButtonsAfterFail = Array.from(origRowAfterFail.querySelectorAll('td')[12].querySelectorAll('button'));
+      const resendBtnAfterFail = actionButtonsAfterFail.find(b => b.textContent?.trim() === 'Resend') as HTMLButtonElement;
+      const resendIdx = actionButtonsAfterFail.indexOf(resendBtnAfterFail);
+      const resendChevronAfterFail = actionButtonsAfterFail[resendIdx + 1] as HTMLButtonElement;
       assert.ok(resendBtnAfterFail, 'Normal Resend button must stay visible after failure');
+      assert.ok(resendBtnAfterFail.className.includes('bg-amber-600') && resendBtnAfterFail.className.includes('text-white'), 'Resend button must be solid amber with white text');
+      assert.equal(resendBtnAfterFail.className.includes('bg-[#dc2626]'), false, 'Resend button must NOT be red');
+      assert.ok(resendChevronAfterFail.className.includes('bg-amber-600') && resendChevronAfterFail.className.includes('border-amber-700') && resendChevronAfterFail.className.includes('text-white'), 'Resend chevron must be solid amber with white text');
       assert.equal(resendBtnAfterFail.disabled, false, 'Resend button must be enabled again after failure');
       assert.ok(container.textContent?.includes('Outlook launch failed'), 'Error message must display on failure');
     }
