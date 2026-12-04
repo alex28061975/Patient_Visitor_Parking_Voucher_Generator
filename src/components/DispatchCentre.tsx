@@ -2872,36 +2872,32 @@ function DispatchCentreComponent({
                           const isDropdownOpen = !showUnsendReplacementSent && showSendReplacementAction && openActionDropdownKey === rowKey;
                           const fallbackActionLabel = isDispatched ? "Unsend" : "Send cancellation";
 
-                          const splitActionClasses = isBlocked
+                          const isReplacementAction = showSendReplacementAction || replacementPending;
+                          const splitActionStyle = isBlocked
                             ? {
-                                main: "bg-slate-400 dark:bg-slate-700 cursor-not-allowed opacity-60",
-                                chevron: "bg-slate-400 dark:bg-slate-700 cursor-not-allowed opacity-60 border-l border-slate-500/50",
+                                shared: "bg-slate-400 dark:bg-slate-700 text-white cursor-not-allowed opacity-60",
+                                divider: "border-l border-slate-500/50",
                               }
-                            : showSendReplacementAction
+                            : isReplacementAction
                               ? {
-                                  main: "cursor-pointer bg-amber-600 hover:bg-amber-700",
-                                  chevron: "cursor-pointer bg-amber-600 hover:bg-amber-700 border-l border-amber-700",
+                                  shared: "cursor-pointer bg-amber-600 hover:bg-amber-700 text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-amber-200",
+                                  divider: "border-l border-amber-700",
                                 }
-                              : replacementPending
+                              : (showUnsendReplacementSent || isDispatched)
                                 ? {
-                                    main: "cursor-pointer bg-amber-600 hover:bg-amber-700",
-                                    chevron: "cursor-pointer bg-amber-600 hover:bg-amber-700 border-l border-amber-700",
+                                    shared: "cursor-pointer bg-[#dc2626] hover:bg-[#b91c1c] text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-red-200",
+                                    divider: "border-l border-[#b91c1c]",
                                   }
-                                : (showUnsendReplacementSent || isDispatched)
-                                  ? {
-                                      main: "cursor-pointer bg-[#dc2626] hover:bg-[#b91c1c]",
-                                      chevron: "cursor-pointer bg-[#dc2626] hover:bg-[#b91c1c] border-l border-[#b91c1c]",
-                                    }
-                                  : {
-                                      main: "cursor-pointer bg-[#1d75f2] hover:bg-[#1565d8]",
-                                      chevron: "cursor-pointer bg-[#1d75f2] hover:bg-[#1565d8] border-l border-[#1565d8]",
-                                    };
+                                : {
+                                    shared: "cursor-pointer bg-[#1d75f2] hover:bg-[#1565d8] text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-200",
+                                    divider: "border-l border-[#1565d8]",
+                                  };
 
                           const disabledRedUnsendTooltip = noEmailResolution?.tooltip;
 
                           return (
                             <div className="relative inline-flex items-center gap-1.5">
-                              <div className="inline-flex items-center justify-center rounded-md overflow-hidden shadow-xs">
+                              <div className="inline-flex items-stretch justify-center rounded-md overflow-hidden shadow-xs">
                                 <button 
                                   type="button" 
                                   disabled={isActionBusy || isBlocked || showUnsendReplacementSent} 
@@ -2924,7 +2920,7 @@ function DispatchCentreComponent({
                                           ? `Send replacement email for original permit #${origSentPermit.formId || origSentPermit.id}`
                                           : undefined
                                   }
-                                  className={`flex items-center gap-1 px-2 py-0.5 text-[10px] font-medium transition-colors ${showUnsendReplacementSent ? "" : "disabled:opacity-50 "}whitespace-nowrap text-white ${splitActionClasses.main}`}
+                                  className={`flex items-center gap-1 px-2 py-0.5 text-[10px] font-medium transition-colors ${showUnsendReplacementSent ? "" : "disabled:opacity-50 "}whitespace-nowrap ${splitActionStyle.shared}`}
                                 >
                                   {isActionBusy ? (
                                     <RefreshCw className="w-2.5 h-2.5 animate-spin" />
@@ -2958,7 +2954,7 @@ function DispatchCentreComponent({
                                     }
                                     onSelectRecord(record);
                                   }} 
-                                  className={`px-1.5 py-0.5 transition-colors ${showUnsendReplacementSent ? "" : "disabled:opacity-50 "}text-white ${splitActionClasses.chevron}`}
+                                  className={`flex items-center justify-center px-1.5 py-0.5 text-[10px] transition-colors ${showUnsendReplacementSent ? "" : "disabled:opacity-50 "}${splitActionStyle.shared} ${splitActionStyle.divider}`}
                                   title={isBlocked ? "Disabled" : showUnsendReplacementSent ? disabledRedUnsendTooltip : showSendReplacementAction ? "More actions" : "Select Record"}
                                 >
                                   <ChevronDown className="w-2.5 h-2.5" />

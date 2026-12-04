@@ -698,4 +698,162 @@ describe('DispatchCentre Row Render & Replacement Lock Test Suite (row_render.te
     container.remove();
   });
 
+  it('Scenario H: Split action button and adjacent chevron share unified colour, hover, focus, and border styling across Send, Unsend, Resend, and Send replacement', async () => {
+    setupJsdom();
+    const React = await import('react');
+    const ReactDOMClient = await import('react-dom/client');
+    const { act } = await import('react');
+    const { DispatchCentre } = await import('../components/DispatchCentre');
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = ReactDOMClient.createRoot(container);
+
+    const pendingSendPermit = {
+      ...permitBase,
+      id: '10',
+      formId: '101',
+      vrm: 'PEND01',
+      driverName: 'Pending Send Driver',
+      dateRequired: '2026-12-01',
+      validFrom: '2026-12-01',
+      validTo: '2026-12-07',
+      status: 'PENDING'
+    };
+
+    const sentUnsendPermit = {
+      ...permitBase,
+      id: '11',
+      formId: '102',
+      vrm: 'SENT02',
+      driverName: 'Sent Unsend Driver',
+      dateRequired: '2026-12-01',
+      validFrom: '2026-12-01',
+      validTo: '2026-12-07',
+      status: 'SENT'
+    };
+
+    const pendingResendPermit = {
+      ...permitBase,
+      id: '12',
+      formId: '103',
+      vrm: 'REP03',
+      driverName: 'Pending Resend Driver',
+      dateRequired: '2026-12-01',
+      validFrom: '2026-12-01',
+      validTo: '2026-12-07',
+      replacementCode: 'VCH_REP_103',
+      isResend: true,
+      emailTemplate: 'replacement' as const,
+      status: 'SENT'
+    };
+
+    const reappliedCancelPermit = {
+      ...permitBase,
+      id: '13',
+      formId: '104',
+      vrm: 'SENT02',
+      driverName: 'Reapplied Cancel Driver',
+      dateRequired: '2026-12-01',
+      validFrom: '2026-12-01',
+      validTo: '2026-12-07',
+      submissionTime: '2026-12-02T10:00:00Z',
+      isCancelled: true,
+      cancellationReason: 'DUPLICATE_VRM' as const,
+      status: 'CANCELLED'
+    };
+
+    const sentKeys = [
+      getRecordPrimaryKey(sentUnsendPermit),
+      ...getRecordKeys(sentUnsendPermit),
+      getRecordPrimaryKey(pendingResendPermit),
+      ...getRecordKeys(pendingResendPermit)
+    ].filter(Boolean) as string[];
+
+    await act(async () => {
+      root.render(
+        React.createElement(DispatchCentre, {
+          database: [pendingSendPermit, sentUnsendPermit, pendingResendPermit, reappliedCancelPermit],
+          vouchersDatabase: [
+            { code: 'VCH_REP_103', validFrom: '2026-12-01', validTo: '2026-12-07', status: 'active' }
+          ],
+          dispatchedKeys: sentKeys,
+          unsentKeys: [],
+          dateRangeFilter: 'all',
+          processingDate: '2026-12-02',
+          onSelectRecord: () => {},
+          onSendRecord: () => {},
+          onResendRecord: () => {},
+          onUnsendRecord: () => {}
+        })
+      );
+    });
+
+    const getSplitButtons = (driverName: string) => {
+      const row = Array.from(container.querySelectorAll('tbody tr')).find(tr => tr.textContent?.includes(driverName));
+      assert.ok(row, `Row for ${driverName} must exist`);
+      const actionsCell = row.querySelectorAll('td')[12];
+      assert.ok(actionsCell, `Actions cell for ${driverName} must exist`);
+      const buttons = Array.from(actionsCell.querySelectorAll('button'));
+      // [Edit, MainAction, Chevron, Eye]
+      assert.equal(buttons.length, 4, `Row for ${driverName} must render 4 action buttons`);
+      const mainBtn = buttons[1] as HTMLButtonElement;
+      const chevronBtn = buttons[2] as HTMLButtonElement;
+      assert.equal(mainBtn.parentElement, chevronBtn.parentElement, 'Main button and chevron must share the same wrapper group');
+      assert.ok(mainBtn.parentElement?.className.includes('items-stretch'), 'Button group wrapper must stretch both segments evenly');
+      assert.ok(mainBtn.parentElement?.className.includes('rounded-md') && mainBtn.parentElement?.className.includes('overflow-hidden'), 'Button group wrapper must keep outer rounded corners');
+      return { mainBtn, chevronBtn };
+    };
+
+    // 1. Normal Send -> blue (#1d75f2 / hover #1565d8 / border-l #1565d8 / focus ring-blue-200)
+    const sendPair = getSplitButtons('Pending Send Driver');
+    assert.equal(sendPair.mainBtn.textContent?.trim(), 'Send');
+    for (const cls of ['bg-[#1d75f2]', 'hover:bg-[#1565d8]', 'text-white', 'focus-visible:ring-blue-200']) {
+      assert.ok(sendPair.mainBtn.className.includes(cls), `Send main button missing ${cls}`);
+      assert.ok(sendPair.chevronBtn.className.includes(cls), `Send chevron missing ${cls}`);
+    }
+    assert.ok(sendPair.chevronBtn.className.includes('border-l border-[#1565d8]'));
+
+    // 2. Normal Unsend -> red (#dc2626 / hover #b91c1c / border-l #b91c1c / focus ring-red-200)
+    const unsendPair = getSplitButtons('Sent Unsend Driver');
+    assert.equal(unsendPair.mainBtn.textContent?.trim(), 'Unsend');
+    for (const cls of ['bg-[#dc2626]', 'hover:bg-[#b91c1c]', 'text-white', 'focus-visible:ring-red-200']) {
+      assert.ok(unsendPair.mainBtn.className.includes(cls), `Unsend main button missing ${cls}`);
+      assert.ok(unsendPair.chevronBtn.className.includes(cls), `Unsend chevron missing ${cls}`);
+    }
+    assert.ok(unsendPair.chevronBtn.className.includes('border-l border-[#b91c1c]'));
+
+    // 3. Pending Resend -> solid amber (bg-amber-600 / hover:bg-amber-700 / border-l border-amber-700 / focus ring-amber-200)
+    const resendPair = getSplitButtons('Pending Resend Driver');
+    assert.equal(resendPair.mainBtn.textContent?.trim(), 'Resend');
+    for (const cls of ['bg-amber-600', 'hover:bg-amber-700', 'text-white', 'focus-visible:ring-amber-200']) {
+      assert.ok(resendPair.mainBtn.className.includes(cls), `Resend main button missing ${cls}`);
+      assert.ok(resendPair.chevronBtn.className.includes(cls), `Resend chevron missing ${cls}`);
+    }
+    assert.ok(resendPair.chevronBtn.className.includes('border-l border-amber-700'));
+    assert.equal(resendPair.chevronBtn.className.includes('bg-[#dc2626]'), false);
+    assert.equal(resendPair.chevronBtn.className.includes('bg-[#1d75f2]'), false);
+
+    // 4. Send replacement -> solid amber + working dropdown menu
+    const sendRepPair = getSplitButtons('Reapplied Cancel Driver');
+    assert.equal(sendRepPair.mainBtn.textContent?.trim(), 'Send replacement');
+    for (const cls of ['bg-amber-600', 'hover:bg-amber-700', 'text-white', 'focus-visible:ring-amber-200']) {
+      assert.ok(sendRepPair.mainBtn.className.includes(cls), `Send replacement main button missing ${cls}`);
+      assert.ok(sendRepPair.chevronBtn.className.includes(cls), `Send replacement chevron missing ${cls}`);
+    }
+    assert.ok(sendRepPair.chevronBtn.className.includes('border-l border-amber-700'));
+    assert.equal(sendRepPair.chevronBtn.className.includes('bg-[#1d75f2]'), false);
+    assert.equal(sendRepPair.chevronBtn.className.includes('bg-[#dc2626]'), false);
+
+    await act(async () => {
+      sendRepPair.chevronBtn.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+    });
+    const dropdownMenu = document.body.querySelector('[role="menu"][aria-label="Fallback permit actions"]');
+    assert.ok(dropdownMenu, 'Clicking Send replacement chevron must open fallback actions dropdown menu');
+    assert.ok(dropdownMenu.textContent?.includes('Send cancellation'), 'Fallback dropdown menu must keep existing Send cancellation item');
+
+    await act(async () => root.unmount());
+    container.remove();
+  });
+
 });
