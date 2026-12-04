@@ -2598,6 +2598,10 @@ function DispatchCentreComponent({
                     )
                   : null;
                 const showUnsendReplacementSent = Boolean(noEmailResolution);
+                const isReplacedReapplicationRow = noEmailResolution?.reason === "replacement_sent";
+                const replacedOriginalId = isReplacedReapplicationRow
+                  ? String(noEmailResolution.relatedPermit.formId || noEmailResolution.relatedPermit.id || "").trim()
+                  : "";
                 const origBusyKey = origSentPermit ? String(origSentPermit.formId ?? origSentPermit.id ?? origSentPermit.vrm) : "";
                 const recordPk = getRecordPrimaryKey(record) || record?.vrm || String(record?.id || "");
                 const cleanVrmKey = record?.vrm ? record.vrm.toUpperCase().replace(/\s+/g, "") : "";
@@ -2731,6 +2735,10 @@ function DispatchCentreComponent({
                         <span className="text-rose-600 dark:text-rose-400 font-normal">
                           BLOCKED
                         </span>
+                      ) : isReplacedReapplicationRow ? (
+                        <span className="text-slate-500 dark:text-slate-400 font-normal">
+                          {`→ #${replacedOriginalId}`}
+                        </span>
                       ) : (isCancelled || displayCode === "CANCELLED") ? (
                         <span className="text-red-600 dark:text-[#FF453A] font-normal">
                           CANCELLED
@@ -2803,6 +2811,13 @@ function DispatchCentreComponent({
                       {isBlocked ? (
                         <span className="border border-rose-300 dark:border-rose-800/60 bg-rose-50 dark:bg-rose-950/30 text-rose-700 dark:text-rose-300 font-bold px-2 py-0.5 rounded text-[9px] tracking-wider uppercase inline-flex items-center justify-center whitespace-nowrap">
                           BLOCKED
+                        </span>
+                      ) : isReplacedReapplicationRow ? (
+                        <span
+                          title={`Cancelled as a duplicate. Replacement sent on #${replacedOriginalId}.`}
+                          className="border border-amber-300 dark:border-amber-700/60 bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300 font-bold px-2 py-0.5 rounded text-[9px] tracking-wider uppercase inline-flex items-center justify-center whitespace-nowrap"
+                        >
+                          REPLACED
                         </span>
                       ) : isCancelledRow ? (
                         <span className="border border-red-300 dark:border-red-800/60 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-400 font-bold px-2 py-0.5 rounded text-[9px] tracking-wider uppercase inline-flex items-center justify-center whitespace-nowrap">

@@ -2409,5 +2409,299 @@ describe('Re-application and Replacement Flow Tests', () => {
       'Candidate lacking submission time must compare numeric form ID instead of validFrom'
     );
   });
+
+  it('Display-only REPLACED badge, tooltip, and arrow code show only for replacement_sent rows while keeping Unsend, other cancelled rows, original REPLACEMENT status, Cancelled filter, search, sorting, and export unchanged', async () => {
+    const { createRequire } = await import('node:module');
+    const require = createRequire(import.meta.url);
+    const XLSX = require('xlsx');
+    let JSDOMClass: any = null;
+    try {
+      JSDOMClass = require('jsdom').JSDOM;
+    } catch {
+      return;
+    }
+
+    const dom = new JSDOMClass('<!doctype html><html><body><div id="root"></div></body></html>', {
+      url: 'http://localhost/'
+    });
+    const win = dom.window;
+    globalThis.window = win as any;
+    globalThis.document = win.document;
+    Object.defineProperty(globalThis, 'navigator', { value: win.navigator, configurable: true });
+    globalThis.localStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {}, clear: () => {} } as any;
+    globalThis.matchMedia = win.matchMedia || (() => ({ matches: false, media: '', onchange: null, addListener: () => {}, removeListener: () => {}, addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => false }) as any);
+    globalThis.ResizeObserver = win.ResizeObserver || class { observe() {} unobserve() {} disconnect() {} };
+    globalThis.MutationObserver = win.MutationObserver || class { observe() {} disconnect() {} takeRecords() { return []; } };
+    globalThis.MouseEvent = win.MouseEvent;
+    globalThis.KeyboardEvent = win.KeyboardEvent;
+    globalThis.getComputedStyle = win.getComputedStyle;
+    globalThis.requestAnimationFrame = win.requestAnimationFrame || ((cb: FrameRequestCallback) => setTimeout(cb, 0));
+
+    const React = await import('react');
+    const ReactDOMClient = await import('react-dom/client');
+    const { act } = await import('react');
+    const { DispatchCentre } = await import('../components/DispatchCentre');
+    const { getRecordPrimaryKey, getRecordKeys } = await import('../utils/dispatchUtils');
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = ReactDOMClient.createRoot(container);
+
+    // 1. Original permit (#900) with replacement sent -> replacement_sent reapplication (#901)
+    const origReplaced = makePermit({
+      id: '900',
+      formId: '900',
+      vrm: 'REP900',
+      driverName: 'Orig Sent Rep Driver',
+      validFrom: '2026-12-01',
+      validTo: '2026-12-07',
+      startTime: '01/12/2026 09:00:00',
+      voucherCode: 'VCH_NEW_900',
+      originalVoucherCode: 'VCH_OLD_900',
+      status: 'SENT',
+      isDispatched: true
+    });
+    const reappReplaced = makePermit({
+      id: '901',
+      formId: '901',
+      vrm: 'REP900',
+      driverName: 'Reapp Replaced Driver',
+      validFrom: '2026-12-01',
+      validTo: '2026-12-07',
+      startTime: '02/12/2026 10:00:00',
+      voucherCode: 'CANCELLED',
+      status: 'CANCELLED',
+      isCancelled: true,
+      cancellationReason: 'DUPLICATE_VRM'
+    });
+
+    // 2. Newer-permit resolved reapplication (#911 resolved by #912) -> stays CANCELLED
+    const origForNewer = makePermit({
+      id: '910',
+      formId: '910',
+      vrm: 'NEW910',
+      driverName: 'Orig Before Newer Driver',
+      validFrom: '2026-12-01',
+      validTo: '2026-12-07',
+      startTime: '01/12/2026 08:00:00',
+      voucherCode: 'VCH_910',
+      status: 'SENT',
+      isDispatched: true
+    });
+    const reappNewerResolved = makePermit({
+      id: '911',
+      formId: '911',
+      vrm: 'NEW910',
+      driverName: 'Reapp Newer Resolved Driver',
+      validFrom: '2026-12-01',
+      validTo: '2026-12-07',
+      startTime: '01/12/2026 11:00:00',
+      voucherCode: 'CANCELLED',
+      status: 'CANCELLED',
+      isCancelled: true,
+      cancellationReason: 'DUPLICATE_VRM'
+    });
+    const newerSentPermit = makePermit({
+      id: '912',
+      formId: '912',
+      vrm: 'NEW910',
+      driverName: 'Newer Resolving Driver',
+      validFrom: '2026-12-02',
+      validTo: '2026-12-08',
+      startTime: '02/12/2026 09:00:00',
+      voucherCode: 'VCH_912',
+      status: 'SENT',
+      isDispatched: true
+    });
+
+    // 3. Manual cancellation -> stays CANCELLED
+    const manualCancelRow = makePermit({
+      id: '920',
+      formId: '920',
+      vrm: 'MAN920',
+      driverName: 'Manual Cancel Display Driver',
+      validFrom: '2026-12-01',
+      validTo: '2026-12-07',
+      startTime: '02/12/2026 12:00:00',
+      voucherCode: 'CANCELLED',
+      status: 'CANCELLED',
+      isCancelled: true,
+      cancellationReason: 'MANUAL'
+    });
+
+    // 4. Original permit with pending replacement -> stays amber REPLACEMENT
+    const origPendingReplacement = makePermit({
+      id: '930',
+      formId: '930',
+      vrm: 'PEND930',
+      driverName: 'Orig Pending Replacement Driver',
+      validFrom: '2026-12-01',
+      validTo: '2026-12-07',
+      startTime: '01/12/2026 10:00:00',
+      voucherCode: 'VCH_ORIG_930',
+      replacementCode: 'VCH_REP_930',
+      isResend: true,
+      emailTemplate: 'replacement',
+      status: 'SENT',
+      isDispatched: true
+    });
+
+    const db = [
+      origReplaced,
+      reappReplaced,
+      origForNewer,
+      reappNewerResolved,
+      newerSentPermit,
+      manualCancelRow,
+      origPendingReplacement
+    ];
+    const dispKeys = [
+      origReplaced,
+      origForNewer,
+      newerSentPermit,
+      origPendingReplacement
+    ].flatMap(r => [getRecordPrimaryKey(r), ...getRecordKeys(r)]).filter(Boolean) as string[];
+
+    await act(async () => {
+      root.render(
+        React.createElement(DispatchCentre, {
+          database: db,
+          vouchersDatabase: [
+            { code: 'VCH_NEW_900', validFrom: '2026-12-01', validTo: '2026-12-07', status: 'used', isUsed: true },
+            { code: 'VCH_910', validFrom: '2026-12-01', validTo: '2026-12-07', status: 'used', isUsed: true },
+            { code: 'VCH_912', validFrom: '2026-12-01', validTo: '2026-12-07', status: 'used', isUsed: true },
+            { code: 'VCH_ORIG_930', validFrom: '2026-12-01', validTo: '2026-12-07', status: 'used', isUsed: true },
+            { code: 'VCH_REP_930', validFrom: '2026-12-01', validTo: '2026-12-07', status: 'active', isUsed: false }
+          ] as any,
+          dispatchedKeys: dispKeys,
+          unsentKeys: [],
+          dateRangeFilter: 'all',
+          processingDate: '2026-12-02',
+          onSelectRecord: () => {},
+          onSendRecord: () => {},
+          onResendRecord: () => {}
+        })
+      );
+    });
+
+    const getRow = (name: string) => {
+      const row = Array.from(container.querySelectorAll('tbody tr')).find(tr => tr.textContent?.includes(name));
+      assert.ok(row, `Row for ${name} must exist`);
+      return row;
+    };
+
+    // Assert replacement_sent row (#901 -> #900)
+    const replacedRow = getRow('Reapp Replaced Driver');
+    const replacedCodeCell = replacedRow.querySelectorAll('td')[5];
+    const replacedStatusCell = replacedRow.querySelectorAll('td')[11];
+    const replacedActionsCell = replacedRow.querySelectorAll('td')[12];
+
+    const replacedBadge = replacedStatusCell.querySelector('span') as HTMLSpanElement;
+    assert.ok(replacedBadge, 'REPLACED status badge span must exist');
+    assert.equal(replacedBadge.textContent?.trim(), 'REPLACED');
+    assert.equal(replacedBadge.title, 'Cancelled as a duplicate. Replacement sent on #900.');
+    assert.ok(replacedBadge.className.includes('bg-amber-50') && replacedBadge.className.includes('text-amber-700') && replacedBadge.className.includes('border-amber-300'), 'REPLACED badge must use calm amber styling');
+    assert.equal(replacedBadge.className.includes('bg-red-50'), false, 'REPLACED badge must not use red CANCELLED background');
+    assert.equal(replacedBadge.className.includes('text-red-700'), false, 'REPLACED badge must not use red CANCELLED text');
+
+    const replacedCodeSpan = replacedCodeCell.querySelector('span') as HTMLSpanElement;
+    assert.ok(replacedCodeSpan, 'Voucher code span must exist');
+    assert.equal(replacedCodeSpan.textContent?.trim(), '→ #900');
+    assert.ok(replacedCodeSpan.className.includes('text-slate-500'), 'Arrow reference must use muted text');
+    assert.equal(replacedCodeSpan.className.includes('text-red-600'), false, 'Arrow reference must not use red CANCELLED text');
+
+    const replacedActionBtn = replacedActionsCell.querySelectorAll('button')[1] as HTMLButtonElement;
+    assert.equal(replacedActionBtn.textContent?.trim(), 'Unsend', 'Red Unsend button must stay unchanged');
+    assert.ok(replacedActionBtn.className.includes('bg-[#dc2626]'), 'Unsend button must stay solid red');
+    assert.equal(replacedActionBtn.disabled, true);
+    assert.equal(replacedActionBtn.title, 'Replacement sent on #900. Click to undo it.');
+
+    // Assert newer_permit_sent row stays CANCELLED
+    const newerRow = getRow('Reapp Newer Resolved Driver');
+    assert.equal(newerRow.querySelectorAll('td')[11].textContent?.trim(), 'CANCELLED');
+    assert.ok(newerRow.querySelectorAll('td')[11].querySelector('span')?.className.includes('bg-red-50'));
+    assert.equal(newerRow.querySelectorAll('td')[5].textContent?.trim(), 'CANCELLED');
+    assert.ok(newerRow.querySelectorAll('td')[5].querySelector('span')?.className.includes('text-red-600'));
+
+    // Assert manual cancellation row stays CANCELLED
+    const manualRow = getRow('Manual Cancel Display Driver');
+    assert.equal(manualRow.querySelectorAll('td')[11].textContent?.trim(), 'CANCELLED');
+    assert.ok(manualRow.querySelectorAll('td')[11].querySelector('span')?.className.includes('bg-red-50'));
+    assert.equal(manualRow.querySelectorAll('td')[5].textContent?.trim(), 'CANCELLED');
+    assert.ok(manualRow.querySelectorAll('td')[5].querySelector('span')?.className.includes('text-red-600'));
+
+    // Assert original pending replacement row keeps amber REPLACEMENT status unchanged
+    const origPendingRow = getRow('Orig Pending Replacement Driver');
+    assert.equal(origPendingRow.querySelectorAll('td')[11].textContent?.trim(), 'REPLACEMENT');
+    assert.ok(origPendingRow.querySelectorAll('td')[11].querySelector('span')?.className.includes('bg-amber-500/15'));
+
+    // Assert Cancelled status filter still includes REPLACED row
+    const statusSelect = Array.from(container.querySelectorAll('select')).find(s => Array.from(s.options).some(o => o.value === 'CANCELLED')) as HTMLSelectElement;
+    assert.ok(statusSelect);
+    await act(async () => {
+      statusSelect.value = 'CANCELLED';
+      statusSelect.dispatchEvent(new win.Event('change', { bubbles: true }));
+    });
+    assert.ok(container.textContent?.includes('Reapp Replaced Driver'), 'Cancelled filter must still include REPLACED row');
+    assert.ok(container.textContent?.includes('Manual Cancel Display Driver'));
+
+    // Reset filter and assert searching "cancelled" still finds REPLACED row
+    await act(async () => {
+      statusSelect.value = 'ALL';
+      statusSelect.dispatchEvent(new win.Event('change', { bubbles: true }));
+    });
+    const searchInput = container.querySelector('input[placeholder*="Search"]') as HTMLInputElement;
+    assert.ok(searchInput);
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, 'value')!.set!;
+      setter.call(searchInput, 'cancelled');
+      searchInput.dispatchEvent(new win.Event('input', { bubbles: true }));
+      searchInput.dispatchEvent(new win.Event('change', { bubbles: true }));
+    });
+    assert.ok(container.textContent?.includes('Reapp Replaced Driver'), 'Searching "cancelled" must still find REPLACED row');
+
+    // Reset search filter and assert sorting by Status groups REPLACED row with CANCELLED rows (using underlying CANCELLED status)
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, 'value')!.set!;
+      setter.call(searchInput, '');
+      searchInput.dispatchEvent(new win.Event('input', { bubbles: true }));
+      searchInput.dispatchEvent(new win.Event('change', { bubbles: true }));
+    });
+    const statusHeader = Array.from(container.querySelectorAll('thead th')).find(th => th.textContent?.includes('STATUS'))!;
+    assert.ok(statusHeader, 'STATUS column header must exist');
+    await act(async () => {
+      statusHeader.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+    });
+    const sortedStatuses = Array.from(container.querySelectorAll('tbody tr')).map(tr => tr.querySelectorAll('td')[11]?.textContent?.trim() || '');
+    // Ascending status sort: CANCELLED (including REPLACED) comes before REPLACEMENT and SENT
+    const firstNonCancelledIdx = sortedStatuses.findIndex(s => s !== 'CANCELLED' && s !== 'REPLACED');
+    assert.ok(firstNonCancelledIdx > 0, 'CANCELLED and REPLACED rows must sort together before REPLACEMENT/SENT');
+    assert.ok(sortedStatuses.slice(0, firstNonCancelledIdx).includes('REPLACED'), 'REPLACED row must group within CANCELLED block when sorted');
+    assert.ok(sortedStatuses.slice(0, firstNonCancelledIdx).includes('CANCELLED'), 'CANCELLED rows must group alongside REPLACED when sorted');
+
+    // Assert Excel export still exports "CANCELLED" for the REPLACED row
+    const { exportToExcel } = await import('../utils/csvParser');
+    const origJsonToSheet = XLSX.utils.json_to_sheet;
+    const origWriteFile = XLSX.writeFile;
+    let exportedRows: any[] = [];
+    XLSX.utils.json_to_sheet = (rows: any[], opts: any) => {
+      exportedRows = rows;
+      return origJsonToSheet(rows, opts);
+    };
+    XLSX.writeFile = () => {};
+    try {
+      exportToExcel(db, 'test.xlsx', undefined, '2026-12-02');
+    } finally {
+      XLSX.utils.json_to_sheet = origJsonToSheet;
+      XLSX.writeFile = origWriteFile;
+    }
+    const exportedReplaced = exportedRows.find(r => r['Form ID'] === '901');
+    assert.ok(exportedReplaced, 'REPLACED row must be included in export');
+    assert.equal(exportedReplaced['Voucher Code'], 'CANCELLED', 'Exported Voucher Code for REPLACED row must remain CANCELLED');
+
+    await act(async () => root.unmount());
+    container.remove();
+  });
 });
+
 
