@@ -2890,6 +2890,308 @@ describe('Re-application and Replacement Flow Tests', () => {
     await act(async () => root.unmount());
     container.remove();
   });
+
+  it('Status dropdown includes REPLACED below CANCELLED and filters only replacement_sent rows without altering CANCELLED, REAPPLIED, REPLACEMENT, or header filter behaviour', async () => {
+    const { createRequire } = await import('node:module');
+    const require = createRequire(import.meta.url);
+    let JSDOMClass: any = null;
+    try {
+      JSDOMClass = require('jsdom').JSDOM;
+    } catch {
+      return;
+    }
+
+    const dom = new JSDOMClass('<!doctype html><html><body><div id="root"></div></body></html>', {
+      url: 'http://localhost/'
+    });
+    const win = dom.window;
+    globalThis.window = win as any;
+    globalThis.document = win.document;
+    Object.defineProperty(globalThis, 'navigator', { value: win.navigator, configurable: true });
+    globalThis.localStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {}, clear: () => {} } as any;
+    globalThis.matchMedia = win.matchMedia || (() => ({ matches: false, media: '', onchange: null, addListener: () => {}, removeListener: () => {}, addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => false }) as any);
+    globalThis.ResizeObserver = win.ResizeObserver || class { observe() {} unobserve() {} disconnect() {} };
+    globalThis.MutationObserver = win.MutationObserver || class { observe() {} disconnect() {} takeRecords() { return []; } };
+    globalThis.MouseEvent = win.MouseEvent;
+    globalThis.KeyboardEvent = win.KeyboardEvent;
+    globalThis.getComputedStyle = win.getComputedStyle;
+    globalThis.requestAnimationFrame = win.requestAnimationFrame || ((cb: FrameRequestCallback) => setTimeout(cb, 0));
+
+    const React = await import('react');
+    const ReactDOMClient = await import('react-dom/client');
+    const { act } = await import('react');
+    const { DispatchCentre } = await import('../components/DispatchCentre');
+    const { getRecordPrimaryKey, getRecordKeys } = await import('../utils/dispatchUtils');
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = ReactDOMClient.createRoot(container);
+
+    // 1. Sent original with replacement already sent + its REPLACED re-application
+    const origReplaced = makePermit({
+      id: '950',
+      formId: '950',
+      vrm: 'REP950',
+      driverName: 'Orig Replaced Driver',
+      validFrom: '2026-12-01',
+      validTo: '2026-12-07',
+      startTime: '01/12/2026 09:00:00',
+      voucherCode: 'VCH_NEW_950',
+      originalVoucherCode: 'VCH_OLD_950',
+      status: 'SENT',
+      isDispatched: true
+    });
+    const reappReplaced = makePermit({
+      id: '951',
+      formId: '951',
+      vrm: 'REP950',
+      driverName: 'Reapp Replaced Driver',
+      validFrom: '2026-12-01',
+      validTo: '2026-12-07',
+      startTime: '02/12/2026 10:00:00',
+      voucherCode: 'CANCELLED',
+      status: 'CANCELLED',
+      isCancelled: true,
+      cancellationReason: 'DUPLICATE_VRM'
+    });
+
+    // 2. Sent original WITHOUT replacement sent + its unresolved REAPPLIED re-application
+    const origUnresolved = makePermit({
+      id: '960',
+      formId: '960',
+      vrm: 'UNR960',
+      driverName: 'Orig Unresolved Driver',
+      validFrom: '2026-12-01',
+      validTo: '2026-12-07',
+      startTime: '01/12/2026 09:00:00',
+      voucherCode: 'VCH_960',
+      status: 'SENT',
+      isDispatched: true
+    });
+    const reappUnresolved = makePermit({
+      id: '961',
+      formId: '961',
+      vrm: 'UNR960',
+      driverName: 'Reapp Unresolved Driver',
+      validFrom: '2026-12-01',
+      validTo: '2026-12-07',
+      startTime: '02/12/2026 10:00:00',
+      voucherCode: 'CANCELLED',
+      status: 'CANCELLED',
+      isCancelled: true,
+      cancellationReason: 'DUPLICATE_VRM'
+    });
+
+    // 3. Re-application resolved by a newer sent permit (stays CANCELLED, not REPLACED)
+    const origForNewer = makePermit({
+      id: '970',
+      formId: '970',
+      vrm: 'NEW970',
+      driverName: 'Orig Newer Driver',
+      validFrom: '2026-11-24',
+      validTo: '2026-11-30',
+      startTime: '24/11/2026 09:00:00',
+      voucherCode: 'VCH_970',
+      status: 'SENT',
+      isDispatched: true
+    });
+    const reappNewerResolved = makePermit({
+      id: '971',
+      formId: '971',
+      vrm: 'NEW970',
+      driverName: 'Reapp Newer Resolved Driver',
+      validFrom: '2026-11-28',
+      validTo: '2026-12-04',
+      startTime: '01/12/2026 11:00:00',
+      voucherCode: 'CANCELLED',
+      status: 'CANCELLED',
+      isCancelled: true,
+      cancellationReason: 'DUPLICATE_VRM'
+    });
+    const newerSentPermit = makePermit({
+      id: '972',
+      formId: '972',
+      vrm: 'NEW970',
+      driverName: 'Newer Resolving Driver',
+      validFrom: '2026-12-02',
+      validTo: '2026-12-08',
+      startTime: '02/12/2026 09:00:00',
+      voucherCode: 'VCH_972',
+      status: 'SENT',
+      isDispatched: true
+    });
+
+    // 4. Manual cancellation (stays CANCELLED, not REPLACED)
+    const manualCancelRow = makePermit({
+      id: '980',
+      formId: '980',
+      vrm: 'MAN980',
+      driverName: 'Manual Cancel Filter Driver',
+      validFrom: '2026-12-01',
+      validTo: '2026-12-07',
+      startTime: '02/12/2026 12:00:00',
+      voucherCode: 'CANCELLED',
+      status: 'CANCELLED',
+      isCancelled: true,
+      cancellationReason: 'MANUAL'
+    });
+
+    // 5. Original permit with pending replacement code (REPLACEMENT status)
+    const origPendingReplacement = makePermit({
+      id: '990',
+      formId: '990',
+      vrm: 'PEND990',
+      driverName: 'Orig Pending Replacement Driver',
+      validFrom: '2026-12-01',
+      validTo: '2026-12-07',
+      startTime: '01/12/2026 10:00:00',
+      voucherCode: 'VCH_ORIG_990',
+      replacementCode: 'VCH_REP_990',
+      isResend: true,
+      emailTemplate: 'replacement',
+      status: 'SENT',
+      isDispatched: true
+    });
+
+    // 6. Regular PENDING permit
+    const pendingRow = makePermit({
+      id: '995',
+      formId: '995',
+      vrm: 'PEN995',
+      driverName: 'Pending Only Driver',
+      validFrom: '2026-12-02',
+      validTo: '2026-12-08',
+      startTime: '02/12/2026 13:00:00',
+      status: 'PENDING'
+    });
+
+    const db = [
+      origReplaced,
+      reappReplaced,
+      origUnresolved,
+      reappUnresolved,
+      origForNewer,
+      reappNewerResolved,
+      newerSentPermit,
+      manualCancelRow,
+      origPendingReplacement,
+      pendingRow
+    ];
+    const dispKeys = [
+      origReplaced,
+      origUnresolved,
+      origForNewer,
+      newerSentPermit,
+      origPendingReplacement
+    ].flatMap(r => [getRecordPrimaryKey(r), ...getRecordKeys(r)]).filter(Boolean) as string[];
+
+    const renderWithRequestedFilter = async (requestedFilter: { status: 'ALL' | 'PENDING' | 'SENT' | 'CANCELLED' | 'REPLACED' | 'BLOCKED' | 'REPLACEMENT' | 'REAPPLIED'; seq: number } | null = null) => {
+      await act(async () => {
+        root.render(
+          React.createElement(DispatchCentre, {
+            database: db,
+            vouchersDatabase: [
+              { code: 'VCH_NEW_950', validFrom: '2026-12-01', validTo: '2026-12-07', status: 'used', isUsed: true },
+              { code: 'VCH_960', validFrom: '2026-12-01', validTo: '2026-12-07', status: 'used', isUsed: true },
+              { code: 'VCH_970', validFrom: '2026-11-24', validTo: '2026-11-30', status: 'used', isUsed: true },
+              { code: 'VCH_972', validFrom: '2026-12-02', validTo: '2026-12-08', status: 'used', isUsed: true },
+              { code: 'VCH_ORIG_990', validFrom: '2026-12-01', validTo: '2026-12-07', status: 'used', isUsed: true },
+              { code: 'VCH_REP_990', validFrom: '2026-12-01', validTo: '2026-12-07', status: 'active', isUsed: false }
+            ] as any,
+            dispatchedKeys: dispKeys,
+            unsentKeys: [],
+            dateRangeFilter: 'all',
+            processingDate: '2026-12-02',
+            requestedStatusFilter: requestedFilter,
+            onSelectRecord: () => {},
+            onSendRecord: () => {},
+            onResendRecord: () => {}
+          })
+        );
+      });
+    };
+
+    await renderWithRequestedFilter(null);
+
+    const statusSelect = Array.from(container.querySelectorAll('select')).find(s => Array.from(s.options).some(o => o.value === 'CANCELLED')) as HTMLSelectElement;
+    assert.ok(statusSelect, 'Status dropdown must exist');
+
+    // Verify option values, order, and labels (REPLACED right below CANCELLED, Re-applied preserved)
+    const optionValues = Array.from(statusSelect.options).map(o => o.value);
+    assert.deepEqual(
+      optionValues,
+      ['ALL', 'PENDING', 'SENT', 'CANCELLED', 'REPLACED', 'REAPPLIED', 'BLOCKED', 'REPLACEMENT'],
+      'REPLACED option must appear directly below CANCELLED while keeping all existing options'
+    );
+    const replacedOption = Array.from(statusSelect.options).find(o => o.value === 'REPLACED')!;
+    assert.equal(replacedOption.textContent?.trim(), 'REPLACED');
+    const reappliedOption = Array.from(statusSelect.options).find(o => o.value === 'REAPPLIED')!;
+    assert.equal(reappliedOption.textContent?.trim(), 'Re-applied (1)', 'Re-applied count must remain unchanged');
+
+    const getVisibleDrivers = () =>
+      Array.from(container.querySelectorAll('tbody tr')).map(tr => tr.querySelectorAll('td')[2]?.textContent?.trim() || '');
+
+    // 1. Selecting REPLACED shows ONLY replacement_sent rows (#951)
+    await act(async () => {
+      statusSelect.value = 'REPLACED';
+      statusSelect.dispatchEvent(new win.Event('change', { bubbles: true }));
+    });
+    assert.deepEqual(
+      getVisibleDrivers(),
+      ['Reapp Replaced Driver'],
+      'REPLACED filter must show only cancelled rows with reason replacement_sent'
+    );
+
+    // 2. Selecting CANCELLED still includes REPLACED, unresolved REAPPLIED, newer_permit_sent, and manual CANCELLED rows
+    await act(async () => {
+      statusSelect.value = 'CANCELLED';
+      statusSelect.dispatchEvent(new win.Event('change', { bubbles: true }));
+    });
+    const cancelledDrivers = getVisibleDrivers();
+    assert.equal(cancelledDrivers.length, 4);
+    assert.ok(cancelledDrivers.includes('Reapp Replaced Driver'), 'CANCELLED must still include REPLACED rows');
+    assert.ok(cancelledDrivers.includes('Reapp Unresolved Driver'), 'CANCELLED must still include unresolved REAPPLIED rows');
+    assert.ok(cancelledDrivers.includes('Reapp Newer Resolved Driver'), 'CANCELLED must still include newer_permit_sent rows');
+    assert.ok(cancelledDrivers.includes('Manual Cancel Filter Driver'), 'CANCELLED must still include manual CANCELLED rows');
+
+    // 3. Selecting REAPPLIED still shows only unresolved re-applications awaiting Send replacement
+    await act(async () => {
+      statusSelect.value = 'REAPPLIED';
+      statusSelect.dispatchEvent(new win.Event('change', { bubbles: true }));
+    });
+    assert.deepEqual(
+      getVisibleDrivers(),
+      ['Reapp Unresolved Driver'],
+      'REAPPLIED filter must still show only unresolved re-applications'
+    );
+
+    // 4. Selecting REPLACEMENT still shows only original permits with a pending replacement code
+    await act(async () => {
+      statusSelect.value = 'REPLACEMENT';
+      statusSelect.dispatchEvent(new win.Event('change', { bubbles: true }));
+    });
+    assert.deepEqual(
+      getVisibleDrivers(),
+      ['Orig Pending Replacement Driver'],
+      'REPLACEMENT filter must still show only original permits with pending replacement'
+    );
+
+    // 5. Header click-to-filter (requestedStatusFilter -> REAPPLIED) still works identically
+    await act(async () => {
+      statusSelect.value = 'ALL';
+      statusSelect.dispatchEvent(new win.Event('change', { bubbles: true }));
+    });
+    await renderWithRequestedFilter({ status: 'REAPPLIED', seq: 1 });
+    assert.equal(statusSelect.value, 'REAPPLIED');
+    assert.deepEqual(
+      getVisibleDrivers(),
+      ['Reapp Unresolved Driver'],
+      'Header click-to-filter to REAPPLIED must still work as before'
+    );
+
+    await act(async () => root.unmount());
+    container.remove();
+  });
 });
 
 

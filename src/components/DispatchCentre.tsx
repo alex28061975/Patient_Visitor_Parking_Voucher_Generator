@@ -127,7 +127,7 @@ interface DispatchCentreProps {
   onPreviewRecord?: (record: CsvPermitRecord) => void;
   emailTracking?: Record<string, { status: "SENT"; sentAt?: string; trackingId?: string }>;
   onReappliedNoticesChange?: (notices: string[]) => void;
-  requestedStatusFilter?: { status: "ALL" | "PENDING" | "SENT" | "CANCELLED" | "BLOCKED" | "REPLACEMENT" | "REAPPLIED"; seq: number } | null;
+  requestedStatusFilter?: { status: "ALL" | "PENDING" | "SENT" | "CANCELLED" | "REPLACED" | "BLOCKED" | "REPLACEMENT" | "REAPPLIED"; seq: number } | null;
 }
 
 const formatDate = (dateStr?: any) => {
@@ -971,7 +971,7 @@ function DispatchCentreComponent({
   const [sortKey, setSortKey] = useState<SortKey | null>(null);
   const [sortDirection, setSortDirection] = useState<SortDirection>(null);
 
-  const [statusFilter, setStatusFilter] = useState<"ALL" | "PENDING" | "SENT" | "CANCELLED" | "BLOCKED" | "REPLACEMENT" | "REAPPLIED">("ALL");
+  const [statusFilter, setStatusFilter] = useState<"ALL" | "PENDING" | "SENT" | "CANCELLED" | "REPLACED" | "BLOCKED" | "REPLACEMENT" | "REAPPLIED">("ALL");
   const [hospitalFilter, setHospitalFilter] = useState<string>("ALL");
   const [wardFilter, setWardFilter] = useState<string>("ALL");
   const [dateFilter, setDateFilter] = useState<"ALL" | "TODAY" | "THIS_WEEK" | "THIS_MONTH" | "CUSTOM">("THIS_WEEK");
@@ -1545,6 +1545,21 @@ function DispatchCentreComponent({
         if (statusFilter === "PENDING" && status !== "PENDING") return false;
         if (statusFilter === "SENT" && status !== "SENT") return false;
         if (statusFilter === "CANCELLED" && status.toUpperCase() !== "CANCELLED") return false;
+        if (statusFilter === "REPLACED") {
+          if (status.toUpperCase() !== "CANCELLED") return false;
+          const customIsDispatchedLookup = (rec: CsvPermitRecord) =>
+            checkIsRecordDispatched(rec, rec.vrm, rec.driverName, rec.dateRequired, dispatchedKeysSet, unsentKeysSet);
+          if (customIsDispatchedLookup(record)) return false;
+          const noEmailResolution = getCancelledNoEmailResolution(
+            record,
+            vrmIndexMap,
+            dispatchedKeysSet,
+            unsentKeysSet,
+            customIsDispatchedLookup,
+            true
+          );
+          if (noEmailResolution?.reason !== "replacement_sent") return false;
+        }
         if (statusFilter === "BLOCKED" && status !== "BLOCKED") return false;
         if (statusFilter === "REPLACEMENT" && status !== "REPLACEMENT") return false;
         if (statusFilter === "REAPPLIED") {
@@ -2241,6 +2256,7 @@ function DispatchCentreComponent({
                 <option value="PENDING" className="bg-white dark:bg-[#020B19] text-slate-900 dark:text-white">PENDING</option>
                 <option value="SENT" className="bg-white dark:bg-[#020B19] text-slate-900 dark:text-white">SENT</option>
                 <option value="CANCELLED" className="bg-white dark:bg-[#020B19] text-slate-900 dark:text-white">CANCELLED</option>
+                <option value="REPLACED" className="bg-white dark:bg-[#020B19] text-slate-900 dark:text-white">REPLACED</option>
                 <option value="REAPPLIED" className="bg-white dark:bg-[#020B19] text-slate-900 dark:text-white">Re-applied ({reappliedCount})</option>
                 <option value="BLOCKED" className="bg-white dark:bg-[#020B19] text-slate-900 dark:text-white">BLOCKED</option>
                 <option value="REPLACEMENT" className="bg-white dark:bg-[#020B19] text-slate-900 dark:text-white">REPLACEMENT</option>
