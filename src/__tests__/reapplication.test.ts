@@ -2606,8 +2606,18 @@ describe('Re-application and Replacement Flow Tests', () => {
 
     const replacedCodeSpan = replacedCodeCell.querySelector('span') as HTMLSpanElement;
     assert.ok(replacedCodeSpan, 'Voucher code span must exist');
+    assert.equal(replacedCodeSpan.tagName, 'SPAN', 'Must use <span role="button">, not <button>');
+    assert.equal(replacedCodeSpan.getAttribute('role'), 'button');
+    assert.equal(replacedCodeSpan.tabIndex, 0);
     assert.equal(replacedCodeSpan.textContent?.trim(), '→ #900');
-    assert.ok(replacedCodeSpan.className.includes('text-slate-500'), 'Arrow reference must use muted text');
+    assert.equal(replacedCodeSpan.title, 'Replacement sent on #900. Click to show all permits for REP900.');
+    assert.ok(
+      replacedCodeSpan.className.includes('text-amber-700') &&
+      replacedCodeSpan.className.includes('dark:text-amber-500/80') &&
+      replacedCodeSpan.className.includes('hover:underline') &&
+      replacedCodeSpan.className.includes('cursor-pointer'),
+      'Arrow reference must use muted amber, hover underline, and cursor-pointer classes'
+    );
     assert.equal(replacedCodeSpan.className.includes('text-red-600'), false, 'Arrow reference must not use red CANCELLED text');
 
     const replacedActionBtn = replacedActionsCell.querySelectorAll('button')[1] as HTMLButtonElement;
@@ -2698,6 +2708,184 @@ describe('Re-application and Replacement Flow Tests', () => {
     const exportedReplaced = exportedRows.find(r => r['Form ID'] === '901');
     assert.ok(exportedReplaced, 'REPLACED row must be included in export');
     assert.equal(exportedReplaced['Voucher Code'], 'CANCELLED', 'Exported Voucher Code for REPLACED row must remain CANCELLED');
+
+    await act(async () => root.unmount());
+    container.remove();
+  });
+
+  it('Clicking or pressing Enter/Space on → #<id> filters search to row VRM, resets page to 1, keeps other filters unchanged, and does not select the row', async () => {
+    const { createRequire } = await import('node:module');
+    const require = createRequire(import.meta.url);
+    let JSDOMClass: any = null;
+    try {
+      JSDOMClass = require('jsdom').JSDOM;
+    } catch {
+      return;
+    }
+
+    const dom = new JSDOMClass('<!doctype html><html><body><div id="root"></div></body></html>', {
+      url: 'http://localhost/'
+    });
+    const win = dom.window;
+    globalThis.window = win as any;
+    globalThis.document = win.document;
+    Object.defineProperty(globalThis, 'navigator', { value: win.navigator, configurable: true });
+    globalThis.localStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {}, clear: () => {} } as any;
+    globalThis.matchMedia = win.matchMedia || (() => ({ matches: false, media: '', onchange: null, addListener: () => {}, removeListener: () => {}, addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => false }) as any);
+    globalThis.ResizeObserver = win.ResizeObserver || class { observe() {} unobserve() {} disconnect() {} };
+    globalThis.MutationObserver = win.MutationObserver || class { observe() {} disconnect() {} takeRecords() { return []; } };
+    globalThis.MouseEvent = win.MouseEvent;
+    globalThis.KeyboardEvent = win.KeyboardEvent;
+    globalThis.getComputedStyle = win.getComputedStyle;
+    globalThis.requestAnimationFrame = win.requestAnimationFrame || ((cb: FrameRequestCallback) => setTimeout(cb, 0));
+
+    const React = await import('react');
+    const ReactDOMClient = await import('react-dom/client');
+    const { act } = await import('react');
+    const { DispatchCentre } = await import('../components/DispatchCentre');
+    const { getRecordPrimaryKey, getRecordKeys } = await import('../utils/dispatchUtils');
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = ReactDOMClient.createRoot(container);
+
+    // Build 52 filler permits on page 1, plus #900 (original sent with replacement) and #901 (REPLACED row on page 2)
+    const fillers = Array.from({ length: 52 }, (_, i) => makePermit({
+      id: String(2000 - i),
+      formId: String(2000 - i),
+      vrm: `FILL${String(i).padStart(2, '0')}`,
+      driverName: `Filler Driver ${i}`,
+      validFrom: '2026-12-01',
+      validTo: '2026-12-07',
+      startTime: '01/12/2026 08:00:00',
+      status: 'PENDING'
+    }));
+
+    const origPermit = makePermit({
+      id: '900',
+      formId: '900',
+      vrm: 'PLT900',
+      driverName: 'Target Original Driver',
+      validFrom: '2026-12-01',
+      validTo: '2026-12-07',
+      startTime: '01/12/2026 09:00:00',
+      voucherCode: 'VCH_NEW_900',
+      originalVoucherCode: 'VCH_OLD_900',
+      status: 'SENT',
+      isDispatched: true
+    });
+
+    const reappReplaced = makePermit({
+      id: '901',
+      formId: '901',
+      vrm: 'PLT900',
+      driverName: 'Target Replaced Driver',
+      validFrom: '2026-12-01',
+      validTo: '2026-12-07',
+      startTime: '02/12/2026 10:00:00',
+      voucherCode: 'CANCELLED',
+      status: 'CANCELLED',
+      isCancelled: true,
+      cancellationReason: 'DUPLICATE_VRM'
+    });
+
+    const manualCancel = makePermit({
+      id: '902',
+      formId: '902',
+      vrm: 'MAN902',
+      driverName: 'Other Manual Cancelled',
+      validFrom: '2026-12-01',
+      validTo: '2026-12-07',
+      startTime: '02/12/2026 11:00:00',
+      voucherCode: 'CANCELLED',
+      status: 'CANCELLED',
+      isCancelled: true,
+      cancellationReason: 'MANUAL'
+    });
+
+    const db = [...fillers, origPermit, reappReplaced, manualCancel];
+    const dispKeys = [getRecordPrimaryKey(origPermit), ...getRecordKeys(origPermit)].filter(Boolean) as string[];
+    const selectedCalls: CsvPermitRecord[] = [];
+
+    await act(async () => {
+      root.render(
+        React.createElement(DispatchCentre, {
+          database: db,
+          vouchersDatabase: [
+            { code: 'VCH_NEW_900', validFrom: '2026-12-01', validTo: '2026-12-07', status: 'used', isUsed: true }
+          ] as any,
+          dispatchedKeys: dispKeys,
+          unsentKeys: [],
+          dateRangeFilter: 'all',
+          processingDate: '2026-12-02',
+          onSelectRecord: (rec) => { selectedCalls.push(rec); },
+          onSendRecord: () => {}
+        })
+      );
+    });
+
+    const goToPage2 = async () => {
+      const page2Btn = Array.from(container.querySelectorAll('button')).find(b => b.textContent?.trim() === '2');
+      assert.ok(page2Btn, 'Page 2 button must exist');
+      await act(async () => {
+        page2Btn.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+      });
+      assert.ok(container.textContent?.includes('Showing 51 – 55 of 55 permits'), 'Must be on page 2 before clicking');
+    };
+
+    const getReplacedSpanOnPage2 = () => {
+      const row = Array.from(container.querySelectorAll('tbody tr')).find(tr => tr.textContent?.includes('Target Replaced Driver'))!;
+      assert.ok(row, 'Target Replaced Driver must be visible on page 2');
+      return row.querySelectorAll('td')[5].querySelector('span[role="button"]') as HTMLSpanElement;
+    };
+
+    const searchInput = container.querySelector('input[placeholder*="Search"]') as HTMLInputElement;
+    const statusSelect = Array.from(container.querySelectorAll('select')).find(s => Array.from(s.options).some(o => o.value === 'CANCELLED')) as HTMLSelectElement;
+
+    // 1. Click interaction from page 2 -> filters to PLT900, resets page to 1, preserves other filters, does not select row
+    await goToPage2();
+    const clickSpan = getReplacedSpanOnPage2();
+    assert.ok(clickSpan);
+    await act(async () => {
+      clickSpan.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+    });
+    assert.equal(searchInput.value, 'PLT900', 'Clicking → #900 must set search box to row VRM');
+    assert.ok(container.textContent?.includes('Showing 1 – 2 of 2 permits'), 'Page must reset to 1 and list both permits for PLT900');
+    assert.ok(container.textContent?.includes('Target Original Driver') && container.textContent?.includes('Target Replaced Driver'));
+    assert.equal(statusSelect.value, 'ALL', 'Other filters must remain unchanged');
+    assert.equal(selectedCalls.length, 0, 'Clicking → #900 must not trigger row selection');
+
+    // Clear search, confirm manual cancellation row still unchanged
+    await act(async () => {
+      const clearBtn = container.querySelector('button[title="Clear search"]') as HTMLButtonElement;
+      clearBtn.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+    });
+    await goToPage2();
+    const manualRow = Array.from(container.querySelectorAll('tbody tr')).find(tr => tr.textContent?.includes('Other Manual Cancelled'))!;
+    assert.equal(manualRow.querySelectorAll('td')[5].querySelector('[role="button"]'), null, 'Other cancelled rows must remain plain non-interactive text');
+
+    // 2. Keyboard Enter from page 2
+    const enterSpan = getReplacedSpanOnPage2();
+    await act(async () => {
+      enterSpan.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    });
+    assert.equal(searchInput.value, 'PLT900', 'Pressing Enter must set search box to row VRM');
+    assert.ok(container.textContent?.includes('Showing 1 – 2 of 2 permits'), 'Pressing Enter must reset page to 1');
+    assert.equal(selectedCalls.length, 0, 'Pressing Enter must not trigger row selection');
+
+    // Clear search and test Keyboard Space (' ') from page 2
+    await act(async () => {
+      const clearBtn = container.querySelector('button[title="Clear search"]') as HTMLButtonElement;
+      clearBtn.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+    });
+    await goToPage2();
+    const spaceSpan = getReplacedSpanOnPage2();
+    await act(async () => {
+      spaceSpan.dispatchEvent(new win.KeyboardEvent('keydown', { key: ' ', bubbles: true }));
+    });
+    assert.equal(searchInput.value, 'PLT900', 'Pressing Space must set search box to row VRM');
+    assert.ok(container.textContent?.includes('Showing 1 – 2 of 2 permits'), 'Pressing Space must reset page to 1');
+    assert.equal(selectedCalls.length, 0, 'Pressing Space must not trigger row selection');
 
     await act(async () => root.unmount());
     container.remove();

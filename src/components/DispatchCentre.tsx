@@ -2602,6 +2602,9 @@ function DispatchCentreComponent({
                 const replacedOriginalId = isReplacedReapplicationRow
                   ? String(noEmailResolution.relatedPermit.formId || noEmailResolution.relatedPermit.id || "").trim()
                   : "";
+                const replacedRowVrm = isReplacedReapplicationRow && record?.vrm
+                  ? String(record.vrm).trim().toUpperCase()
+                  : "";
                 const origBusyKey = origSentPermit ? String(origSentPermit.formId ?? origSentPermit.id ?? origSentPermit.vrm) : "";
                 const recordPk = getRecordPrimaryKey(record) || record?.vrm || String(record?.id || "");
                 const cleanVrmKey = record?.vrm ? record.vrm.toUpperCase().replace(/\s+/g, "") : "";
@@ -2736,7 +2739,35 @@ function DispatchCentreComponent({
                           BLOCKED
                         </span>
                       ) : isReplacedReapplicationRow ? (
-                        <span className="text-slate-500 dark:text-slate-400 font-normal">
+                        <span
+                          role="button"
+                          tabIndex={0}
+                          title={`Replacement sent on #${replacedOriginalId}. Click to show all permits for ${replacedRowVrm}.`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (!replacedRowVrm) return;
+                            setLocalSearchInput(replacedRowVrm);
+                            setDebouncedSearchQuery(replacedRowVrm);
+                            if (isControlled && onSearchQueryChange && searchQueryProp !== replacedRowVrm) {
+                              onSearchQueryChange(replacedRowVrm);
+                            }
+                            setCurrentPage(1);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              if (!replacedRowVrm) return;
+                              setLocalSearchInput(replacedRowVrm);
+                              setDebouncedSearchQuery(replacedRowVrm);
+                              if (isControlled && onSearchQueryChange && searchQueryProp !== replacedRowVrm) {
+                                onSearchQueryChange(replacedRowVrm);
+                              }
+                              setCurrentPage(1);
+                            }
+                          }}
+                          className="text-amber-700 dark:text-amber-500/80 font-normal hover:underline cursor-pointer"
+                        >
                           {`→ #${replacedOriginalId}`}
                         </span>
                       ) : (isCancelled || displayCode === "CANCELLED") ? (
