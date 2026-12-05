@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { findOriginalSentPermit, findResolvingSentPermit, getCancelledNoEmailResolution, hasReplacementBeenSent, isSubmittedBeforeReplacementCutoff } from '../utils/csvParser';
+import { resolveCancellationDetails, getCancellationEmailContent } from '../utils/emailTemplateUtils';
 import type { CsvPermitRecord } from '../utils/csvParser';
 
 const makePermit = (overrides: Partial<CsvPermitRecord> & { id: string; vrm: string; validFrom: string }): CsvPermitRecord => ({
@@ -101,7 +102,7 @@ describe('Re-application and Replacement Flow Tests', () => {
     assert.equal(found, null);
   });
 
-  it('detects overlapping validity windows with a different valid-from (+1 day and -1 day, inclusive, +6d fallback) and returns null when windows do not overlap', () => {
+  it('requires matching Valid From dates (not merely overlapping windows) and normalizes UK DD/MM/YYYY vs ISO YYYY-MM-DD consistently', () => {
     const original = makePermit({
       id: '100',
       formId: '100',
@@ -114,7 +115,22 @@ describe('Re-application and Replacement Flow Tests', () => {
 
     const vrmIndex = new Map<string, CsvPermitRecord[]>();
 
-    // One day later: 2026-11-21..2026-11-27 overlaps 2026-11-20..2026-11-26
+    // Same Valid From in UK DD/MM/YYYY vs original ISO YYYY-MM-DD -> MUST match
+    const sameValidFromUK = makePermit({
+      id: '106',
+      formId: '106',
+      vrm: 'AB12CDE',
+      validFrom: '20/11/2026',
+      validTo: '26/11/2026',
+      dateRequired: '20/11/2026',
+      status: 'CANCELLED',
+      isCancelled: true,
+      cancellationReason: 'DUPLICATE_VRM'
+    });
+    vrmIndex.set('AB12CDE', [original, sameValidFromUK]);
+    assert.deepEqual(findOriginalSentPermit(sameValidFromUK, vrmIndex, ['100'], [], () => true), original);
+
+    // One day later: 2026-11-21..2026-11-27 overlaps 2026-11-20..2026-11-26, but Valid From differs -> MUST NOT match
     const oneDayLater = makePermit({
       id: '101',
       formId: '101',
@@ -126,9 +142,9 @@ describe('Re-application and Replacement Flow Tests', () => {
       cancellationReason: 'DUPLICATE_VRM'
     });
     vrmIndex.set('AB12CDE', [original, oneDayLater]);
-    assert.deepEqual(findOriginalSentPermit(oneDayLater, vrmIndex, ['100'], [], () => true), original);
+    assert.equal(findOriginalSentPermit(oneDayLater, vrmIndex, ['100'], [], () => true), null);
 
-    // One day earlier (without explicit validTo, uses +6 days => 2026-11-19..2026-11-25) overlaps 2026-11-20..2026-11-26
+    // One day earlier (2026-11-19..2026-11-25) overlaps 2026-11-20..2026-11-26, but Valid From differs -> MUST NOT match
     const oneDayEarlier = makePermit({
       id: '102',
       formId: '102',
@@ -139,9 +155,9 @@ describe('Re-application and Replacement Flow Tests', () => {
       cancellationReason: 'DUPLICATE_VRM'
     });
     vrmIndex.set('AB12CDE', [original, oneDayEarlier]);
-    assert.deepEqual(findOriginalSentPermit(oneDayEarlier, vrmIndex, ['100'], [], () => true), original);
+    assert.equal(findOriginalSentPermit(oneDayEarlier, vrmIndex, ['100'], [], () => true), null);
 
-    // Boundary inclusive: starts exactly on original validTo (2026-11-26)
+    // Boundary inclusive: starts exactly on original validTo (2026-11-26), Valid From differs -> MUST NOT match
     const boundaryDay = makePermit({
       id: '103',
       formId: '103',
@@ -152,7 +168,7 @@ describe('Re-application and Replacement Flow Tests', () => {
       cancellationReason: 'DUPLICATE_VRM'
     });
     vrmIndex.set('AB12CDE', [original, boundaryDay]);
-    assert.deepEqual(findOriginalSentPermit(boundaryDay, vrmIndex, ['100'], [], () => true), original);
+    assert.equal(findOriginalSentPermit(boundaryDay, vrmIndex, ['100'], [], () => true), null);
 
     // Non-overlapping after (starts 2026-11-27 > original validTo 2026-11-26)
     const nonOverlapAfter = makePermit({
@@ -2364,7 +2380,18 @@ describe('Re-application and Replacement Flow Tests', () => {
     });
     const db1 = [origLaterValidFrom, reappEarlierValidFrom];
     assert.equal(findResolvingSentPermit(reappEarlierValidFrom, db1, ['100'], []), null, 'Earlier formId without submission time must not resolve later formId');
-    assert.deepEqual(findOriginalSentPermit(reappEarlierValidFrom, db1, ['100'], []), origLaterValidFrom, 'Original must still be detected when validFrom is 1 day earlier');
+    assert.equal(findOriginalSentPermit(reappEarlierValidFrom, db1, ['100'], []), null, 'Different Valid From (-1 day) must not match original permit');
+
+    const reappSameValidFrom = makePermit({
+      id: '102',
+      formId: '102',
+      vrm: 'NOSUB1',
+      validFrom: '2026-11-20',
+      status: 'CANCELLED',
+      isCancelled: true,
+      cancellationReason: 'DUPLICATE_VRM'
+    });
+    assert.deepEqual(findOriginalSentPermit(reappSameValidFrom, [origLaterValidFrom, reappSameValidFrom], ['100'], []), origLaterValidFrom, 'Matching Valid From still detects strictly earlier sent original');
 
     // Candidate lacks submission time AND numeric formId (even with later validFrom) -> never resolves
     const reappWithSub = makePermit({
@@ -3191,6 +3218,456 @@ describe('Re-application and Replacement Flow Tests', () => {
 
     await act(async () => root.unmount());
     container.remove();
+  });
+
+  it('LY22FBC (#2891 vs #2962) and UK/ISO + yesterday/tomorrow boundary cases: different Valid From overlapping permits stay CANCELLED (never REPLACED), generate 04/12/2026 cancellation email, trigger Outlook send without marking sent prematurely, and persist cleanly', async () => {
+    const { createRequire } = await import('node:module');
+    const require = createRequire(import.meta.url);
+    let JSDOMClass: any = null;
+    try {
+      JSDOMClass = require('jsdom').JSDOM;
+    } catch {
+      return;
+    }
+
+    const dom = new JSDOMClass('<!doctype html><html><body><div id="root"></div></body></html>', {
+      url: 'http://localhost/'
+    });
+    const win = dom.window;
+    globalThis.window = win as any;
+    globalThis.document = win.document;
+    Object.defineProperty(globalThis, 'navigator', {
+      value: {
+        ...win.navigator,
+        clipboard: {
+          write: async () => {},
+          writeText: async () => {}
+        }
+      },
+      configurable: true
+    });
+    globalThis.ClipboardItem = class {
+      constructor(public items: Record<string, Blob>) {}
+    } as any;
+    // Deliberately simulate an MS Forms CSV import having left concessions_date_format_resolved = "US"
+    // to prove UK DD/MM/YYYY vs ISO YYYY-MM-DD cannot flip day/month in replacement or email resolution!
+    globalThis.localStorage = {
+      getItem: (key: string) => (key === 'concessions_date_format_resolved' ? 'US' : null),
+      setItem: () => {},
+      removeItem: () => {},
+      clear: () => {}
+    } as any;
+    globalThis.matchMedia = win.matchMedia || ((query: string) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false
+    }) as any);
+    globalThis.ResizeObserver = win.ResizeObserver || class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    };
+    globalThis.MutationObserver = win.MutationObserver || class {
+      observe() {}
+      disconnect() {}
+      takeRecords() { return []; }
+    };
+    globalThis.MouseEvent = win.MouseEvent;
+    globalThis.KeyboardEvent = win.KeyboardEvent;
+    globalThis.getComputedStyle = win.getComputedStyle;
+    globalThis.requestAnimationFrame = win.requestAnimationFrame || ((cb: FrameRequestCallback) => setTimeout(cb, 0));
+
+    const openedUrls: string[] = [];
+    win.open = (url: string) => {
+      openedUrls.push(String(url));
+      return null;
+    };
+    (globalThis as any).window.open = win.open;
+
+    const origCreateElement = document.createElement.bind(document);
+    document.createElement = ((tagName: string, options?: any) => {
+      const el = origCreateElement(tagName, options);
+      if (tagName.toLowerCase() === 'canvas') {
+        (el as any).getContext = () => ({
+          fillRect: () => {},
+          clearRect: () => {},
+          drawImage: () => {},
+          fillText: () => {},
+          measureText: () => ({ width: 10 }),
+          save: () => {},
+          restore: () => {},
+          translate: () => {},
+          scale: () => {}
+        });
+        (el as any).toBlob = (cb: any) => cb(new Blob(['png'], { type: 'image/png' }));
+      }
+      if (tagName.toLowerCase() === 'a') {
+        el.click = () => {
+          openedUrls.push(el.getAttribute('href') || '');
+        };
+      }
+      return el;
+    }) as any;
+
+    const React = await import('react');
+    const ReactDOMClient = await import('react-dom/client');
+    const { act } = await import('react');
+    const { DispatchCentre } = await import('../components/DispatchCentre');
+    const { PermitCard } = await import('../components/PermitCard');
+    const { autoCancelDuplicates } = await import('../App');
+    const { getRecordPrimaryKey, getRecordKeys } = await import('../utils/dispatchUtils');
+    const { setSupabaseClientOverride, updatePermitInSupabase, fetchPermitsFromSupabase } = await import('../lib/supabase');
+
+    // Real bug case from screenshot: LY22FBC (#2891 replaced/sent vs #2962 different Valid From)
+    const p2891 = makePermit({
+      id: '2891',
+      formId: '2891',
+      vrm: 'LY22FBC',
+      driverName: 'Driver LY22',
+      email: 'ly22fbc@example.com',
+      startTime: '28/11/2026 09:00:00',
+      completionTime: '28/11/2026 09:00:00',
+      validFrom: '27/11/2026',
+      validTo: '03/12/2026',
+      dateRequired: '27/11/2026',
+      dateExpiry: '03/12/2026',
+      voucherCode: 'VCH_2891_REP',
+      originalVoucherCode: 'VCH_2891_ORIG',
+      isResend: true,
+      emailTemplate: 'replacement',
+      status: 'SENT',
+      isDispatched: true
+    });
+    const p2962 = makePermit({
+      id: '2962',
+      formId: '2962',
+      vrm: 'LY22FBC',
+      driverName: 'Driver LY22',
+      email: 'ly22fbc@example.com',
+      startTime: '03/12/2026 10:15:00',
+      completionTime: '03/12/2026 10:15:00',
+      validFrom: '03/12/2026',
+      validTo: '09/12/2026',
+      dateRequired: '03/12/2026',
+      dateExpiry: '09/12/2026',
+      voucherCode: 'CANCELLED',
+      status: 'CANCELLED',
+      isCancelled: true,
+      cancellationReason: 'DUPLICATE_VRM'
+    });
+
+    // Matching Valid From case (genuine replacementsent with mixed ISO vs UK formats)
+    const pMatchOrig = makePermit({
+      id: '3100',
+      formId: '3100',
+      vrm: 'MAT3100',
+      driverName: 'Match Orig Replaced',
+      startTime: '01/12/2026 08:00:00',
+      validFrom: '2026-12-03',
+      validTo: '2026-12-09',
+      dateRequired: '2026-12-03',
+      dateExpiry: '2026-12-09',
+      voucherCode: 'VCH_3100_NEW',
+      originalVoucherCode: 'VCH_3100_OLD',
+      isResend: true,
+      emailTemplate: 'replacement',
+      status: 'SENT',
+      isDispatched: true
+    });
+    const pMatchDup = makePermit({
+      id: '3101',
+      formId: '3101',
+      vrm: 'MAT3100',
+      driverName: 'Match Dup UK Date',
+      startTime: '01/12/2026 10:00:00',
+      validFrom: '03/12/2026',
+      validTo: '09/12/2026',
+      dateRequired: '03/12/2026',
+      dateExpiry: '09/12/2026',
+      voucherCode: 'CANCELLED',
+      status: 'CANCELLED',
+      isCancelled: true,
+      cancellationReason: 'DUPLICATE_VRM'
+    });
+
+    // Yesterday & Tomorrow date-boundary cases
+    // (a) Permit requested for yesterday (-1 day) re-applied with SAME yesterday Valid From -> matches original
+    const yestOrig = makePermit({
+      id: '3200',
+      formId: '3200',
+      vrm: 'YST3200',
+      driverName: 'Yesterday Orig',
+      startTime: '03/12/2026 08:00:00',
+      validFrom: '02/12/2026',
+      validTo: '08/12/2026',
+      dateRequired: '02/12/2026',
+      status: 'SENT',
+      isDispatched: true
+    });
+    const yestSameReapp = makePermit({
+      id: '3201',
+      formId: '3201',
+      vrm: 'YST3200',
+      driverName: 'Yesterday Same Reapp',
+      startTime: '03/12/2026 09:00:00',
+      validFrom: '2026-12-02',
+      validTo: '2026-12-08',
+      dateRequired: '2026-12-02',
+      voucherCode: 'CANCELLED',
+      status: 'CANCELLED',
+      isCancelled: true,
+      cancellationReason: 'DUPLICATE_VRM'
+    });
+    // (b) Yesterday orig vs Today (+1) or Tomorrow (+2) different Valid From -> MUST NOT match
+    const yestTodayDiff = makePermit({
+      id: '3202',
+      formId: '3202',
+      vrm: 'YST3200',
+      driverName: 'Today Diff ValidFrom',
+      startTime: '03/12/2026 10:00:00',
+      validFrom: '03/12/2026',
+      dateRequired: '03/12/2026',
+      voucherCode: 'CANCELLED',
+      status: 'CANCELLED',
+      isCancelled: true,
+      cancellationReason: 'DUPLICATE_VRM'
+    });
+    // (c) Tomorrow (+1 day ahead, valid within MAX_DAYS_AHEAD = 2) with matching Valid From -> matches original
+    const tomOrig = makePermit({
+      id: '3300',
+      formId: '3300',
+      vrm: 'TOM3300',
+      driverName: 'Tomorrow Orig',
+      startTime: '03/12/2026 08:00:00',
+      validFrom: '04/12/2026',
+      validTo: '10/12/2026',
+      dateRequired: '04/12/2026',
+      status: 'SENT',
+      isDispatched: true
+    });
+    const tomSameReapp = makePermit({
+      id: '3301',
+      formId: '3301',
+      vrm: 'TOM3300',
+      driverName: 'Tomorrow Same Reapp',
+      startTime: '03/12/2026 09:30:00',
+      validFrom: '2026-12-04',
+      dateRequired: '2026-12-04',
+      voucherCode: 'CANCELLED',
+      status: 'CANCELLED',
+      isCancelled: true,
+      cancellationReason: 'DUPLICATE_VRM'
+    });
+
+    const db = [p2891, p2962, pMatchOrig, pMatchDup, yestOrig, yestSameReapp, yestTodayDiff, tomOrig, tomSameReapp];
+    const dispKeys = [p2891, pMatchOrig, yestOrig, tomOrig].flatMap(rec => [
+      getRecordPrimaryKey(rec),
+      ...getRecordKeys(rec)
+    ]).filter(Boolean) as string[];
+
+    // 1. Different Valid From + overlapping period (#2891 vs #2962) -> NOT replacement, NOT REPLACED
+    assert.equal(findOriginalSentPermit(p2962, db, dispKeys, []), null, '#2962 must not match #2891 with different Valid From');
+    assert.equal(getCancelledNoEmailResolution(p2962, db, dispKeys, []), null, '#2962 must not get replacement_sent resolution');
+
+    // 2. Same Valid From (UK vs ISO, even with "US" resolved flag in localStorage) -> applies replacement criteria
+    assert.deepEqual(findOriginalSentPermit(pMatchDup, db, dispKeys, []), pMatchOrig, 'Matching Valid From across ISO and UK formats must find original');
+    assert.equal(getCancelledNoEmailResolution(pMatchDup, db, dispKeys, [])?.reason, 'replacement_sent', 'Genuine replaced matching-Valid-From row keeps replacement_sent');
+
+    // 3. Yesterday / tomorrow boundaries
+    assert.deepEqual(findOriginalSentPermit(yestSameReapp, db, dispKeys, []), yestOrig, 'Yesterday (-1d) same Valid From matches original');
+    assert.equal(findOriginalSentPermit(yestTodayDiff, db, dispKeys, []), null, 'Adjacent yesterday/today different Valid From must not match');
+    assert.deepEqual(findOriginalSentPermit(tomSameReapp, db, dispKeys, []), tomOrig, 'Tomorrow (+1d) same Valid From matches original');
+
+    // 4 & 7. App refresh / re-evaluation via autoCancelDuplicates keeps #2962 CANCELLED / DUPLICATE_VRM, not REPLACED
+    const refreshedDb = autoCancelDuplicates([p2891, p2962]);
+    assert.equal(refreshedDb[0].status, 'ACTIVE');
+    assert.equal(refreshedDb[1].status, 'CANCELLED');
+    assert.equal(refreshedDb[1].cancellationReason, 'DUPLICATE_VRM');
+    assert.equal(getCancelledNoEmailResolution(refreshedDb[1], refreshedDb, dispKeys, []), null, 'Re-evaluated #2962 must never revert to REPLACED');
+
+    // 5 & 6. Cancellation email resolution & content for #2962
+    const cancelDetails = resolveCancellationDetails(p2962, [p2891], '03/12/2026');
+    assert.equal(cancelDetails.reason, 'duplicate');
+    assert.equal(cancelDetails.currentExpiryDate, '03/12/2026');
+    assert.equal(cancelDetails.earliestRenewalDate, '04/12/2026');
+
+    const cancelEmail = getCancellationEmailContent({
+      vrm: p2962.vrm,
+      driverName: p2962.driverName,
+      validFrom: p2962.validFrom,
+      submissionDate: '03/12/2026',
+      todayDate: '03/12/2026',
+      dateRequired: p2962.dateRequired,
+      reason: cancelDetails.reason,
+      cancellationReason: p2962.cancellationReason,
+      currentExpiryDate: cancelDetails.currentExpiryDate,
+      earliestRenewalDate: cancelDetails.earliestRenewalDate
+    });
+    assert.equal(cancelEmail.subject, 'Cancelled: Parking Concession – LY22FBC');
+    assert.ok(cancelEmail.plainText.includes('valid until 03/12/2026'), 'Cancellation email must cite active expiry 03/12/2026');
+    assert.ok(cancelEmail.plainText.includes('from 04/12/2026'), 'Cancellation email must request new Valid From 04/12/2026');
+
+    // DispatchCentre UI + PermitCard workflow verification
+    const dcContainer = document.createElement('div');
+    document.body.appendChild(dcContainer);
+    const dcRoot = ReactDOMClient.createRoot(dcContainer);
+    const sentRecords: CsvPermitRecord[] = [];
+    const pcContainer = document.createElement('div');
+    document.body.appendChild(pcContainer);
+    const pcRoot = ReactDOMClient.createRoot(pcContainer);
+    const cardRef: { current: any } = { current: null };
+    let allowConfirmedDispatch = false;
+    const confirmedDispatchedIds: string[] = [];
+
+    await act(async () => {
+      pcRoot.render(
+        React.createElement(PermitCard, {
+          ref: cardRef,
+          data: {
+            title: 'Whipps Cross Concession',
+            site: 'Whipps Cross Hospital',
+            name: p2962.driverName || '',
+            phone: '',
+            vrm: p2962.vrm,
+            validFrom: '03/12/2026',
+            validTo: '09/12/2026',
+            ward: 'Acorn Ward',
+            email: p2962.email || '',
+            voucherCodesText: 'CANCELLED',
+            qrOverride: ''
+          },
+          database: db,
+          vouchersDatabase: [],
+          dispatchedKeys: dispKeys,
+          unsentKeys: [],
+          markAsDispatched: (_vrm: any, _email: any, rec: any) => {
+            if (!allowConfirmedDispatch) return false;
+            confirmedDispatchedIds.push(String(rec?.formId || rec?.id));
+            return true;
+          }
+        })
+      );
+    });
+    const sendPromises: Promise<any>[] = [];
+    await act(async () => {
+      dcRoot.render(
+        React.createElement(DispatchCentre, {
+          database: db,
+          vouchersDatabase: [],
+          dispatchedKeys: dispKeys,
+          unsentKeys: [],
+          dateRangeFilter: 'all',
+          processingDate: '03/12/2026',
+          onSelectRecord: () => {},
+          onSendRecord: async (rec) => {
+            sentRecords.push(rec);
+            const p = cardRef.current?.sendOne(rec);
+            sendPromises.push(Promise.resolve(p));
+            return p;
+          }
+        })
+      );
+    });
+
+    const rows = Array.from(dcContainer.querySelectorAll('tbody tr'));
+    const row2962 = rows.find(tr => tr.textContent?.includes('2962'))!;
+    const rowMatchDup = rows.find(tr => tr.textContent?.includes('3101'))!;
+    const rowTomReapp = rows.find(tr => tr.textContent?.includes('3301'))!;
+
+    assert.equal(row2962.querySelectorAll('td')[11].textContent?.trim(), 'CANCELLED', '#2962 status badge must be CANCELLED, never REPLACED');
+    assert.equal(row2962.querySelectorAll('td')[5].textContent?.trim(), 'CANCELLED', '#2962 code cell must be CANCELLED, never -> #2891');
+    const btn2962 = row2962.querySelectorAll('td')[12].querySelectorAll('button')[1];
+    assert.equal(btn2962.textContent?.trim(), 'Send', '#2962 action button must be normal Send');
+    assert.equal(btn2962.disabled, false);
+
+    assert.equal(rowMatchDup.querySelectorAll('td')[11].textContent?.trim(), 'REPLACED', 'Genuine replaced matching-Valid-From row retains REPLACED badge');
+    const btnTomReapp = rowTomReapp.querySelectorAll('td')[12].querySelectorAll('button')[1];
+    assert.equal(btnTomReapp.textContent?.trim(), 'Send replacement', 'Tomorrow genuine unresolved re-application keeps Send replacement');
+
+    // Clicking Send when confirmed-dispatch fails / is not confirmed must NOT mark sent or open Outlook
+    await act(async () => {
+      btn2962.click();
+    });
+    await act(async () => {
+      await Promise.all(sendPromises);
+    });
+    assert.equal(sentRecords.length, 1);
+    assert.equal(confirmedDispatchedIds.length, 0, 'Must not mark sent when confirmed dispatch fails/aborts');
+    assert.equal(openedUrls.length, 0, 'Must not open Outlook when confirmed dispatch fails/aborts');
+
+    // Confirmed dispatch triggers Outlook compose with 04/12/2026 renewal date and marks #2962 sent
+    allowConfirmedDispatch = true;
+    await act(async () => {
+      btn2962.click();
+    });
+    await act(async () => {
+      await Promise.all(sendPromises);
+    });
+    assert.deepEqual(confirmedDispatchedIds, ['2962']);
+    assert.equal(openedUrls.length, 1);
+    const decodedComposeUrl = decodeURIComponent(openedUrls[0]);
+    assert.ok(decodedComposeUrl.includes('Cancelled: Parking Concession – LY22FBC'), 'Outlook subject must match LY22FBC cancellation');
+    assert.ok(decodedComposeUrl.includes('valid until 03/12/2026'), 'Outlook body must state expiry 03/12/2026');
+    assert.ok(decodedComposeUrl.includes('from 04/12/2026'), 'Outlook body must request Valid From 04/12/2026');
+
+    // 8. Supabase persistence retains CANCELLED status (voucher_code: CANCELLED) and DUPLICATE_VRM cancellation_reason
+    const storedRows = new Map<string, any>();
+    setSupabaseClientOverride({
+      from: (table: string) => {
+        if (table !== 'permits') throw new Error(`Unexpected table ${table}`);
+        return {
+          upsert: async (payload: any) => {
+            const items = Array.isArray(payload) ? payload : [payload];
+            for (const item of items) {
+              storedRows.set(String(item.id), { ...item, created_at: new Date().toISOString() });
+            }
+            return { error: null };
+          },
+          select: (_cols?: string, opts?: any) => {
+            if (opts?.head) {
+              return Promise.resolve({ count: storedRows.size, error: null });
+            }
+            return {
+              range: (_from: number, _to: number) => ({
+                order: () => ({
+                  gte: async () => ({ data: Array.from(storedRows.values()), error: null })
+                })
+              })
+            };
+          }
+        };
+      }
+    });
+    try {
+      const saved2891 = await updatePermitInSupabase(p2891);
+      const saved2962 = await updatePermitInSupabase(p2962);
+      assert.equal(saved2891, true);
+      assert.equal(saved2962, true);
+      assert.equal(storedRows.get('2962')?.voucher_code, 'CANCELLED');
+      assert.equal(storedRows.get('2962')?.cancellation_reason, 'DUPLICATE_VRM');
+
+      const fetched = await fetchPermitsFromSupabase({ daysLimit: 90 });
+      assert.ok(fetched && fetched.length === 2);
+      const afterRefresh = autoCancelDuplicates(fetched!);
+      const fetched2962 = afterRefresh.find(r => String(r.id) === '2962')!;
+      assert.equal(fetched2962.status, 'CANCELLED');
+      assert.equal(fetched2962.cancellationReason, 'DUPLICATE_VRM');
+      assert.equal(getCancelledNoEmailResolution(fetched2962, afterRefresh, ['2891'], []), null);
+    } finally {
+      setSupabaseClientOverride(null);
+    }
+
+    await act(async () => {
+      dcRoot.unmount();
+      pcRoot.unmount();
+    });
+    dcContainer.remove();
+    pcContainer.remove();
   });
 });
 

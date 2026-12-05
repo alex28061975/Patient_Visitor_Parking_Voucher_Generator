@@ -3292,16 +3292,103 @@ export function clearDuplicateCheckCache(): void {
   blockedDuplicateCheckCache.clear();
 }
 
+export function normalizePermitDateUKFirstToISO(dateStr?: string | null): string {
+  if (!dateStr) return "";
+  const s = String(dateStr).trim();
+  if (!s || s === "-" || s === "—" || s.toLowerCase() === "null" || s.toLowerCase() === "undefined") {
+    return "";
+  }
+
+  const rangeMatch = s.match(/(\d{1,2}[\/.\-]\d{1,2}[\/.\-]\d{2,4}|\d{4}[\/.\-]\d{1,2}[\/.\-]\d{1,2})\s*(?:to|and|through|\s-\s|-)\s*(\d{1,2}[\/.\-]\d{1,2}[\/.\-]\d{2,4}|\d{4}[\/.\-]\d{1,2}[\/.\-]\d{1,2})/i);
+  if (rangeMatch && !/^\d{4}[\/.\-]\d{1,2}[\/.\-]\d{1,2}$/.test(s)) {
+    const startIso = normalizePermitDateUKFirstToISO(rangeMatch[1]);
+    if (startIso) return startIso;
+  }
+
+  const firstToken = s.split(/[\sT]+/)[0].trim();
+
+  const ymdMatch = firstToken.match(/^(\d{4})[\/\-\.](\d{1,2})[\/\-\.](\d{1,2})$/);
+  if (ymdMatch) {
+    const y = parseInt(ymdMatch[1], 10);
+    const m = parseInt(ymdMatch[2], 10);
+    const d = parseInt(ymdMatch[3], 10);
+    if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+      const check = new Date(Date.UTC(y, m - 1, d));
+      if (check.getUTCFullYear() === y && check.getUTCMonth() === m - 1 && check.getUTCDate() === d) {
+        return `${String(y).padStart(4, "0")}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+      }
+    }
+    return "";
+  }
+
+  const dmyMatch = firstToken.match(/^(\d{1,2})[\/\-\.](\d{1,2})[\/\-\.](\d{2,4})$/);
+  if (dmyMatch) {
+    let d = parseInt(dmyMatch[1], 10);
+    let m = parseInt(dmyMatch[2], 10);
+    let yearStr = dmyMatch[3];
+    if (yearStr.length === 2) {
+      const yy = parseInt(yearStr, 10);
+      yearStr = (yy >= 70 ? "19" : "20") + yearStr;
+    }
+    const y = parseInt(yearStr, 10);
+    if (m > 12 && d <= 12) {
+      const tmp = m;
+      m = d;
+      d = tmp;
+    }
+    if (m >= 1 && m <= 12 && d >= 1 && d <= 31 && y >= 1900 && y <= 2100) {
+      const check = new Date(Date.UTC(y, m - 1, d));
+      if (check.getUTCFullYear() === y && check.getUTCMonth() === m - 1 && check.getUTCDate() === d) {
+        return `${String(y).padStart(4, "0")}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+      }
+    }
+    return "";
+  }
+
+  const numVal = Number(s);
+  if (!isNaN(numVal) && numVal > 30000 && numVal < 60000) {
+    const d = new Date((numVal - 25569) * 86400 * 1000);
+    if (!isNaN(d.getTime())) {
+      return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}-${String(d.getUTCDate()).padStart(2, "0")}`;
+    }
+  }
+
+  return "";
+}
+
+export function getNormalizedPermitValidFromISO(
+  record?: { validFrom?: string; valid_from?: string; dateRequired?: string; [key: string]: any } | null
+): string {
+  if (!record) return "";
+  const rawFrom =
+    record.dateRequired ??
+    record.validFrom ??
+    record.valid_from ??
+    record["Date Required"] ??
+    record["DATE REQUIRED"] ??
+    record["Valid From"] ??
+    record["VALID FROM"] ??
+    "";
+  if (!rawFrom) return "";
+  const s = String(rawFrom).trim();
+  const iso = normalizePermitDateUKFirstToISO(s) || parseDateToISO(s);
+  return /^\d{4}-\d{2}-\d{2}$/.test(iso) ? iso : "";
+}
+
 export function getPermitWindowISORange(
-  record?: { validFrom?: string; validTo?: string; dateExpiry?: string; dateRequired?: string; startTime?: string; createdAt?: string } | null,
+  record?: { validFrom?: string; valid_from?: string; validTo?: string; valid_to?: string; dateExpiry?: string; date_expiry?: string; dateRequired?: string; startTime?: string; createdAt?: string; [key: string]: any } | null,
   fallbackFromISO?: string
 ): { fromISO: string; toISO: string } | null {
   if (!record) return null;
-  const fromISO = parseDateToISO(record.dateRequired || record.validFrom || "") || fallbackFromISO || "";
+  const normalizedFrom = getNormalizedPermitValidFromISO(record);
+  const normalizedFallback = fallbackFromISO ? (normalizePermitDateUKFirstToISO(fallbackFromISO) || parseDateToISO(fallbackFromISO)) : "";
+  const fromISO = normalizedFrom || normalizedFallback || "";
   if (!fromISO || !/^\d{4}-\d{2}-\d{2}$/.test(fromISO)) return null;
-  const toISO = record.validTo
-    ? parseDateToISO(record.validTo)
-    : (record.dateExpiry ? parseDateToISO(record.dateExpiry) : addDaysSafe(fromISO, 6));
+
+  const rawTo = record.validTo || record.valid_to || record.dateExpiry || record.date_expiry || "";
+  const toISO = rawTo
+    ? (normalizePermitDateUKFirstToISO(String(rawTo)) || parseDateToISO(String(rawTo)))
+    : addDaysSafe(fromISO, 6);
   if (!toISO || !/^\d{4}-\d{2}-\d{2}$/.test(toISO)) return null;
   return { fromISO, toISO };
 }
@@ -3658,7 +3745,7 @@ export function isSubmittedBeforeReplacementCutoff(
   let submittedISO = "";
   for (const cand of candidates) {
     if (cand === undefined || cand === null) continue;
-    const iso = parseDateToISO(String(cand));
+    const iso = normalizePermitDateUKFirstToISO(String(cand)) || parseDateToISO(String(cand));
     if (iso && /^\d{4}-\d{2}-\d{2}$/.test(iso)) {
       submittedISO = iso;
       break;
@@ -3694,6 +3781,30 @@ function getRealSubmissionTimestampMs(record?: any): number {
     if (cand === undefined || cand === null) continue;
     const s = String(cand).trim();
     if (!s || s === "-" || s === "—" || s.toLowerCase() === "null" || s.toLowerCase() === "undefined") continue;
+    if (s.includes("T")) {
+      const parsedIso = Date.parse(s);
+      if (!isNaN(parsedIso) && parsedIso > 0) return parsedIso;
+    }
+    const isoDate = normalizePermitDateUKFirstToISO(s);
+    if (isoDate) {
+      const timeMatch = s.match(/(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*([AP]M))?/i);
+      let hours = 0;
+      let minutes = 0;
+      let seconds = 0;
+      if (timeMatch) {
+        hours = parseInt(timeMatch[1], 10) || 0;
+        minutes = parseInt(timeMatch[2], 10) || 0;
+        seconds = timeMatch[3] ? (parseInt(timeMatch[3], 10) || 0) : 0;
+        const ampm = timeMatch[4];
+        if (ampm) {
+          if (/PM/i.test(ampm) && hours < 12) hours += 12;
+          if (/AM/i.test(ampm) && hours === 12) hours = 0;
+        }
+      }
+      const [y, m, d] = isoDate.split("-").map(Number);
+      const localMs = new Date(y, m - 1, d, hours, minutes, seconds).getTime();
+      if (!isNaN(localMs) && localMs > 0) return localMs;
+    }
     const ms = parseFullDateTimeMs(s, "");
     if (ms !== null && ms > 0) return ms;
     const parsed = Date.parse(s);
@@ -3841,6 +3952,9 @@ export function findOriginalSentPermit(
   const cancelReason = String(record.cancellationReason || "").trim().toUpperCase();
   if (cancelReason !== "DUPLICATE_VRM") return null;
 
+  const targetValidFromISO = getNormalizedPermitValidFromISO(record);
+  if (!targetValidFromISO) return null;
+
   const targetWindow = getPermitWindowISORange(record);
   if (!targetWindow) return null;
 
@@ -3860,9 +3974,10 @@ export function findOriginalSentPermit(
     // Must be strictly earlier (agrees with isCandidateStrictlyAfterRecord so one permit can never be both original and resolver)
     if (!isCandidateStrictlyEarlierThanRecord(candidate, record)) continue;
 
-    // Validity window must overlap (using shared overlap helper with validFrom + 6d fallback)
-    const candWindow = getPermitWindowISORange(candidate);
-    if (!doPermitWindowsOverlap(targetWindow, candWindow)) continue;
+    // Replacement relationship requires matching normalized Valid From dates (UK DD/MM/YYYY or ISO YYYY-MM-DD),
+    // NOT merely overlapping 7-day validity periods.
+    const candValidFromISO = getNormalizedPermitValidFromISO(candidate);
+    if (!candValidFromISO || candValidFromISO !== targetValidFromISO) continue;
 
     const timeCand = getRealSubmissionTimestampMs(candidate) || extractRecordNumericFormId(candidate) || 0;
     if (timeCand >= bestTime) {

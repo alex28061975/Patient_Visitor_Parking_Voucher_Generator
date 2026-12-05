@@ -7,6 +7,9 @@ import {
   checkIsBlockedDuplicate,
   isRecordCancelled,
   isPermitExpiredBackdate,
+  normalizePermitDateUKFirstToISO,
+  getPermitWindowISORange,
+  doPermitWindowsOverlap,
   MAX_DAYS_AHEAD
 } from "./csvParser";
 
@@ -78,19 +81,25 @@ export function resolveCancellationDetails(
     return { reason: 'future', currentExpiryDate: '', earliestRenewalDate: '' };
   }
 
+  const toIsoUKFirst = (val?: string | null): string => {
+    if (!val) return "";
+    const s = String(val).trim();
+    return normalizePermitDateUKFirstToISO(s) || parseDateToISO(s) || "";
+  };
+
   // Submission / processing reference date resolution:
   const rawSubTime = (record as any).submissionDate || record.completionTime || (record as any).completion_time || record.startTime || (record as any).start_time || record.createdAt || (record as any).created_at;
   let subISO = "";
   if (rawSubTime) {
-    subISO = parseDateToISO(String(rawSubTime)) || "";
+    subISO = toIsoUKFirst(String(rawSubTime));
   }
   let refDateISO = subISO;
   if (!refDateISO && refDateStr) {
-    refDateISO = parseDateToISO(refDateStr) || "";
+    refDateISO = toIsoUKFirst(refDateStr);
   }
   if (!refDateISO && record.todayDate) {
-    const tdISO = parseDateToISO(record.todayDate) || "";
-    if (tdISO && tdISO !== parseDateToISO(record.validFrom || record.dateRequired || "")) {
+    const tdISO = toIsoUKFirst(record.todayDate);
+    if (tdISO && tdISO !== toIsoUKFirst(record.validFrom || record.dateRequired || "")) {
       refDateISO = tdISO;
     }
   }
@@ -106,6 +115,19 @@ export function resolveCancellationDetails(
     let currentExpiryDate = "";
     let earliestRenewalDate = "";
     let activePermitFound = false;
+
+    const getPermitExpiryIso = (permit: any): string => {
+      const pReq = toIsoUKFirst(permit.dateRequired || "");
+      const pValidTo = toIsoUKFirst(permit.validTo || "");
+      const pValidFrom = toIsoUKFirst(permit.validFrom || "");
+      const pDateExpiry = toIsoUKFirst(permit.dateExpiry || "");
+      if (pValidTo) return pValidTo;
+      if (pValidFrom) return addDays(pValidFrom, 6);
+      if (pReq) return addDays(pReq, 6);
+      if (pDateExpiry) return pDateExpiry;
+      const fallbackStart = toIsoUKFirst(permit.startTime || permit.createdAt || "");
+      return fallbackStart ? addDays(fallbackStart, 6) : "";
+    };
 
     if (cleanVrm && cleanVrm !== "PENDING" && cleanVrm !== "-" && database && database.length > 0) {
       const cleanRecordId = (val: any) => String(val || "").replace(/^#/, "").trim();
@@ -132,10 +154,10 @@ export function resolveCancellationDetails(
 
           // If the permit expired 7 or more days before reference date, it is completely expired in the past and cannot be an active permit
           let rExpiry = "";
-          const rReq = parseDateToISO(r.dateRequired || "");
-          const rTo = parseDateToISO(r.validTo || "");
-          const rFrom = parseDateToISO(r.validFrom || "");
-          const rExp = parseDateToISO(r.dateExpiry || "");
+          const rReq = toIsoUKFirst(r.dateRequired || "");
+          const rTo = toIsoUKFirst(r.validTo || "");
+          const rFrom = toIsoUKFirst(r.validFrom || "");
+          const rExp = toIsoUKFirst(r.dateExpiry || "");
           if (rReq) {
             const calc = addDays(rReq, 7);
             rExpiry = (rTo && rTo > calc) ? rTo : calc;
@@ -156,29 +178,18 @@ export function resolveCancellationDetails(
           return true;
         });
 
-        const activePermit = activeMatches.length > 0 ? activeMatches[0] : undefined;
+        let activePermit = activeMatches.length > 0 ? activeMatches[0] : undefined;
+        if (activeMatches.length > 1) {
+          const targetWindow = getPermitWindowISORange(record);
+          const overlappingMatches = targetWindow
+            ? activeMatches.filter(m => doPermitWindowsOverlap(targetWindow, getPermitWindowISORange(m)))
+            : activeMatches;
+          const pool = overlappingMatches.length > 0 ? overlappingMatches : activeMatches;
+          activePermit = [...pool].sort((a, b) => getPermitExpiryIso(b).localeCompare(getPermitExpiryIso(a)))[0];
+        }
         if (activeMatches.length > 0 && activePermit) {
           activePermitFound = true;
-          let expiryIso = "";
-          const activeReqIso = parseDateToISO(activePermit.dateRequired || "");
-          const activeValidToIso = parseDateToISO(activePermit.validTo || "");
-          const activeValidFromIso = parseDateToISO(activePermit.validFrom || "");
-          const activeExpiryIso = parseDateToISO(activePermit.dateExpiry || "");
-
-          if (activeValidToIso) {
-            expiryIso = activeValidToIso;
-          } else if (activeValidFromIso) {
-            expiryIso = addDays(activeValidFromIso, 6);
-          } else if (activeReqIso) {
-            expiryIso = addDays(activeReqIso, 6);
-          } else if (activeExpiryIso) {
-            expiryIso = activeExpiryIso;
-          } else {
-            const fallbackStart = parseDateToISO(activePermit.startTime || activePermit.createdAt || "");
-            if (fallbackStart) {
-              expiryIso = addDays(fallbackStart, 6);
-            }
-          }
+          const expiryIso = getPermitExpiryIso(activePermit);
 
           if (expiryIso) {
             currentExpiryDate = formatDate(expiryIso);
@@ -196,7 +207,7 @@ export function resolveCancellationDetails(
 
   const isBackdate = isPermitExpiredBackdate(record, refDateISO);
   const validFromStr = record.validFrom || record.dateRequired || "";
-  const validFromISO = parseDateToISO(validFromStr);
+  const validFromISO = toIsoUKFirst(validFromStr);
   let daysDiff = 0;
   if (validFromISO && refDateISO) {
     const [vy, vm, vd] = validFromISO.split("-").map(Number);
@@ -470,6 +481,12 @@ export function getCancellationEmailContent(
   const driverName = formatDriverNameForEmail(params.driverName);
   const { validFrom } = deriveDateRangeForEmail(params);
 
+  const toIsoUKFirst = (val?: string | null): string => {
+    if (!val) return "";
+    const s = String(val).trim();
+    return normalizePermitDateUKFirstToISO(s) || parseDateToISO(s) || "";
+  };
+
   // Determine effective cancellation reason
   let reason: CancellationReason = reasonOverride || params.reason || 'future';
   if (!reasonOverride && !params.reason) {
@@ -483,8 +500,8 @@ export function getCancellationEmailContent(
     } else if (params.currentExpiryDate || params.activePermitExpiry) {
       reason = "duplicate";
     } else {
-      const validFromIso = parseDateToISO(params.validFrom || params.dateRequired || "");
-      const refIso = parseDateToISO(params.submissionDate || params.todayDate) || getTodayISO();
+      const validFromIso = toIsoUKFirst(params.validFrom || params.dateRequired || "");
+      const refIso = toIsoUKFirst(params.submissionDate || params.todayDate) || getTodayISO();
       if (validFromIso && refIso) {
         const [vy, vm, vd] = validFromIso.split("-").map(Number);
         const [ry, rm, rd] = refIso.split("-").map(Number);
@@ -506,8 +523,8 @@ export function getCancellationEmailContent(
   if (!reasonOverride && !params.reason && (params.currentExpiryDate || params.activePermitExpiry)) {
     const rawReason = String(params.cancellationReason || "").trim().toUpperCase();
     if (rawReason === "DUPLICATE_VRM" || rawReason === "DUPLICATE" || rawReason === "" || rawReason === "MANUAL" || reason === 'future' || reason === 'expired') {
-      const validFromIso = parseDateToISO(params.validFrom || params.dateRequired || "");
-      const refIso = parseDateToISO(params.submissionDate || params.todayDate) || getTodayISO();
+      const validFromIso = toIsoUKFirst(params.validFrom || params.dateRequired || "");
+      const refIso = toIsoUKFirst(params.submissionDate || params.todayDate) || getTodayISO();
       if (validFromIso && refIso) {
         const [vy, vm, vd] = validFromIso.split("-").map(Number);
         const [ry, rm, rd] = refIso.split("-").map(Number);
@@ -523,8 +540,8 @@ export function getCancellationEmailContent(
 
   // Guard: a past date or date within normal window can NEVER be "in the future" (Category 1: > MAX_DAYS_AHEAD days ahead)
   if (reason === 'future') {
-    const validFromIso = parseDateToISO(params.validFrom || params.dateRequired || "");
-    const refIso = parseDateToISO(params.submissionDate || params.todayDate) || getTodayISO();
+    const validFromIso = toIsoUKFirst(params.validFrom || params.dateRequired || "");
+    const refIso = toIsoUKFirst(params.submissionDate || params.todayDate) || getTodayISO();
     if (validFromIso && refIso) {
       const [vy, vm, vd] = validFromIso.split("-").map(Number);
       const [ry, rm, rd] = refIso.split("-").map(Number);
@@ -541,8 +558,8 @@ export function getCancellationEmailContent(
 
   // Guard: a date that is NOT 7+ days old can NEVER be "expired" if an active permit for this VRM exists (Category 2: 7+ days ago)
   if (reason === 'expired') {
-    const validFromIso = parseDateToISO(params.validFrom || params.dateRequired || "");
-    const refIso = parseDateToISO(params.submissionDate || params.todayDate) || getTodayISO();
+    const validFromIso = toIsoUKFirst(params.validFrom || params.dateRequired || "");
+    const refIso = toIsoUKFirst(params.submissionDate || params.todayDate) || getTodayISO();
     if (validFromIso && refIso) {
       const [vy, vm, vd] = validFromIso.split("-").map(Number);
       const [ry, rm, rd] = refIso.split("-").map(Number);
@@ -562,7 +579,13 @@ export function getCancellationEmailContent(
     // Format Current Expiry Date
     let currentExpiry = "[Current Expiry Date]";
     const rawExpiry = params.currentExpiryDate || params.activePermitExpiry || "";
-    if (rawExpiry) {
+    const expiryIso = toIsoUKFirst(rawExpiry);
+    if (expiryIso) {
+      const f = formatDate(expiryIso);
+      if (f && f !== "-") {
+        currentExpiry = f;
+      }
+    } else if (rawExpiry) {
       const f = formatDate(rawExpiry);
       if (f && f !== "-") {
         currentExpiry = f;
@@ -572,20 +595,23 @@ export function getCancellationEmailContent(
     // Format Earliest Renewal Date
     let earliestRenewal = "[Earliest Renewal Date]";
     const rawRenewal = params.earliestRenewalDate || params.reapplyDate || "";
-    if (rawRenewal) {
+    const renewalIso = toIsoUKFirst(rawRenewal);
+    if (renewalIso) {
+      const f = formatDate(renewalIso);
+      if (f && f !== "-") {
+        earliestRenewal = f;
+      }
+    } else if (rawRenewal) {
       const f = formatDate(rawRenewal);
       if (f && f !== "-") {
         earliestRenewal = f;
       }
-    } else if (rawExpiry) {
-      const expiryIso = parseDateToISO(rawExpiry);
-      if (expiryIso) {
-        const nextDayIso = addDays(expiryIso, 1);
-        if (nextDayIso) {
-          const f = formatDate(nextDayIso);
-          if (f && f !== "-") {
-            earliestRenewal = f;
-          }
+    } else if (expiryIso) {
+      const nextDayIso = addDays(expiryIso, 1);
+      if (nextDayIso) {
+        const f = formatDate(nextDayIso);
+        if (f && f !== "-") {
+          earliestRenewal = f;
         }
       }
     }
