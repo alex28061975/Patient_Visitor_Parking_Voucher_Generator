@@ -251,6 +251,7 @@ export async function executeReplacementResendTransaction(
 
   const originalCode = record.originalVoucherCode || record.voucherCode || record.prePaidCode;
   const oldCode = originalCode || "";
+  const sentAt = new Date().toISOString();
 
   const updatedRecord: CsvPermitRecord = {
     ...record,
@@ -263,7 +264,9 @@ export async function executeReplacementResendTransaction(
     emailType: undefined,
     emailTemplate: undefined,
     status: "SENT",
-    isDispatched: true
+    isDispatched: true,
+    dispatchedAt: sentAt,
+    replacementSentAt: sentAt
   };
 
   // Step 2: Await permit persistence to central database before local mutations
@@ -436,7 +439,6 @@ export async function executeReplacementResendTransaction(
       return false;
     });
   }
-  const sentAt = new Date().toISOString();
   const nextTrackingSent: Record<string, EmailTrackingInfo> = { ...nextTrackingPrepared };
   const sentInfo: EmailTrackingInfo = {
     status: "SENT",
@@ -1179,6 +1181,7 @@ interface HiddenPermitCardEngineProps {
   dispatchedKeys: string[];
   unsentKeys: string[];
   dispatchBy: Record<string, string>;
+  emailTracking?: Record<string, EmailTrackingInfo>;
   markAsDispatched: (vrm?: string, email?: string, record?: CsvPermitRecord) => Promise<boolean>;
   unmarkAsDispatched: (vrm?: string, email?: string, record?: CsvPermitRecord) => Promise<boolean>;
   onSelectRecord: (record: CsvPermitRecord) => void;
@@ -1192,6 +1195,7 @@ const areHiddenPermitCardEnginePropsEqual = (
   if (prevProps.cardRef !== nextProps.cardRef) return false;
   if (prevProps.database !== nextProps.database) return false;
   if (prevProps.vouchersDatabase !== nextProps.vouchersDatabase) return false;
+  if (prevProps.emailTracking !== nextProps.emailTracking) return false;
   if (prevProps.markAsDispatched !== nextProps.markAsDispatched) return false;
   if (prevProps.unmarkAsDispatched !== nextProps.unmarkAsDispatched) return false;
   if (prevProps.onSelectRecord !== nextProps.onSelectRecord) return false;
@@ -1241,6 +1245,7 @@ const HiddenPermitCardEngine = React.memo(({
   dispatchedKeys,
   unsentKeys,
   dispatchBy,
+  emailTracking,
   markAsDispatched,
   unmarkAsDispatched,
   onSelectRecord,
@@ -1257,6 +1262,7 @@ const HiddenPermitCardEngine = React.memo(({
         dispatchedKeys={dispatchedKeys}
         unsentKeys={unsentKeys}
         dispatchBy={dispatchBy}
+        emailTracking={emailTracking}
         markAsDispatched={markAsDispatched}
         unmarkAsDispatched={unmarkAsDispatched}
         onSelectRecord={onSelectRecord}
@@ -1693,6 +1699,7 @@ export default function App() {
             }
 
             needsUpdate = true;
+            const replacementSentAtIso = new Date().toISOString();
             const updated = {
               ...item,
               voucherCode: targetVoucher,
@@ -1704,7 +1711,9 @@ export default function App() {
               isResend: false,
               emailTemplate: undefined,
               status: "SENT",
-              isDispatched: true
+              isDispatched: true,
+              dispatchedAt: replacementSentAtIso,
+              replacementSentAt: replacementSentAtIso
             };
             updatedRecordToSync = updated;
             return updated;
@@ -2273,7 +2282,8 @@ export default function App() {
             rec.hospital === target.hospital &&
             rec.site === target.site &&
             rec.startTime === target.startTime &&
-            rec.completionTime === target.completionTime;
+            rec.completionTime === target.completionTime &&
+            rec.replacementSentAt === target.replacementSentAt;
         });
 
         if (!isIdentical) {
@@ -2289,17 +2299,25 @@ export default function App() {
           for (const dbRec of dbPermits) {
             const key = getNormalizedPermitKey(dbRec);
             const localMatch = key ? currentDbMap.get(key) : undefined;
+            const preservedReplacementSentAt = dbRec.replacementSentAt || localMatch?.replacementSentAt;
+            const preservedDispatchedAt = dbRec.dispatchedAt || localMatch?.dispatchedAt;
             if (localMatch?.replacementCode) {
               mergedMap.set(key || String(dbRec.id), {
                 ...dbRec,
                 replacementCode: localMatch.replacementCode,
                 originalVoucherCode: localMatch.originalVoucherCode,
+                replacementSentAt: preservedReplacementSentAt,
+                dispatchedAt: preservedDispatchedAt,
                 isResend: true,
                 emailType: "RESEND_CONCESSION",
                 emailTemplate: "replacement"
               });
             } else {
-              mergedMap.set(key || String(dbRec.id), dbRec);
+              mergedMap.set(key || String(dbRec.id), {
+                ...dbRec,
+                ...(preservedReplacementSentAt ? { replacementSentAt: preservedReplacementSentAt } : {}),
+                ...(preservedDispatchedAt ? { dispatchedAt: preservedDispatchedAt } : {})
+              });
             }
           }
 
@@ -4298,6 +4316,7 @@ export default function App() {
             dispatchedKeys={dispatchedKeys}
             unsentKeys={unsentKeys}
             dispatchBy={dispatchBy}
+            emailTracking={emailTracking}
             markAsDispatched={markAsDispatched}
             unmarkAsDispatched={unmarkAsDispatched}
             onSelectRecord={handleSelectRecord}
@@ -4346,6 +4365,7 @@ export default function App() {
                 dispatchedKeys={dispatchedKeys}
                 unsentKeys={unsentKeys}
                 dispatchBy={dispatchBy}
+                emailTracking={emailTracking}
                 markAsDispatched={markAsDispatched}
                 unmarkAsDispatched={unmarkAsDispatched}
                 onSelectRecord={handleSelectRecord}

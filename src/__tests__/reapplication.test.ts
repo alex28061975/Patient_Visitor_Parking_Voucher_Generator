@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { findOriginalSentPermit, findResolvingSentPermit, getCancelledNoEmailResolution, hasReplacementBeenSent, isSubmittedBeforeReplacementCutoff } from '../utils/csvParser';
-import { resolveCancellationDetails, getCancellationEmailContent } from '../utils/emailTemplateUtils';
+import { resolveCancellationDetails, getCancellationEmailContent, getReplacementEmailContent } from '../utils/emailTemplateUtils';
 import type { CsvPermitRecord } from '../utils/csvParser';
 
 const makePermit = (overrides: Partial<CsvPermitRecord> & { id: string; vrm: string; validFrom: string }): CsvPermitRecord => ({
@@ -102,8 +102,8 @@ describe('Re-application and Replacement Flow Tests', () => {
     assert.equal(found, null);
   });
 
-  it('requires matching Valid From dates (not merely overlapping windows) and normalizes UK DD/MM/YYYY vs ISO YYYY-MM-DD consistently', () => {
-    const original = makePermit({
+  it('flags overlapping re-applications starting strictly before original validTo (same, +1d, -1d, validTo-1d), ignores starting on/after validTo and #2891/#2962, treats UK and ISO identically, and keeps replacement email wording unchanged', () => {
+    const originalISO = makePermit({
       id: '100',
       formId: '100',
       vrm: 'AB12CDE',
@@ -112,91 +112,113 @@ describe('Re-application and Replacement Flow Tests', () => {
       status: 'SENT',
       isCancelled: false
     });
-
-    const vrmIndex = new Map<string, CsvPermitRecord[]>();
-
-    // Same Valid From in UK DD/MM/YYYY vs original ISO YYYY-MM-DD -> MUST match
-    const sameValidFromUK = makePermit({
-      id: '106',
-      formId: '106',
+    const originalUK = makePermit({
+      id: '100',
+      formId: '100',
       vrm: 'AB12CDE',
       validFrom: '20/11/2026',
       validTo: '26/11/2026',
       dateRequired: '20/11/2026',
-      status: 'CANCELLED',
-      isCancelled: true,
-      cancellationReason: 'DUPLICATE_VRM'
+      dateExpiry: '26/11/2026',
+      status: 'SENT',
+      isCancelled: false
     });
-    vrmIndex.set('AB12CDE', [original, sameValidFromUK]);
-    assert.deepEqual(findOriginalSentPermit(sameValidFromUK, vrmIndex, ['100'], [], () => true), original);
 
-    // One day later: 2026-11-21..2026-11-27 overlaps 2026-11-20..2026-11-26, but Valid From differs -> MUST NOT match
-    const oneDayLater = makePermit({
-      id: '101',
-      formId: '101',
+    const mkDup = (id: string, validFrom: string, validTo?: string) => makePermit({
+      id,
+      formId: id,
       vrm: 'AB12CDE',
-      validFrom: '2026-11-21',
-      validTo: '2026-11-27',
+      validFrom,
+      validTo,
+      dateRequired: validFrom,
+      dateExpiry: validTo,
       status: 'CANCELLED',
       isCancelled: true,
       cancellationReason: 'DUPLICATE_VRM'
     });
-    vrmIndex.set('AB12CDE', [original, oneDayLater]);
-    assert.equal(findOriginalSentPermit(oneDayLater, vrmIndex, ['100'], [], () => true), null);
 
-    // One day earlier (2026-11-19..2026-11-25) overlaps 2026-11-20..2026-11-26, but Valid From differs -> MUST NOT match
-    const oneDayEarlier = makePermit({
-      id: '102',
-      formId: '102',
-      vrm: 'AB12CDE',
-      validFrom: '2026-11-19',
-      status: 'CANCELLED',
-      isCancelled: true,
-      cancellationReason: 'DUPLICATE_VRM'
-    });
-    vrmIndex.set('AB12CDE', [original, oneDayEarlier]);
-    assert.equal(findOriginalSentPermit(oneDayEarlier, vrmIndex, ['100'], [], () => true), null);
+    const assertMatchesBothFormats = (id: string, isoFrom: string, ukFrom: string, shouldMatch: boolean, label: string, isoTo?: string, ukTo?: string) => {
+      const candISO = mkDup(id, isoFrom, isoTo);
+      const candUK = mkDup(id, ukFrom, ukTo);
+      const resISOwithISOOrig = findOriginalSentPermit(candISO, new Map([['AB12CDE', [originalISO, candISO]]]), ['100'], [], () => true);
+      const resUKwithISOOrig = findOriginalSentPermit(candUK, new Map([['AB12CDE', [originalISO, candUK]]]), ['100'], [], () => true);
+      const resISOwithUKOrig = findOriginalSentPermit(candISO, new Map([['AB12CDE', [originalUK, candISO]]]), ['100'], [], () => true);
+      const resUKwithUKOrig = findOriginalSentPermit(candUK, new Map([['AB12CDE', [originalUK, candUK]]]), ['100'], [], () => true);
 
-    // Boundary inclusive: starts exactly on original validTo (2026-11-26), Valid From differs -> MUST NOT match
-    const boundaryDay = makePermit({
-      id: '103',
-      formId: '103',
-      vrm: 'AB12CDE',
-      validFrom: '2026-11-26',
-      status: 'CANCELLED',
-      isCancelled: true,
-      cancellationReason: 'DUPLICATE_VRM'
-    });
-    vrmIndex.set('AB12CDE', [original, boundaryDay]);
-    assert.equal(findOriginalSentPermit(boundaryDay, vrmIndex, ['100'], [], () => true), null);
+      if (shouldMatch) {
+        assert.deepEqual(resISOwithISOOrig, originalISO, `${label} (ISO->ISO) must be flagged`);
+        assert.deepEqual(resUKwithISOOrig, originalISO, `${label} (UK->ISO) must be flagged`);
+        assert.deepEqual(resISOwithUKOrig, originalUK, `${label} (ISO->UK) must be flagged`);
+        assert.deepEqual(resUKwithUKOrig, originalUK, `${label} (UK->UK) must be flagged`);
+      } else {
+        assert.equal(resISOwithISOOrig, null, `${label} (ISO->ISO) must NOT be flagged`);
+        assert.equal(resUKwithISOOrig, null, `${label} (UK->ISO) must NOT be flagged`);
+        assert.equal(resISOwithUKOrig, null, `${label} (ISO->UK) must NOT be flagged`);
+        assert.equal(resUKwithUKOrig, null, `${label} (UK->UK) must NOT be flagged`);
+      }
+    };
 
-    // Non-overlapping after (starts 2026-11-27 > original validTo 2026-11-26)
-    const nonOverlapAfter = makePermit({
-      id: '104',
-      formId: '104',
-      vrm: 'AB12CDE',
-      validFrom: '2026-11-27',
-      validTo: '2026-12-03',
-      status: 'CANCELLED',
-      isCancelled: true,
-      cancellationReason: 'DUPLICATE_VRM'
-    });
-    vrmIndex.set('AB12CDE', [original, nonOverlapAfter]);
-    assert.equal(findOriginalSentPermit(nonOverlapAfter, vrmIndex, ['100'], [], () => true), null);
+    // Flagged cases: same validFrom, +1 day, -1 day, and day before original validTo
+    assertMatchesBothFormats('101', '2026-11-20', '20/11/2026', true, 'Same Valid From', '2026-11-26', '26/11/2026');
+    assertMatchesBothFormats('102', '2026-11-21', '21/11/2026', true, 'One day later (+1d)', '2026-11-27', '27/11/2026');
+    assertMatchesBothFormats('103', '2026-11-19', '19/11/2026', true, 'One day earlier (-1d)');
+    assertMatchesBothFormats('104', '2026-11-25', '25/11/2026', true, 'Day before original ends (validTo - 1d)');
 
-    // Non-overlapping before (2026-11-13..2026-11-19 < original validFrom 2026-11-20)
-    const nonOverlapBefore = makePermit({
-      id: '105',
-      formId: '105',
-      vrm: 'AB12CDE',
-      validFrom: '2026-11-13',
-      validTo: '2026-11-19',
-      status: 'CANCELLED',
-      isCancelled: true,
-      cancellationReason: 'DUPLICATE_VRM'
+    // NOT flagged: starts ON original validTo (2026-11-26), after validTo (2026-11-27), and non-overlapping before
+    assertMatchesBothFormats('105', '2026-11-26', '26/11/2026', false, 'Starts ON original validTo');
+    assertMatchesBothFormats('106', '2026-11-27', '27/11/2026', false, 'Starts after original validTo', '2026-12-03', '03/12/2026');
+    assertMatchesBothFormats('107', '2026-11-13', '13/11/2026', false, 'Non-overlapping before original', '2026-11-19', '19/11/2026');
+
+    // Explicit #2891 vs #2962 check (both UK and ISO give identical non-flagged result)
+    const p2891UK = makePermit({
+      id: '2891', formId: '2891', vrm: 'LY22FBC',
+      startTime: '28/11/2026 09:00:00',
+      validFrom: '27/11/2026', validTo: '03/12/2026',
+      dateRequired: '27/11/2026', dateExpiry: '03/12/2026',
+      status: 'SENT', isDispatched: true
     });
-    vrmIndex.set('AB12CDE', [original, nonOverlapBefore]);
-    assert.equal(findOriginalSentPermit(nonOverlapBefore, vrmIndex, ['100'], [], () => true), null);
+    const p2962UK = makePermit({
+      id: '2962', formId: '2962', vrm: 'LY22FBC',
+      startTime: '03/12/2026 10:15:00',
+      validFrom: '03/12/2026', validTo: '09/12/2026',
+      dateRequired: '03/12/2026', dateExpiry: '09/12/2026',
+      voucherCode: 'CANCELLED', status: 'CANCELLED', isCancelled: true, cancellationReason: 'DUPLICATE_VRM'
+    });
+    const p2891ISO = makePermit({
+      id: '2891', formId: '2891', vrm: 'LY22FBC',
+      startTime: '2026-11-28 09:00:00',
+      validFrom: '2026-11-27', validTo: '2026-12-03',
+      dateRequired: '2026-11-27', dateExpiry: '2026-12-03',
+      status: 'SENT', isDispatched: true
+    });
+    const p2962ISO = makePermit({
+      id: '2962', formId: '2962', vrm: 'LY22FBC',
+      startTime: '2026-12-03 10:15:00',
+      validFrom: '2026-12-03', validTo: '2026-12-09',
+      dateRequired: '2026-12-03', dateExpiry: '2026-12-09',
+      voucherCode: 'CANCELLED', status: 'CANCELLED', isCancelled: true, cancellationReason: 'DUPLICATE_VRM'
+    });
+    assert.equal(findOriginalSentPermit(p2962UK, [p2891UK, p2962UK], ['2891'], [], () => true), null, '#2891/#2962 UK must NOT be flagged');
+    assert.equal(findOriginalSentPermit(p2962ISO, [p2891ISO, p2962ISO], ['2891'], [], () => true), null, '#2891/#2962 ISO must NOT be flagged');
+    assert.equal(getCancelledNoEmailResolution(p2962UK, [p2891UK, p2962UK], ['2891'], [], () => true), null, '#2962 must not get REPLACED or newer_permit_sent resolution');
+
+    // Replacement email wording remains completely unchanged
+    const repEmail = getReplacementEmailContent({
+      vrm: 'AB12CDE',
+      driverName: 'Jane Doe',
+      validFrom: '2026-11-20',
+      validTo: '2026-11-26',
+      dateRequired: '2026-11-20',
+      duration: '7 days'
+    });
+    assert.equal(repEmail.subject, 'Replacement Parking Concession – AB12CDE');
+    assert.ok(repEmail.plainText.includes('Dear Jane Doe,'));
+    assert.ok(repEmail.plainText.includes('Please find attached your replacement parking concession QR code for vehicle AB12CDE.'));
+    assert.ok(repEmail.plainText.includes('We apologise for any inconvenience caused by the previous code.'));
+    assert.ok(repEmail.plainText.includes('Please use this replacement QR code instead of your previous QR code.'));
+    assert.ok(repEmail.plainText.includes('Your replacement QR code only needs to be scanned once when you first pay.'));
+    assert.ok(repEmail.plainText.includes('Your concession is valid for 7 days, from 20/11/2026 to 26/11/2026.'));
+    assert.ok(repEmail.plainText.includes('Please note that concession payments are non-refundable.'));
   });
 
   it('hasReplacementBeenSent detects replacement after original permit is replaced/resent (pending and completed)', () => {
@@ -541,7 +563,8 @@ describe('Re-application and Replacement Flow Tests', () => {
       isResend: false,
       emailTemplate: undefined,
       status: 'SENT',
-      isDispatched: true
+      isDispatched: true,
+      replacementSentAt: '2026-11-30T11:00:00Z'
     };
     const updatedSecondOriginal: CsvPermitRecord = {
       ...secondOriginal,
@@ -552,7 +575,8 @@ describe('Re-application and Replacement Flow Tests', () => {
       isResend: false,
       emailTemplate: undefined,
       status: 'SENT',
-      isDispatched: true
+      isDispatched: true,
+      replacementSentAt: '2026-11-30T11:05:00Z'
     };
 
     await act(async () => {
@@ -795,7 +819,7 @@ describe('Re-application and Replacement Flow Tests', () => {
 
     // 4. Send replacement on the newest original (#104) -> line disappears, leaving #103, #102, #101 + "+1 more"
     const updatedOne = originals.map((o, idx) =>
-      idx === 4 ? { ...o, voucherCode: 'VCH_NEW_104', originalVoucherCode: 'VCH_104' } : o
+      idx === 4 ? { ...o, voucherCode: 'VCH_NEW_104', originalVoucherCode: 'VCH_104', replacementSentAt: '2026-11-30T12:00:00Z' } : o
     );
     await act(async () => {
       root.render(React.createElement(TestHarness, { db: [...updatedOne, ...reapplieds], dispKeys: allKeys }));
@@ -815,7 +839,8 @@ describe('Re-application and Replacement Flow Tests', () => {
     const allReplaced = originals.map(o => ({
       ...o,
       voucherCode: `VCH_NEW_${o.id}`,
-      originalVoucherCode: `VCH_${o.id}`
+      originalVoucherCode: `VCH_${o.id}`,
+      replacementSentAt: '2026-11-30T12:05:00Z'
     }));
     await act(async () => {
       root.render(React.createElement(TestHarness, { db: [...allReplaced, ...reapplieds], dispKeys: allKeys }));
@@ -897,7 +922,8 @@ describe('Re-application and Replacement Flow Tests', () => {
       voucherCode: 'VCH_NEW_300',
       originalVoucherCode: 'VCH_ORIG_300',
       status: 'SENT',
-      isDispatched: true
+      isDispatched: true,
+      replacementSentAt: '2026-11-30T12:30:00Z'
     });
 
     const reappliedDuplicate = makePermit({
@@ -1138,7 +1164,8 @@ describe('Re-application and Replacement Flow Tests', () => {
       voucherCode: 'VCH_REP_400',
       originalVoucherCode: 'VCH_ORIG_400',
       status: 'SENT',
-      isDispatched: true
+      isDispatched: true,
+      replacementSentAt: '2026-11-30T11:30:00Z'
     });
 
     const reappliedDuplicate = makePermit({
@@ -1246,7 +1273,8 @@ describe('Re-application and Replacement Flow Tests', () => {
       voucherCode: 'VCH_NEW',
       originalVoucherCode: 'VCH_OLD',
       status: 'SENT',
-      isDispatched: true
+      isDispatched: true,
+      replacementSentAt: '2026-11-30T11:00:00Z'
     });
     const origNoRep = makePermit({
       id: '501',
@@ -2380,7 +2408,7 @@ describe('Re-application and Replacement Flow Tests', () => {
     });
     const db1 = [origLaterValidFrom, reappEarlierValidFrom];
     assert.equal(findResolvingSentPermit(reappEarlierValidFrom, db1, ['100'], []), null, 'Earlier formId without submission time must not resolve later formId');
-    assert.equal(findOriginalSentPermit(reappEarlierValidFrom, db1, ['100'], []), null, 'Different Valid From (-1 day) must not match original permit');
+    assert.deepEqual(findOriginalSentPermit(reappEarlierValidFrom, db1, ['100'], []), origLaterValidFrom, 'Overlapping Valid From (-1 day, strictly before original validTo) still detects strictly earlier sent original');
 
     const reappSameValidFrom = makePermit({
       id: '102',
@@ -2486,7 +2514,8 @@ describe('Re-application and Replacement Flow Tests', () => {
       voucherCode: 'VCH_NEW_900',
       originalVoucherCode: 'VCH_OLD_900',
       status: 'SENT',
-      isDispatched: true
+      isDispatched: true,
+      replacementSentAt: '2026-12-02T11:00:00Z'
     });
     const reappReplaced = makePermit({
       id: '901',
@@ -2672,15 +2701,21 @@ describe('Re-application and Replacement Flow Tests', () => {
     assert.equal(origPendingRow.querySelectorAll('td')[11].textContent?.trim(), 'REPLACEMENT');
     assert.ok(origPendingRow.querySelectorAll('td')[11].querySelector('span')?.className.includes('bg-amber-500/15'));
 
-    // Assert Cancelled status filter still includes REPLACED row
+    // Assert Cancelled status filter excludes REPLACED row (which appears under REPLACED) while keeping other cancelled rows
     const statusSelect = Array.from(container.querySelectorAll('select')).find(s => Array.from(s.options).some(o => o.value === 'CANCELLED')) as HTMLSelectElement;
     assert.ok(statusSelect);
     await act(async () => {
       statusSelect.value = 'CANCELLED';
       statusSelect.dispatchEvent(new win.Event('change', { bubbles: true }));
     });
-    assert.ok(container.textContent?.includes('Reapp Replaced Driver'), 'Cancelled filter must still include REPLACED row');
+    assert.ok(!container.textContent?.includes('Reapp Replaced Driver'), 'Cancelled filter must exclude REPLACED row');
     assert.ok(container.textContent?.includes('Manual Cancel Display Driver'));
+    assert.ok(container.textContent?.includes('Reapp Newer Resolved Driver'));
+    await act(async () => {
+      statusSelect.value = 'REPLACED';
+      statusSelect.dispatchEvent(new win.Event('change', { bubbles: true }));
+    });
+    assert.ok(container.textContent?.includes('Reapp Replaced Driver'), 'REPLACED filter must include REPLACED row');
 
     // Reset filter and assert searching "cancelled" still finds REPLACED row
     await act(async () => {
@@ -2799,7 +2834,8 @@ describe('Re-application and Replacement Flow Tests', () => {
       voucherCode: 'VCH_NEW_900',
       originalVoucherCode: 'VCH_OLD_900',
       status: 'SENT',
-      isDispatched: true
+      isDispatched: true,
+      replacementSentAt: '2026-12-02T11:00:00Z'
     });
 
     const reappReplaced = makePermit({
@@ -2918,7 +2954,7 @@ describe('Re-application and Replacement Flow Tests', () => {
     container.remove();
   });
 
-  it('Status dropdown includes REPLACED below CANCELLED and filters only replacement_sent rows without altering CANCELLED, REAPPLIED, REPLACEMENT, or header filter behaviour', async () => {
+  it('Status dropdown REPLACED and CANCELLED partition rows using isReplacedRow without altering REAPPLIED, REPLACEMENT, or header filter behaviour', async () => {
     const { createRequire } = await import('node:module');
     const require = createRequire(import.meta.url);
     let JSDOMClass: any = null;
@@ -2966,7 +3002,8 @@ describe('Re-application and Replacement Flow Tests', () => {
       voucherCode: 'VCH_NEW_950',
       originalVoucherCode: 'VCH_OLD_950',
       status: 'SENT',
-      isDispatched: true
+      isDispatched: true,
+      replacementSentAt: '2026-12-02T11:00:00Z'
     });
     const reappReplaced = makePermit({
       id: '951',
@@ -3063,6 +3100,21 @@ describe('Re-application and Replacement Flow Tests', () => {
       cancellationReason: 'MANUAL'
     });
 
+    // 4b. Plain cancelled row (e.g. EXPIRED cancellation, displays red CANCELLED badge)
+    const plainCancelRow = makePermit({
+      id: '985',
+      formId: '985',
+      vrm: 'PLN985',
+      driverName: 'Plain Cancel Filter Driver',
+      validFrom: '2026-11-15',
+      validTo: '2026-11-21',
+      startTime: '02/12/2026 12:30:00',
+      voucherCode: 'CANCELLED',
+      status: 'CANCELLED',
+      isCancelled: true,
+      cancellationReason: 'EXPIRED'
+    });
+
     // 5. Original permit with pending replacement code (REPLACEMENT status)
     const origPendingReplacement = makePermit({
       id: '990',
@@ -3101,6 +3153,7 @@ describe('Re-application and Replacement Flow Tests', () => {
       reappNewerResolved,
       newerSentPermit,
       manualCancelRow,
+      plainCancelRow,
       origPendingReplacement,
       pendingRow
     ];
@@ -3158,7 +3211,20 @@ describe('Re-application and Replacement Flow Tests', () => {
     const getVisibleDrivers = () =>
       Array.from(container.querySelectorAll('tbody tr')).map(tr => tr.querySelectorAll('td')[2]?.textContent?.trim() || '');
 
-    // 1. Selecting REPLACED shows ONLY replacement_sent rows (#951)
+    // 0. Status: ALL shows both REPLACED and plain/manual/newer_permit_sent CANCELLED rows
+    const allDrivers = getVisibleDrivers();
+    assert.ok(allDrivers.includes('Reapp Replaced Driver'), 'Status: All must show REPLACED rows');
+    assert.ok(allDrivers.includes('Plain Cancel Filter Driver'), 'Status: All must show plain cancelled rows');
+    assert.ok(allDrivers.includes('Manual Cancel Filter Driver'), 'Status: All must show manual cancelled rows');
+    assert.ok(allDrivers.includes('Reapp Newer Resolved Driver'), 'Status: All must show newer_permit_sent rows');
+    const replacedRowAll = Array.from(container.querySelectorAll('tbody tr')).find(tr => tr.textContent?.includes('Reapp Replaced Driver'))!;
+    assert.equal(replacedRowAll.querySelectorAll('td')[11].textContent?.trim(), 'REPLACED');
+    assert.equal(replacedRowAll.querySelectorAll('td')[5].textContent?.trim(), '→ #950');
+    const plainCancelledRowAll = Array.from(container.querySelectorAll('tbody tr')).find(tr => tr.textContent?.includes('Plain Cancel Filter Driver'))!;
+    assert.equal(plainCancelledRowAll.querySelectorAll('td')[11].textContent?.trim(), 'CANCELLED');
+    assert.equal(plainCancelledRowAll.querySelectorAll('td')[5].textContent?.trim(), 'CANCELLED');
+
+    // 1. Selecting REPLACED shows ONLY replacement_sent rows (#951), never plain/manual/newer_permit_sent rows
     await act(async () => {
       statusSelect.value = 'REPLACED';
       statusSelect.dispatchEvent(new win.Event('change', { bubbles: true }));
@@ -3169,14 +3235,15 @@ describe('Re-application and Replacement Flow Tests', () => {
       'REPLACED filter must show only cancelled rows with reason replacement_sent'
     );
 
-    // 2. Selecting CANCELLED still includes REPLACED, unresolved REAPPLIED, newer_permit_sent, and manual CANCELLED rows
+    // 2. Selecting CANCELLED excludes REPLACED rows while keeping plain cancelled, unresolved REAPPLIED, newer_permit_sent, and manual CANCELLED rows
     await act(async () => {
       statusSelect.value = 'CANCELLED';
       statusSelect.dispatchEvent(new win.Event('change', { bubbles: true }));
     });
     const cancelledDrivers = getVisibleDrivers();
     assert.equal(cancelledDrivers.length, 4);
-    assert.ok(cancelledDrivers.includes('Reapp Replaced Driver'), 'CANCELLED must still include REPLACED rows');
+    assert.ok(!cancelledDrivers.includes('Reapp Replaced Driver'), 'CANCELLED must NOT include REPLACED rows');
+    assert.ok(cancelledDrivers.includes('Plain Cancel Filter Driver'), 'CANCELLED must include plain cancelled rows');
     assert.ok(cancelledDrivers.includes('Reapp Unresolved Driver'), 'CANCELLED must still include unresolved REAPPLIED rows');
     assert.ok(cancelledDrivers.includes('Reapp Newer Resolved Driver'), 'CANCELLED must still include newer_permit_sent rows');
     assert.ok(cancelledDrivers.includes('Manual Cancel Filter Driver'), 'CANCELLED must still include manual CANCELLED rows');
@@ -3215,6 +3282,26 @@ describe('Re-application and Replacement Flow Tests', () => {
       ['Reapp Unresolved Driver'],
       'Header click-to-filter to REAPPLIED must still work as before'
     );
+
+    // 6. Verify REPLACED badge, -> #id display, REPLACED filter, and CANCELLED filter all use the single isReplacedRow helper
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const dispatchCentreSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/DispatchCentre.tsx'), 'utf8');
+    assert.ok(/const isReplacedRow = useCallback\(/.test(dispatchCentreSrc), 'DispatchCentre.tsx must define a single isReplacedRow helper');
+    assert.ok(
+      /statusFilter === "CANCELLED" && \(status\.toUpperCase\(\) !== "CANCELLED" \|\| isReplacedRow\(record, idx\)\)/.test(dispatchCentreSrc),
+      'CANCELLED filter branch must exclude isReplacedRow(record, idx)'
+    );
+    assert.ok(
+      /statusFilter === "REPLACED" && !isReplacedRow\(record, idx\)/.test(dispatchCentreSrc),
+      'REPLACED filter branch must use isReplacedRow(record, idx)'
+    );
+    assert.ok(
+      /const isReplacedReapplicationRow = isReplacedRow\(record, index\);/.test(dispatchCentreSrc),
+      'Row rendering for REPLACED badge and -> #id link must use isReplacedRow(record, index)'
+    );
+    const replacementReasonMatches = dispatchCentreSrc.match(/reason === "replacement_sent"/g) || [];
+    assert.equal(replacementReasonMatches.length, 1, 'reason === "replacement_sent" condition must live in only one helper inside DispatchCentre.tsx');
 
     await act(async () => root.unmount());
     container.remove();
@@ -3377,7 +3464,8 @@ describe('Re-application and Replacement Flow Tests', () => {
       isResend: true,
       emailTemplate: 'replacement',
       status: 'SENT',
-      isDispatched: true
+      isDispatched: true,
+      replacementSentAt: '2026-12-01T11:00:00Z'
     });
     const pMatchDup = makePermit({
       id: '3101',
@@ -3423,7 +3511,7 @@ describe('Re-application and Replacement Flow Tests', () => {
       isCancelled: true,
       cancellationReason: 'DUPLICATE_VRM'
     });
-    // (b) Yesterday orig vs Today (+1) or Tomorrow (+2) different Valid From -> MUST NOT match
+    // (b) Yesterday orig (02/12..08/12) vs Today (+1: 03/12, strictly before 08/12) -> flagged; vs boundary on validTo (08/12) -> NOT flagged
     const yestTodayDiff = makePermit({
       id: '3202',
       formId: '3202',
@@ -3432,6 +3520,19 @@ describe('Re-application and Replacement Flow Tests', () => {
       startTime: '03/12/2026 10:00:00',
       validFrom: '03/12/2026',
       dateRequired: '03/12/2026',
+      voucherCode: 'CANCELLED',
+      status: 'CANCELLED',
+      isCancelled: true,
+      cancellationReason: 'DUPLICATE_VRM'
+    });
+    const yestEndDay = makePermit({
+      id: '3203',
+      formId: '3203',
+      vrm: 'YST3200',
+      driverName: 'On ValidTo Boundary',
+      startTime: '03/12/2026 11:00:00',
+      validFrom: '08/12/2026',
+      dateRequired: '08/12/2026',
       voucherCode: 'CANCELLED',
       status: 'CANCELLED',
       isCancelled: true,
@@ -3464,23 +3565,24 @@ describe('Re-application and Replacement Flow Tests', () => {
       cancellationReason: 'DUPLICATE_VRM'
     });
 
-    const db = [p2891, p2962, pMatchOrig, pMatchDup, yestOrig, yestSameReapp, yestTodayDiff, tomOrig, tomSameReapp];
+    const db = [p2891, p2962, pMatchOrig, pMatchDup, yestOrig, yestSameReapp, yestTodayDiff, yestEndDay, tomOrig, tomSameReapp];
     const dispKeys = [p2891, pMatchOrig, yestOrig, tomOrig].flatMap(rec => [
       getRecordPrimaryKey(rec),
       ...getRecordKeys(rec)
     ]).filter(Boolean) as string[];
 
-    // 1. Different Valid From + overlapping period (#2891 vs #2962) -> NOT replacement, NOT REPLACED
-    assert.equal(findOriginalSentPermit(p2962, db, dispKeys, []), null, '#2962 must not match #2891 with different Valid From');
+    // 1. Starts ON original validTo (#2891 validTo 03/12 vs #2962 validFrom 03/12) -> NOT re-application, NOT REPLACED
+    assert.equal(findOriginalSentPermit(p2962, db, dispKeys, []), null, '#2962 starting on #2891 validTo must not be flagged as re-application');
     assert.equal(getCancelledNoEmailResolution(p2962, db, dispKeys, []), null, '#2962 must not get replacement_sent resolution');
 
     // 2. Same Valid From (UK vs ISO, even with "US" resolved flag in localStorage) -> applies replacement criteria
     assert.deepEqual(findOriginalSentPermit(pMatchDup, db, dispKeys, []), pMatchOrig, 'Matching Valid From across ISO and UK formats must find original');
     assert.equal(getCancelledNoEmailResolution(pMatchDup, db, dispKeys, [])?.reason, 'replacement_sent', 'Genuine replaced matching-Valid-From row keeps replacement_sent');
 
-    // 3. Yesterday / tomorrow boundaries
+    // 3. Yesterday / tomorrow & validTo boundaries
     assert.deepEqual(findOriginalSentPermit(yestSameReapp, db, dispKeys, []), yestOrig, 'Yesterday (-1d) same Valid From matches original');
-    assert.equal(findOriginalSentPermit(yestTodayDiff, db, dispKeys, []), null, 'Adjacent yesterday/today different Valid From must not match');
+    assert.deepEqual(findOriginalSentPermit(yestTodayDiff, db, dispKeys, []), yestOrig, 'Overlapping +1d (03/12 < validTo 08/12) matches original');
+    assert.equal(findOriginalSentPermit(yestEndDay, db, dispKeys, []), null, 'Starting ON original validTo (08/12) must not match');
     assert.deepEqual(findOriginalSentPermit(tomSameReapp, db, dispKeys, []), tomOrig, 'Tomorrow (+1d) same Valid From matches original');
 
     // 4 & 7. App refresh / re-evaluation via autoCancelDuplicates keeps #2962 CANCELLED / DUPLICATE_VRM, not REPLACED
@@ -3554,6 +3656,7 @@ describe('Re-application and Replacement Flow Tests', () => {
       );
     });
     const sendPromises: Promise<any>[] = [];
+    let latestNotices: string[] = [];
     await act(async () => {
       dcRoot.render(
         React.createElement(DispatchCentre, {
@@ -3564,6 +3667,9 @@ describe('Re-application and Replacement Flow Tests', () => {
           dateRangeFilter: 'all',
           processingDate: '03/12/2026',
           onSelectRecord: () => {},
+          onReappliedNoticesChange: (notices) => {
+            latestNotices = notices;
+          },
           onSendRecord: async (rec) => {
             sentRecords.push(rec);
             const p = cardRef.current?.sendOne(rec);
@@ -3584,14 +3690,63 @@ describe('Re-application and Replacement Flow Tests', () => {
     const btn2962 = row2962.querySelectorAll('td')[12].querySelectorAll('button')[1];
     assert.equal(btn2962.textContent?.trim(), 'Send', '#2962 action button must be normal Send');
     assert.equal(btn2962.disabled, false);
+    assert.ok(!btn2962.className.includes('bg-amber-600'), '#2962 must not show amber Send replacement styling');
+    assert.ok(!latestNotices.some(n => n.includes('LY22FBC') || n.includes('2962')), '#2962 must not emit a re-application notice line');
 
+    // Even when #2891 is a normal SENT permit without a replacement sent yet, #2962 starting on #2891 validTo must stay normal CANCELLED + normal Send with no notice line
+    const p2891Normal = { ...p2891, isResend: false, emailTemplate: undefined, originalVoucherCode: undefined, voucherCode: 'VCH_2891_ORIG' };
+    let noticesWithoutRep: string[] = [];
+    await act(async () => {
+      dcRoot.render(
+        React.createElement(DispatchCentre, {
+          database: [p2891Normal, p2962],
+          vouchersDatabase: [],
+          dispatchedKeys: ['2891'],
+          unsentKeys: [],
+          dateRangeFilter: 'all',
+          processingDate: '03/12/2026',
+          onSelectRecord: () => {},
+          onReappliedNoticesChange: (notices) => {
+            noticesWithoutRep = notices;
+          },
+          onSendRecord: async () => {}
+        })
+      );
+    });
+    const row2962NoRep = Array.from(dcContainer.querySelectorAll('tbody tr')).find(tr => tr.textContent?.includes('2962'))!;
+    assert.equal(row2962NoRep.querySelectorAll('td')[11].textContent?.trim(), 'CANCELLED');
+    assert.equal(row2962NoRep.querySelectorAll('td')[12].querySelectorAll('button')[1].textContent?.trim(), 'Send');
+    assert.equal(noticesWithoutRep.length, 0, '#2891 + #2962 must emit zero re-application notices');
+
+    // Restore db render for interactive Send test
+    await act(async () => {
+      dcRoot.render(
+        React.createElement(DispatchCentre, {
+          database: db,
+          vouchersDatabase: [],
+          dispatchedKeys: dispKeys,
+          unsentKeys: [],
+          dateRangeFilter: 'all',
+          processingDate: '03/12/2026',
+          onSelectRecord: () => {},
+          onSendRecord: async (rec) => {
+            sentRecords.push(rec);
+            const p = cardRef.current?.sendOne(rec);
+            sendPromises.push(Promise.resolve(p));
+            return p;
+          }
+        })
+      );
+    });
+
+    const btn2962Restored = Array.from(dcContainer.querySelectorAll('tbody tr')).find(tr => tr.textContent?.includes('2962'))!.querySelectorAll('td')[12].querySelectorAll('button')[1];
     assert.equal(rowMatchDup.querySelectorAll('td')[11].textContent?.trim(), 'REPLACED', 'Genuine replaced matching-Valid-From row retains REPLACED badge');
     const btnTomReapp = rowTomReapp.querySelectorAll('td')[12].querySelectorAll('button')[1];
     assert.equal(btnTomReapp.textContent?.trim(), 'Send replacement', 'Tomorrow genuine unresolved re-application keeps Send replacement');
 
     // Clicking Send when confirmed-dispatch fails / is not confirmed must NOT mark sent or open Outlook
     await act(async () => {
-      btn2962.click();
+      btn2962Restored.click();
     });
     await act(async () => {
       await Promise.all(sendPromises);
@@ -3603,7 +3758,7 @@ describe('Re-application and Replacement Flow Tests', () => {
     // Confirmed dispatch triggers Outlook compose with 04/12/2026 renewal date and marks #2962 sent
     allowConfirmedDispatch = true;
     await act(async () => {
-      btn2962.click();
+      btn2962Restored.click();
     });
     await act(async () => {
       await Promise.all(sendPromises);
@@ -3669,6 +3824,315 @@ describe('Re-application and Replacement Flow Tests', () => {
     dcContainer.remove();
     pcContainer.remove();
   });
+
+  it('earlier replacement only marks older re-applications REPLACED; newer overlapping re-application stays active until a later replacement is sent, handles same-minute/UK/ISO/date-only boundaries, and fails safe on missing timestamps', async () => {
+    const {
+      normalizeReapplicationTimestampMs,
+      isReplacementDispatchedAfterReapplication,
+      hasReplacementBeenSent,
+      getCancelledNoEmailResolution
+    } = await import('../utils/csvParser');
+    const { getRecordPrimaryKey, getRecordKeys } = await import('../utils/dispatchUtils');
+
+    const { createRequire } = await import('node:module');
+    const require = createRequire(import.meta.url);
+    const { JSDOM } = require('jsdom');
+    const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
+      url: 'http://localhost/'
+    });
+    const win = dom.window;
+    globalThis.window = win as any;
+    globalThis.document = win.document;
+    Object.defineProperty(globalThis, 'navigator', { value: win.navigator, configurable: true });
+    globalThis.localStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {}, clear: () => {} } as any;
+    globalThis.matchMedia = win.matchMedia || (() => ({ matches: false, media: '', onchange: null, addListener: () => {}, removeListener: () => {}, addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => false }) as any);
+    globalThis.ResizeObserver = win.ResizeObserver || class { observe() {} unobserve() {} disconnect() {} };
+    globalThis.MutationObserver = win.MutationObserver || class { observe() {} disconnect() {} takeRecords() { return []; } };
+    globalThis.MouseEvent = win.MouseEvent;
+    globalThis.KeyboardEvent = win.KeyboardEvent;
+    globalThis.getComputedStyle = win.getComputedStyle;
+    globalThis.requestAnimationFrame = win.requestAnimationFrame || ((cb: FrameRequestCallback) => setTimeout(cb, 0));
+
+    const React = await import('react');
+    const ReactDOMClient = await import('react-dom/client');
+    const { act } = await import('react');
+    const { DispatchCentre } = await import('../components/DispatchCentre');
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = ReactDOMClient.createRoot(container);
+
+    // Scenario 1 -> 2 -> 3 in DispatchCentre UI & helper logic:
+    // Original #4000 sent on 01/12 08:00
+    // Re-app #4001 submitted 02/12 10:00
+    // Replacement #1 sent at 02/12 11:00 -> #4001 becomes REPLACED
+    // Re-app #4002 submitted 03/12 09:00 (AFTER Replacement #1) -> #4002 must stay active (CANCELLED + notice + Send replacement) while #4001 stays REPLACED
+    // Replacement #2 sent at 03/12 10:30 -> #4002 becomes REPLACED as well
+    const origAfterFirstReplacement = makePermit({
+      id: '4000',
+      formId: '4000',
+      vrm: 'SEQ4000',
+      driverName: 'Seq Orig Driver',
+      email: 'seq@example.com',
+      validFrom: '2026-12-01',
+      validTo: '2026-12-07',
+      dateRequired: '2026-12-01',
+      dateExpiry: '2026-12-07',
+      startTime: '01/12/2026 08:00:00',
+      voucherCode: 'VCH_4000_REP1',
+      originalVoucherCode: 'VCH_4000_ORIG',
+      status: 'SENT',
+      isDispatched: true,
+      dispatchedAt: '2026-12-02T11:00:00Z',
+      replacementSentAt: '2026-12-02T11:00:00Z'
+    });
+
+    const reapp1BeforeRep1 = makePermit({
+      id: '4001',
+      formId: '4001',
+      vrm: 'SEQ4000',
+      driverName: 'Seq Reapp One',
+      email: 'seq@example.com',
+      validFrom: '2026-12-01',
+      validTo: '2026-12-07',
+      dateRequired: '2026-12-01',
+      dateExpiry: '2026-12-07',
+      startTime: '02/12/2026 10:00:00',
+      voucherCode: 'CANCELLED',
+      status: 'CANCELLED',
+      isCancelled: true,
+      cancellationReason: 'DUPLICATE_VRM'
+    });
+
+    const reapp2AfterRep1 = makePermit({
+      id: '4002',
+      formId: '4002',
+      vrm: 'SEQ4000',
+      driverName: 'Seq Reapp Two',
+      email: 'seq@example.com',
+      validFrom: '2026-12-02',
+      validTo: '2026-12-08',
+      dateRequired: '2026-12-02',
+      dateExpiry: '2026-12-08',
+      startTime: '03/12/2026 09:00:00',
+      voucherCode: 'CANCELLED',
+      status: 'CANCELLED',
+      isCancelled: true,
+      cancellationReason: 'DUPLICATE_VRM'
+    });
+
+    const dispKeys = [getRecordPrimaryKey(origAfterFirstReplacement), ...getRecordKeys(origAfterFirstReplacement)].filter(Boolean) as string[];
+    const dbStep1 = [origAfterFirstReplacement, reapp1BeforeRep1];
+
+    // Step 1: Replacement #1 sent after #4001 -> #4001 is REPLACED
+    assert.equal(getCancelledNoEmailResolution(reapp1BeforeRep1, dbStep1, dispKeys, [])?.reason, 'replacement_sent');
+    assert.equal(hasReplacementBeenSent(origAfterFirstReplacement, reapp1BeforeRep1), true);
+
+    // Step 2: Later overlapping #4002 submitted after Replacement #1 -> #4001 stays REPLACED, #4002 stays active
+    const dbStep2 = [origAfterFirstReplacement, reapp1BeforeRep1, reapp2AfterRep1];
+    assert.equal(getCancelledNoEmailResolution(reapp1BeforeRep1, dbStep2, dispKeys, [])?.reason, 'replacement_sent', '#4001 must remain REPLACED');
+    assert.equal(getCancelledNoEmailResolution(reapp2AfterRep1, dbStep2, dispKeys, []), null, '#4002 must NOT be marked replacement_sent by earlier Replacement #1');
+    assert.equal(hasReplacementBeenSent(origAfterFirstReplacement, reapp2AfterRep1), false);
+
+    let capturedNotices: string[] = [];
+    await act(async () => {
+      root.render(
+        React.createElement(DispatchCentre, {
+          database: dbStep2,
+          vouchersDatabase: [
+            { code: 'VCH_4000_REP2', validFrom: '2026-12-01', validTo: '2026-12-07', status: 'active', isUsed: false }
+          ] as any,
+          dispatchedKeys: dispKeys,
+          unsentKeys: [],
+          dateRangeFilter: 'all',
+          processingDate: '2026-12-03',
+          onSelectRecord: () => {},
+          onSendRecord: () => {},
+          onReappliedNoticesChange: (n: string[]) => { capturedNotices = n; }
+        })
+      );
+    });
+
+    assert.equal(capturedNotices.length, 1, 'Header notice must stay active for newer re-application #4002');
+    assert.ok(capturedNotices[0].includes('(#4000)'));
+
+    const rowsStep2 = Array.from(container.querySelectorAll('tbody tr'));
+    const rowReapp1Step2 = rowsStep2.find(tr => tr.textContent?.includes('Seq Reapp One'))!;
+    const rowReapp2Step2 = rowsStep2.find(tr => tr.textContent?.includes('Seq Reapp Two'))!;
+    assert.equal(rowReapp1Step2.querySelectorAll('td')[11].textContent?.trim(), 'REPLACED', '#4001 displays REPLACED');
+    assert.equal(rowReapp2Step2.querySelectorAll('td')[11].textContent?.trim(), 'CANCELLED', '#4002 stays CANCELLED');
+    assert.ok(
+      Array.from(rowReapp2Step2.querySelectorAll('td')[12].querySelectorAll('button')).some(b => b.textContent?.trim() === 'Send replacement'),
+      '#4002 keeps amber Send replacement button'
+    );
+
+    // Step 3a: Second replacement sent AFTER #4002 via emailTracking (even before DB replacementSentAt column refreshes) -> #4002 becomes REPLACED
+    const trackingAfterSecondReplacement = {
+      '4000': { status: 'SENT', sentAt: '2026-12-03T10:30:00Z' }
+    };
+    assert.equal(
+      getCancelledNoEmailResolution(reapp2AfterRep1, dbStep2, dispKeys, [], undefined, undefined, trackingAfterSecondReplacement)?.reason,
+      'replacement_sent'
+    );
+
+    // Step 3b: Updated record with replacementSentAt after #4002 -> #4002 becomes REPLACED in UI and notices clear
+    const origAfterSecondReplacement = {
+      ...origAfterFirstReplacement,
+      voucherCode: 'VCH_4000_REP2',
+      dispatchedAt: '2026-12-03T10:30:00Z',
+      replacementSentAt: '2026-12-03T10:30:00Z'
+    };
+    await act(async () => {
+      root.render(
+        React.createElement(DispatchCentre, {
+          database: [origAfterSecondReplacement, reapp1BeforeRep1, reapp2AfterRep1],
+          vouchersDatabase: [],
+          dispatchedKeys: dispKeys,
+          unsentKeys: [],
+          emailTracking: trackingAfterSecondReplacement,
+          dateRangeFilter: 'all',
+          processingDate: '2026-12-03',
+          onSelectRecord: () => {},
+          onSendRecord: () => {},
+          onReappliedNoticesChange: (n: string[]) => { capturedNotices = n; }
+        })
+      );
+    });
+
+    assert.equal(capturedNotices.length, 0, 'Header notices must clear once replacement #2 is sent after #4002');
+    const rowsStep3 = Array.from(container.querySelectorAll('tbody tr'));
+    const rowReapp1Step3 = rowsStep3.find(tr => tr.textContent?.includes('Seq Reapp One'))!;
+    const rowReapp2Step3 = rowsStep3.find(tr => tr.textContent?.includes('Seq Reapp Two'))!;
+    assert.equal(rowReapp1Step3.querySelectorAll('td')[11].textContent?.trim(), 'REPLACED');
+    assert.equal(rowReapp2Step3.querySelectorAll('td')[11].textContent?.trim(), 'REPLACED');
+
+    // Step 4: Same-minute / boundary timestamps & UK vs ISO vs date-only equivalence
+    const ukBoundaryOrig = { ...origAfterFirstReplacement, replacementSentAt: '03/12/2026 10:15:30' };
+    const isoBoundaryOrig = { ...origAfterFirstReplacement, replacementSentAt: '2026-12-03T10:15:30Z' };
+    const sameMinBeforeUK = { ...reapp2AfterRep1, startTime: '03/12/2026 10:15:10' };
+    const sameMinBeforeISO = { ...reapp2AfterRep1, startTime: '2026-12-03T10:15:10Z' };
+    const sameMinAfterUK = { ...reapp2AfterRep1, startTime: '03/12/2026 10:15:45' };
+    const sameMinAfterISO = { ...reapp2AfterRep1, startTime: '2026-12-03T10:15:45Z' };
+    const sameSecEqualUK = { ...reapp2AfterRep1, startTime: '03/12/2026 10:15:30' };
+    const sameSecEqualISO = { ...reapp2AfterRep1, startTime: '2026-12-03T10:15:30Z' };
+
+    assert.equal(normalizeReapplicationTimestampMs('03/12/2026 10:15'), normalizeReapplicationTimestampMs('2026-12-03T10:15:00Z'));
+    assert.equal(normalizeReapplicationTimestampMs('03/12/2026'), normalizeReapplicationTimestampMs('2026-12-03'));
+
+    // Strictly after within the same minute -> covered; strictly earlier in same minute -> NOT covered
+    assert.equal(isReplacementDispatchedAfterReapplication(ukBoundaryOrig, sameMinBeforeUK), true);
+    assert.equal(isReplacementDispatchedAfterReapplication(ukBoundaryOrig, sameMinBeforeISO), true);
+    assert.equal(isReplacementDispatchedAfterReapplication(isoBoundaryOrig, sameMinBeforeUK), true);
+    assert.equal(isReplacementDispatchedAfterReapplication(ukBoundaryOrig, sameMinAfterUK), false);
+    assert.equal(isReplacementDispatchedAfterReapplication(isoBoundaryOrig, sameMinAfterISO), false);
+    // Exact equal timestamp boundary fails safe (strictly after required) consistently in UK and ISO
+    assert.equal(isReplacementDispatchedAfterReapplication(ukBoundaryOrig, sameSecEqualUK), false);
+    assert.equal(isReplacementDispatchedAfterReapplication(isoBoundaryOrig, sameSecEqualISO), false);
+    // Date-only fallback comparisons: next day > prev day -> true; same-day date-only -> false (ambiguous)
+    assert.equal(
+      isReplacementDispatchedAfterReapplication(
+        { ...origAfterFirstReplacement, replacementSentAt: '04/12/2026' },
+        { ...reapp2AfterRep1, startTime: '03/12/2026' }
+      ),
+      true
+    );
+    assert.equal(
+      isReplacementDispatchedAfterReapplication(
+        { ...origAfterFirstReplacement, replacementSentAt: '03/12/2026' },
+        { ...reapp2AfterRep1, startTime: '03/12/2026' }
+      ),
+      false
+    );
+
+    // Step 5: Legacy cutoff safeguard vs strict fail-safe for new data (2026-12-10+) and invalid/missing timestamps
+    const origMissingRepTs: CsvPermitRecord = {
+      ...origAfterFirstReplacement,
+      dispatchedAt: undefined,
+      replacementSentAt: undefined
+    };
+    const origInvalidRepTs: CsvPermitRecord = {
+      ...origAfterFirstReplacement,
+      dispatchedAt: 'not-a-timestamp',
+      replacementSentAt: '32/13/2026 99:99'
+    };
+
+    // Pre-cutoff re-applications (< 2026-12-10) when original has NO replacement timestamp at all stay REPLACED (legacy behaviour)
+    const legacyPreCutoffReappUK = makePermit({
+      ...reapp2AfterRep1,
+      id: '4003',
+      formId: '4003',
+      validFrom: '2026-12-03',
+      validTo: '2026-12-09',
+      dateRequired: '2026-12-03',
+      dateExpiry: '2026-12-09',
+      startTime: '09/12/2026 23:59:59'
+    });
+    assert.equal(hasReplacementBeenSent(origMissingRepTs, reapp2AfterRep1), true, 'Pre-cutoff (03/12) with no replacement timestamp uses legacy safeguard');
+    assert.equal(getCancelledNoEmailResolution(reapp2AfterRep1, [origMissingRepTs, reapp2AfterRep1], dispKeys, [])?.reason, 'replacement_sent', 'Pre-cutoff (03/12) with no replacement timestamp keeps REPLACED');
+    assert.equal(hasReplacementBeenSent(origMissingRepTs, legacyPreCutoffReappUK), true, 'Pre-cutoff boundary (09/12 23:59:59) with no replacement timestamp uses legacy safeguard');
+    assert.equal(getCancelledNoEmailResolution(legacyPreCutoffReappUK, [origMissingRepTs, legacyPreCutoffReappUK], dispKeys, [])?.reason, 'replacement_sent');
+
+    // Pre-cutoff re-application STILL follows strict rule if original HAS a replacement timestamp (e.g. earlier than re-app)
+    assert.equal(hasReplacementBeenSent(origAfterFirstReplacement, legacyPreCutoffReappUK), false, 'Pre-cutoff with explicit earlier replacement timestamp (02/12 < 09/12) still follows strict rule');
+    assert.equal(getCancelledNoEmailResolution(legacyPreCutoffReappUK, [origAfterFirstReplacement, legacyPreCutoffReappUK], dispKeys, []), null);
+
+    // On or after LEGACY_REPLACEMENT_CUTOFF_ISO (2026-12-10+): NO replacement timestamp follows strict fail-safe rule (NOT REPLACED)
+    const onCutoffReappUK: CsvPermitRecord = {
+      ...reapp2AfterRep1,
+      id: '4004',
+      formId: '4004',
+      startTime: '10/12/2026 00:00:00'
+    };
+    const onCutoffReappISO: CsvPermitRecord = {
+      ...reapp2AfterRep1,
+      id: '4005',
+      formId: '4005',
+      startTime: '2026-12-10T09:00:00Z'
+    };
+    const postCutoffReapp: CsvPermitRecord = {
+      ...reapp2AfterRep1,
+      id: '4006',
+      formId: '4006',
+      startTime: '11/12/2026 10:00:00'
+    };
+    assert.equal(hasReplacementBeenSent(origMissingRepTs, onCutoffReappUK), false, 'On cutoff date (10/12/2026 UK) with no replacement timestamp must fail safe');
+    assert.equal(getCancelledNoEmailResolution(onCutoffReappUK, [origMissingRepTs, onCutoffReappUK], dispKeys, []), null);
+    assert.equal(hasReplacementBeenSent(origMissingRepTs, onCutoffReappISO), false, 'On cutoff date (2026-12-10 ISO) with no replacement timestamp must fail safe');
+    assert.equal(getCancelledNoEmailResolution(onCutoffReappISO, [origMissingRepTs, onCutoffReappISO], dispKeys, []), null);
+    assert.equal(hasReplacementBeenSent(origMissingRepTs, postCutoffReapp), false, 'After cutoff date (11/12/2026) with no replacement timestamp must fail safe');
+    assert.equal(getCancelledNoEmailResolution(postCutoffReapp, [origMissingRepTs, postCutoffReapp], dispKeys, []), null);
+
+    // Post-cutoff re-application WITH replacement timestamp strictly after -> REPLACED
+    const origPostCutoffRep = {
+      ...origAfterFirstReplacement,
+      replacementSentAt: '2026-12-11T11:00:00Z'
+    };
+    assert.equal(hasReplacementBeenSent(origPostCutoffRep, postCutoffReapp), true, 'Post-cutoff with replacement sent after (11/12 11:00 > 10:00) becomes REPLACED');
+    assert.equal(getCancelledNoEmailResolution(postCutoffReapp, [origPostCutoffRep, postCutoffReapp], dispKeys, [])?.reason, 'replacement_sent');
+
+    // Unparseable / missing submission timestamps fail safe on both sides of the cutoff
+    const reappMissingSubTs: CsvPermitRecord = {
+      ...reapp2AfterRep1,
+      startTime: undefined,
+      completionTime: undefined,
+      createdAt: undefined,
+      validFrom: '2026-12-02'
+    };
+    const reappInvalidSubTs: CsvPermitRecord = {
+      ...reapp2AfterRep1,
+      startTime: 'invalid-date',
+      completionTime: undefined
+    };
+
+    assert.equal(getCancelledNoEmailResolution(reapp2AfterRep1, [origInvalidRepTs, reapp2AfterRep1], dispKeys, []), null, 'Unparseable replacement timestamp must fail safe even before cutoff');
+    assert.equal(getCancelledNoEmailResolution(postCutoffReapp, [origInvalidRepTs, postCutoffReapp], dispKeys, []), null, 'Unparseable replacement timestamp must fail safe after cutoff');
+    assert.equal(getCancelledNoEmailResolution(reappMissingSubTs, [origAfterSecondReplacement, reappMissingSubTs], dispKeys, []), null, 'Missing re-application submission timestamp must fail safe (do not use validFrom)');
+    assert.equal(getCancelledNoEmailResolution(reappInvalidSubTs, [origAfterSecondReplacement, reappInvalidSubTs], dispKeys, []), null, 'Unparseable re-application submission timestamp must fail safe');
+
+    await act(async () => root.unmount());
+    container.remove();
+  });
 });
+
 
 

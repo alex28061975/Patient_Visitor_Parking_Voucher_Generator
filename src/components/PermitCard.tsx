@@ -82,6 +82,7 @@ interface PermitCardProps {
   dispatchedKeys?: string[];
   unsentKeys?: string[];
   dispatchBy?: {[key: string]: string};
+  emailTracking?: Record<string, { status?: string; sentAt?: string; [key: string]: any }>;
   markAsDispatched?: (vrm?: string, email?: string, record?: CsvPermitRecord) => Promise<boolean | void> | boolean | void;
   unmarkAsDispatched?: (vrm?: string, email?: string, record?: CsvPermitRecord) => Promise<boolean | void> | boolean | void;
   onSelectRecord?: (record: CsvPermitRecord) => void;
@@ -147,6 +148,7 @@ function PermitCardInner({
   dispatchedKeys = [],
   unsentKeys = [],
   dispatchBy = {},
+  emailTracking,
   markAsDispatched,
   unmarkAsDispatched,
   onSelectRecord, 
@@ -456,12 +458,12 @@ function PermitCardInner({
       const recCancelled = recordCancellationStatus.has(p)
         ? recordCancellationStatus.get(p)!
         : (p.isCancelled === true || (typeof p.status === "string" && p.status.trim().toLowerCase().includes("cancel")));
-      return recCancelled || isReappliedReplacementSentUnsend(p, lookupDb, dispatchedKeys, unsentKeys, isRecordDispatched);
+      return recCancelled || isReappliedReplacementSentUnsend(p, lookupDb, dispatchedKeys, unsentKeys, isRecordDispatched, emailTracking);
     }).length;
     const total = records.length;
     const pending = Math.max(0, total - sent - cancelledOrSuperseded);
     return { sent, pending, total };
-  }, [matchingPermits, database, dispatchedKeys, unsentKeys, isRecordDispatched, recordCancellationStatus]);
+  }, [matchingPermits, database, dispatchedKeys, unsentKeys, isRecordDispatched, recordCancellationStatus, emailTracking]);
 
   const allPendingRecords = useMemo(() => {
     if (isOffscreen || !showPendingModal) return [];
@@ -956,7 +958,8 @@ function PermitCardInner({
       dispatchedKeys,
       unsentKeys,
       (r) => checkIsRecordDispatched(r, r === record ? vrm : r.vrm, r.driverName, r.dateRequired, dispatchedKeys, unsentKeys),
-      isCancelledRow
+      isCancelledRow,
+      emailTracking
     );
     if (noEmailResolution) {
       showToast(noEmailResolution.toastMessage);
@@ -2310,7 +2313,7 @@ function PermitCardInner({
     const lookupDb = (database && database.length > 0) ? database : matchingPermits;
     const isExcludedReapplied = (r: CsvPermitRecord) => {
       const recCancelled = recordCancellationStatus.has(r) ? recordCancellationStatus.get(r)! : false;
-      return Boolean(getCancelledNoEmailResolution(r, lookupDb, dispatchedKeys, unsentKeys, isRecordDispatched, recCancelled));
+      return Boolean(getCancelledNoEmailResolution(r, lookupDb, dispatchedKeys, unsentKeys, isRecordDispatched, recCancelled, emailTracking));
     };
 
     const targets = (records && records.length > 0

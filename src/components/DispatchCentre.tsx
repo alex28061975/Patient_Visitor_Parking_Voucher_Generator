@@ -1003,12 +1003,12 @@ function DispatchCentreComponent({
         unsentKeysSet,
         (rec) => checkIsRecordDispatched(rec, rec.vrm, rec.driverName, rec.dateRequired, dispatchedKeysSet, unsentKeysSet)
       );
-      if (orig && !hasReplacementBeenSent(orig)) {
+      if (orig && !hasReplacementBeenSent(orig, r, emailTracking)) {
         notices.push(formatReappliedNoticeText(orig, dispatchDates));
       }
     }
     return notices;
-  }, [baseRecords, vrmIndexMap, dispatchedKeysSet, unsentKeysSet, dispatchDates]);
+  }, [baseRecords, vrmIndexMap, dispatchedKeysSet, unsentKeysSet, dispatchDates, emailTracking]);
 
   const reappliedCount = reappliedNotices.length;
 
@@ -1238,6 +1238,26 @@ function DispatchCentreComponent({
     const isDispatched = checkIsRecordDispatched(record, record.vrm, record.driverName, record.dateRequired, dispatchedKeysSet, unsentKeysSet);
     return getRowState({ isBlocked: false, isCancelled: false, isDispatched, replacementPending: isReplacementPending(record) }).status;
   }, [getIsCancelled, dispatchedKeysSet, unsentKeysSet, isReplacementPending]);
+
+  const customIsDispatchedLookup = useCallback((rec: CsvPermitRecord) => {
+    return checkIsRecordDispatched(rec, rec.vrm, rec.driverName, rec.dateRequired, dispatchedKeysSet, unsentKeysSet);
+  }, [dispatchedKeysSet, unsentKeysSet]);
+
+  const isReplacedRow = useCallback((record: CsvPermitRecord, idx?: number): boolean => {
+    if (!record) return false;
+    if (getStatusStr(record, idx).toUpperCase() !== "CANCELLED") return false;
+    if (customIsDispatchedLookup(record)) return false;
+    const noEmailResolution = getCancelledNoEmailResolution(
+      record,
+      vrmIndexMap,
+      dispatchedKeysSet,
+      unsentKeysSet,
+      customIsDispatchedLookup,
+      true,
+      emailTracking
+    );
+    return noEmailResolution?.reason === "replacement_sent";
+  }, [getStatusStr, customIsDispatchedLookup, vrmIndexMap, dispatchedKeysSet, unsentKeysSet, emailTracking]);
 
   const rowVoucherStatsCache = useMemo(() => {
     return new Map<string, { total: number; remaining: number }>();
@@ -1544,28 +1564,14 @@ function DispatchCentreComponent({
         const status = getStatusStr(record, idx);
         if (statusFilter === "PENDING" && status !== "PENDING") return false;
         if (statusFilter === "SENT" && status !== "SENT") return false;
-        if (statusFilter === "CANCELLED" && status.toUpperCase() !== "CANCELLED") return false;
-        if (statusFilter === "REPLACED") {
-          if (status.toUpperCase() !== "CANCELLED") return false;
-          const customIsDispatchedLookup = (rec: CsvPermitRecord) =>
-            checkIsRecordDispatched(rec, rec.vrm, rec.driverName, rec.dateRequired, dispatchedKeysSet, unsentKeysSet);
-          if (customIsDispatchedLookup(record)) return false;
-          const noEmailResolution = getCancelledNoEmailResolution(
-            record,
-            vrmIndexMap,
-            dispatchedKeysSet,
-            unsentKeysSet,
-            customIsDispatchedLookup,
-            true
-          );
-          if (noEmailResolution?.reason !== "replacement_sent") return false;
-        }
+        if (statusFilter === "CANCELLED" && (status.toUpperCase() !== "CANCELLED" || isReplacedRow(record, idx))) return false;
+        if (statusFilter === "REPLACED" && !isReplacedRow(record, idx)) return false;
         if (statusFilter === "BLOCKED" && status !== "BLOCKED") return false;
         if (statusFilter === "REPLACEMENT" && status !== "REPLACEMENT") return false;
         if (statusFilter === "REAPPLIED") {
           if (isSubmittedBeforeReplacementCutoff(record)) return false;
-          const orig = findOriginalSentPermit(record, vrmIndexMap, dispatchedKeysSet, unsentKeysSet, (rec) => checkIsRecordDispatched(rec, rec.vrm, rec.driverName, rec.dateRequired, dispatchedKeysSet, unsentKeysSet));
-          if (!orig || hasReplacementBeenSent(orig)) return false;
+          const orig = findOriginalSentPermit(record, vrmIndexMap, dispatchedKeysSet, unsentKeysSet, customIsDispatchedLookup);
+          if (!orig || hasReplacementBeenSent(orig, record, emailTracking)) return false;
         }
       }
 
@@ -1609,6 +1615,8 @@ function DispatchCentreComponent({
     unsentKeysSet,
     formDataReplacementKey,
     getStatusStr,
+    customIsDispatchedLookup,
+    isReplacedRow,
     replacementDraftsByRecord
   ]);
 
@@ -1887,7 +1895,8 @@ function DispatchCentreComponent({
         dispatchedKeysSet,
         unsentKeysSet,
         (rec) => checkIsRecordDispatched(rec, rec.vrm, rec.driverName, rec.dateRequired, dispatchedKeysSet, unsentKeysSet),
-        true
+        true,
+        emailTracking
       );
       if (noEmailResolution) {
         existingClipboardSession?.rejectBlob(new Error(noEmailResolution.toastMessage));
@@ -2590,8 +2599,6 @@ function DispatchCentreComponent({
                 const replacementPending = !isBlocked && !isCancelled && isReplacementPending(record);
                 const isCancelledRow = Boolean(isCancelled || (record.status && String(record.status).trim().toUpperCase() === "CANCELLED"));
                 const isBeforeCutoff = isSubmittedBeforeReplacementCutoff(record);
-                const customIsDispatchedLookup = (rec: CsvPermitRecord) =>
-                  checkIsRecordDispatched(rec, rec.vrm, rec.driverName, rec.dateRequired, dispatchedKeysSet, unsentKeysSet);
                 const origSentPermit = (!isBlocked && isCancelledRow && !isBeforeCutoff)
                   ? findOriginalSentPermit(
                       record,
@@ -2601,7 +2608,7 @@ function DispatchCentreComponent({
                       customIsDispatchedLookup
                     )
                   : null;
-                const repSent = hasReplacementBeenSent(origSentPermit);
+                const repSent = hasReplacementBeenSent(origSentPermit, record, emailTracking);
                 const showSendReplacementAction = Boolean(!isBlocked && isCancelledRow && origSentPermit && !repSent);
                 const noEmailResolution = (!isBlocked && !isDispatched && isCancelledRow && !showSendReplacementAction)
                   ? getCancelledNoEmailResolution(
@@ -2610,13 +2617,14 @@ function DispatchCentreComponent({
                       dispatchedKeysSet,
                       unsentKeysSet,
                       customIsDispatchedLookup,
-                      isCancelledRow
+                      isCancelledRow,
+                      emailTracking
                     )
                   : null;
                 const showUnsendReplacementSent = Boolean(noEmailResolution);
-                const isReplacedReapplicationRow = noEmailResolution?.reason === "replacement_sent";
+                const isReplacedReapplicationRow = isReplacedRow(record, index);
                 const replacedOriginalId = isReplacedReapplicationRow
-                  ? String(noEmailResolution.relatedPermit.formId || noEmailResolution.relatedPermit.id || "").trim()
+                  ? String(noEmailResolution?.relatedPermit?.formId || noEmailResolution?.relatedPermit?.id || origSentPermit?.formId || origSentPermit?.id || "").trim()
                   : "";
                 const replacedRowVrm = isReplacedReapplicationRow && record?.vrm
                   ? String(record.vrm).trim().toUpperCase()

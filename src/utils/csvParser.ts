@@ -228,6 +228,7 @@ export interface CsvPermitRecord {
   isCancelled?: boolean;
   isDispatched?: boolean;
   dispatchedAt?: string;
+  replacementSentAt?: string;
   emailSent?: boolean;
   status?: string;
   todayDate?: string;
@@ -3693,7 +3694,249 @@ export function formatDateDDMM(dateStr?: string | null): string {
   return iso.substring(0, 5);
 }
 
-export function hasReplacementBeenSent(record?: CsvPermitRecord | null): boolean {
+export type ReplacementEmailTrackingMap = Record<string, { status?: string; sentAt?: string; [key: string]: any }>;
+
+export function normalizeReapplicationTimestampMs(raw?: unknown): number | null {
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw === "number") {
+    return Number.isFinite(raw) && raw > 0 ? raw : null;
+  }
+  const s = String(raw).trim();
+  if (!s || s === "-" || s === "—" || s.toLowerCase() === "null" || s.toLowerCase() === "undefined") {
+    return null;
+  }
+
+  // ISO timestamp with explicit timezone offset / Z
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})$/i.test(s)) {
+    const parsedIso = Date.parse(s);
+    return !isNaN(parsedIso) && parsedIso > 0 ? parsedIso : null;
+  }
+
+  const isoDate = normalizePermitDateUKFirstToISO(s);
+  if (!isoDate || !/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) {
+    return null;
+  }
+
+  let hours = 0;
+  let minutes = 0;
+  let seconds = 0;
+  const timeMatch = s.match(/(?:^|[\sT])(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?(?:\s*([AP]M))?(?=$|\s|Z|[+-])/i);
+  if (timeMatch) {
+    hours = parseInt(timeMatch[1], 10);
+    minutes = parseInt(timeMatch[2], 10);
+    seconds = timeMatch[3] ? parseInt(timeMatch[3], 10) : 0;
+    const ampm = timeMatch[4];
+    if (isNaN(hours) || isNaN(minutes) || isNaN(seconds) || minutes < 0 || minutes > 59 || seconds < 0 || seconds > 59) {
+      return null;
+    }
+    if (ampm) {
+      if (hours < 1 || hours > 12) return null;
+      if (/PM/i.test(ampm) && hours < 12) hours += 12;
+      if (/AM/i.test(ampm) && hours === 12) hours = 0;
+    } else if (hours < 0 || hours > 23) {
+      return null;
+    }
+  } else if (s.includes(":")) {
+    // Reject strings containing malformed time fragments instead of silently truncating to 00:00:00
+    return null;
+  }
+
+  const [y, m, d] = isoDate.split("-").map(Number);
+  const dt = new Date(y, m - 1, d, hours, minutes, seconds);
+  const ms = dt.getTime();
+  if (
+    isNaN(ms) ||
+    ms <= 0 ||
+    dt.getFullYear() !== y ||
+    dt.getMonth() !== m - 1 ||
+    dt.getDate() !== d
+  ) {
+    return null;
+  }
+  return ms;
+}
+
+export function getReapplicationSubmissionTimestampMs(record?: CsvPermitRecord | null): number | null {
+  if (!record) return null;
+  const r = record as any;
+  const candidates = [
+    r.completionTime,
+    r.completion_time,
+    r.startTime,
+    r.start_time,
+    r.submissionTime,
+    r.submission_time,
+    r.submittedAt,
+    r.submitted_at,
+    r.submissionDate,
+    r.submission_date,
+    r.createdAt,
+    r.created_at
+  ];
+  for (const cand of candidates) {
+    if (cand === undefined || cand === null) continue;
+    const s = String(cand).trim();
+    if (!s || s === "-" || s === "—" || s.toLowerCase() === "null" || s.toLowerCase() === "undefined") continue;
+    const ms = normalizeReapplicationTimestampMs(s);
+    if (ms !== null) return ms;
+  }
+  return null;
+}
+
+function getRecordSpecificTrackingKeysForReplacement(record?: CsvPermitRecord | null): string[] {
+  if (!record) return [];
+  const keys: string[] = [];
+  if (record.formId !== undefined && record.formId !== null && String(record.formId).trim() !== "") {
+    keys.push(String(record.formId).trim());
+  }
+  if (record.id !== undefined && record.id !== null && String(record.id).trim() !== "") {
+    const idStr = String(record.id).trim();
+    if (!keys.includes(idStr)) keys.push(idStr);
+  }
+  if (keys.length === 0) {
+    const cleanVrm = (record.vrm || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+    const dReq = (record.dateRequired || record.validFrom || record.todayDate || "").toString().trim();
+    if (cleanVrm && dReq) keys.push(`${cleanVrm}_${dReq}`);
+  }
+  return keys;
+}
+
+export function getReplacementDispatchTimestampMs(
+  origRecord?: CsvPermitRecord | null,
+  emailTracking?: ReplacementEmailTrackingMap | null
+): number | null {
+  if (!origRecord || !hasReplacementBeenSent(origRecord)) return null;
+  const r = origRecord as any;
+
+  let bestExplicitOrTrackingMs: number | null = null;
+  const explicitCandidates = [
+    r.replacementSentAt,
+    r.replacement_sent_at,
+    r.replacementDispatchedAt,
+    r.replacement_dispatched_at,
+    r.resentAt,
+    r.resent_at
+  ];
+  for (const cand of explicitCandidates) {
+    const ms = normalizeReapplicationTimestampMs(cand);
+    if (ms !== null && (bestExplicitOrTrackingMs === null || ms > bestExplicitOrTrackingMs)) {
+      bestExplicitOrTrackingMs = ms;
+    }
+  }
+
+  if (emailTracking) {
+    const recKeys = getRecordSpecificTrackingKeysForReplacement(origRecord);
+    for (const k of recKeys) {
+      const info = emailTracking[k];
+      if (!info) continue;
+      if (info.status && String(info.status).trim().toUpperCase() !== "SENT") continue;
+      const ms = normalizeReapplicationTimestampMs(info.sentAt);
+      if (ms !== null && (bestExplicitOrTrackingMs === null || ms > bestExplicitOrTrackingMs)) {
+        bestExplicitOrTrackingMs = ms;
+      }
+    }
+  }
+
+  if (bestExplicitOrTrackingMs !== null) {
+    return bestExplicitOrTrackingMs;
+  }
+
+  const dispatchFallbackCandidates = [
+    r.dispatchedAt,
+    r.dispatched_at
+  ];
+  for (const cand of dispatchFallbackCandidates) {
+    const ms = normalizeReapplicationTimestampMs(cand);
+    if (ms !== null) return ms;
+  }
+
+  return null;
+}
+
+export function isReplacementDispatchedAfterReapplication(
+  origRecord?: CsvPermitRecord | null,
+  reapplicationRecord?: CsvPermitRecord | null,
+  emailTracking?: ReplacementEmailTrackingMap | null
+): boolean {
+  if (!origRecord || !reapplicationRecord) return false;
+  if (!hasReplacementBeenSent(origRecord)) return false;
+  const repSentMs = getReplacementDispatchTimestampMs(origRecord, emailTracking);
+  const reappSubMs = getReapplicationSubmissionTimestampMs(reapplicationRecord);
+  if (repSentMs === null || reappSubMs === null) return false;
+  return repSentMs > reappSubMs;
+}
+
+export const LEGACY_REPLACEMENT_CUTOFF_ISO = "2026-12-10";
+
+function isNonEmptyTimestampToken(val: unknown): boolean {
+  if (val === undefined || val === null) return false;
+  const s = String(val).trim();
+  return Boolean(s && s !== "-" && s !== "—" && s.toLowerCase() !== "null" && s.toLowerCase() !== "undefined");
+}
+
+function hasAnyRawReplacementTimestampValue(
+  origRecord?: CsvPermitRecord | null,
+  emailTracking?: ReplacementEmailTrackingMap | null
+): boolean {
+  if (!origRecord) return false;
+  const r = origRecord as any;
+  const rawCandidates = [
+    r.replacementSentAt,
+    r.replacement_sent_at,
+    r.replacementDispatchedAt,
+    r.replacement_dispatched_at,
+    r.resentAt,
+    r.resent_at,
+    r.dispatchedAt,
+    r.dispatched_at
+  ];
+  if (rawCandidates.some(isNonEmptyTimestampToken)) {
+    return true;
+  }
+  if (emailTracking) {
+    const recKeys = getRecordSpecificTrackingKeysForReplacement(origRecord);
+    for (const k of recKeys) {
+      const info = emailTracking[k];
+      if (!info) continue;
+      if (info.status && String(info.status).trim().toUpperCase() !== "SENT") continue;
+      if (isNonEmptyTimestampToken(info.sentAt)) return true;
+    }
+  }
+  return false;
+}
+
+function getReapplicationSubmissionDateISO(record?: CsvPermitRecord | null): string {
+  if (!record) return "";
+  const r = record as any;
+  const candidates = [
+    r.completionTime,
+    r.completion_time,
+    r.startTime,
+    r.start_time,
+    r.submissionTime,
+    r.submission_time,
+    r.submittedAt,
+    r.submitted_at,
+    r.submissionDate,
+    r.submission_date,
+    r.createdAt,
+    r.created_at
+  ];
+  for (const cand of candidates) {
+    if (!isNonEmptyTimestampToken(cand)) continue;
+    const s = String(cand).trim();
+    if (normalizeReapplicationTimestampMs(s) === null) continue;
+    const iso = normalizePermitDateUKFirstToISO(s);
+    if (iso && /^\d{4}-\d{2}-\d{2}$/.test(iso)) return iso;
+  }
+  return "";
+}
+
+export function hasReplacementBeenSent(
+  record?: CsvPermitRecord | null,
+  reapplicationRecord?: CsvPermitRecord | null,
+  emailTracking?: ReplacementEmailTrackingMap | null
+): boolean {
   if (!record) return false;
   const cleanOrig = record.originalVoucherCode ? cleanVoucherCodeValue(record.originalVoucherCode).toUpperCase() : "";
   const cleanCurr = record.voucherCode ? cleanVoucherCodeValue(record.voucherCode).toUpperCase() : "";
@@ -3708,12 +3951,37 @@ export function hasReplacementBeenSent(record?: CsvPermitRecord | null): boolean
     cleanCurr !== "PENDING" &&
     cleanOrig !== cleanCurr
   );
-  return Boolean(
+  const flaggedAsReplacement = Boolean(
     (record.replacementCode && record.replacementCode !== "-" && record.replacementCode !== "CANCELLED") ||
     record.isResend ||
     record.emailTemplate === "replacement" ||
     hasReplacedVoucher
   );
+  if (!flaggedAsReplacement) return false;
+
+  if (reapplicationRecord !== undefined) {
+    if (!reapplicationRecord) return false;
+    const reappSubMs = getReapplicationSubmissionTimestampMs(reapplicationRecord);
+    if (reappSubMs === null) return false;
+
+    const repSentMs = getReplacementDispatchTimestampMs(record, emailTracking);
+    if (repSentMs !== null) {
+      return repSentMs > reappSubMs;
+    }
+
+    if (hasAnyRawReplacementTimestampValue(record, emailTracking)) {
+      return false;
+    }
+
+    const reappSubISO = getReapplicationSubmissionDateISO(reapplicationRecord);
+    if (reappSubISO && reappSubISO < LEGACY_REPLACEMENT_CUTOFF_ISO) {
+      return true;
+    }
+
+    return false;
+  }
+
+  return true;
 }
 
 export const REPLACEMENT_BUTTON_CUTOFF_DATE_ISO = "2026-11-30";
@@ -3974,10 +4242,10 @@ export function findOriginalSentPermit(
     // Must be strictly earlier (agrees with isCandidateStrictlyAfterRecord so one permit can never be both original and resolver)
     if (!isCandidateStrictlyEarlierThanRecord(candidate, record)) continue;
 
-    // Replacement relationship requires matching normalized Valid From dates (UK DD/MM/YYYY or ISO YYYY-MM-DD),
-    // NOT merely overlapping 7-day validity periods.
-    const candValidFromISO = getNormalizedPermitValidFromISO(candidate);
-    if (!candValidFromISO || candValidFromISO !== targetValidFromISO) continue;
+    // Re-application validity window must overlap the original's, AND re-application's normalized Valid From must be strictly BEFORE the original's Valid To.
+    const candWindow = getPermitWindowISORange(candidate);
+    if (!candWindow || !doPermitWindowsOverlap(targetWindow, candWindow)) continue;
+    if (!(targetValidFromISO < candWindow.toISO)) continue;
 
     const timeCand = getRealSubmissionTimestampMs(candidate) || extractRecordNumericFormId(candidate) || 0;
     if (timeCand >= bestTime) {
@@ -4009,7 +4277,8 @@ export function getCancelledNoEmailResolution(
   dispatchedKeys?: string[] | Set<string>,
   unsentKeys?: string[] | Set<string>,
   customIsDispatched?: (rec: CsvPermitRecord) => boolean,
-  isCancelledOverride?: boolean
+  isCancelledOverride?: boolean,
+  emailTracking?: ReplacementEmailTrackingMap | null
 ): CancelledNoEmailResolution | null {
   if (!record) return null;
   if (isVrmSilentBlockedSync(record.vrm) || String(record.status || "").trim().toUpperCase() === "BLOCKED") {
@@ -4054,7 +4323,7 @@ export function getCancelledNoEmailResolution(
   }
 
   const orig = findOriginalSentPermit(record, vrmIndex, dispatchedKeys, unsentKeys, customIsDispatched);
-  if (orig && hasReplacementBeenSent(orig)) {
+  if (orig && hasReplacementBeenSent(orig, record, emailTracking)) {
     const origId = orig.formId || orig.id || "";
     return {
       reason: "replacement_sent",
@@ -4072,8 +4341,9 @@ export function isReappliedReplacementSentUnsend(
   vrmIndex?: Map<string, CsvPermitRecord[]> | CsvPermitRecord[] | null,
   dispatchedKeys?: string[] | Set<string>,
   unsentKeys?: string[] | Set<string>,
-  customIsDispatched?: (rec: CsvPermitRecord) => boolean
+  customIsDispatched?: (rec: CsvPermitRecord) => boolean,
+  emailTracking?: ReplacementEmailTrackingMap | null
 ): boolean {
-  const res = getCancelledNoEmailResolution(record, vrmIndex, dispatchedKeys, unsentKeys, customIsDispatched);
+  const res = getCancelledNoEmailResolution(record, vrmIndex, dispatchedKeys, unsentKeys, customIsDispatched, undefined, emailTracking);
   return res?.reason === "replacement_sent";
 }

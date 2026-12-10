@@ -37,6 +37,7 @@ export interface PermitData {
   isCancelled?: boolean;
   isDispatched?: boolean;
   dispatchedAt?: string;
+  replacementSentAt?: string;
   hasOriginalVoucher?: boolean;
   originalVoucherCode?: string;
   processingDate?: string;

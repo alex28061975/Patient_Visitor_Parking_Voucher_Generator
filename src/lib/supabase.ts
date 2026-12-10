@@ -282,6 +282,7 @@ export interface SupabasePermit {
   replacement_code?: string;
   original_voucher_code?: string;
   pre_cancel_voucher_code?: string;
+  replacement_sent_at?: string;
   start_time?: string;
   completion_time?: string;
   created_at?: string;
@@ -369,6 +370,7 @@ export const fetchPermitsFromSupabase = async (options?: { daysLimit?: number | 
       replacementCode: item.replacement_code || undefined,
       originalVoucherCode: item.original_voucher_code || undefined,
       preCancelVoucherCode: item.pre_cancel_voucher_code || undefined,
+      replacementSentAt: item.replacement_sent_at || undefined,
       startTime: item.start_time || undefined,
       completionTime: item.completion_time || undefined,
       createdAt: item.created_at || undefined,
@@ -444,6 +446,7 @@ export const syncPermitsToSupabase = async (records: CsvPermitRecord[], replaceA
         replacement_code: r.replacementCode || null,
         original_voucher_code: r.originalVoucherCode || null,
         pre_cancel_voucher_code: r.preCancelVoucherCode || null,
+        replacement_sent_at: r.replacementSentAt || null,
         start_time: r.startTime || null,
         completion_time: r.completionTime || null,
         cancellation_reason: cancellationReasonForDb(r),
@@ -454,6 +457,7 @@ export const syncPermitsToSupabase = async (records: CsvPermitRecord[], replaceA
     const BATCH_SIZE = 400;
     let skipCancellation = false;
     let skipReplacement = false;
+    let skipReplacementSentAt = false;
 
     for (let i = 0; i < basePayload.length; i += BATCH_SIZE) {
       const prepareChunk = () =>
@@ -465,6 +469,9 @@ export const syncPermitsToSupabase = async (records: CsvPermitRecord[], replaceA
             delete copy.original_voucher_code;
             delete copy.pre_cancel_voucher_code;
           }
+          if (skipReplacementSentAt) {
+            delete copy.replacement_sent_at;
+          }
           return copy;
         });
 
@@ -475,7 +482,8 @@ export const syncPermitsToSupabase = async (records: CsvPermitRecord[], replaceA
           msg.includes('cancellation_reason') ||
           msg.includes('replacement_code') ||
           msg.includes('original_voucher_code') ||
-          msg.includes('pre_cancel_voucher_code')
+          msg.includes('pre_cancel_voucher_code') ||
+          msg.includes('replacement_sent_at')
         ) {
           if (msg.includes('cancellation_reason')) skipCancellation = true;
           if (
@@ -485,6 +493,7 @@ export const syncPermitsToSupabase = async (records: CsvPermitRecord[], replaceA
           ) {
             skipReplacement = true;
           }
+          if (msg.includes('replacement_sent_at')) skipReplacementSentAt = true;
           const retryRes = await client.from('permits').upsert(prepareChunk(), { onConflict: 'id' });
           error = retryRes.error;
         }
@@ -559,6 +568,7 @@ export const updatePermitInSupabase = async (record: CsvPermitRecord): Promise<b
     replacement_code: record.replacementCode || null,
     original_voucher_code: record.originalVoucherCode || null,
     pre_cancel_voucher_code: record.preCancelVoucherCode || null,
+    replacement_sent_at: record.replacementSentAt || null,
     start_time: record.startTime || null,
     completion_time: record.completionTime || null,
     cancellation_reason: cancellationReasonForDb(record),
@@ -571,20 +581,25 @@ export const updatePermitInSupabase = async (record: CsvPermitRecord): Promise<b
       (String(error.message || '').toLowerCase().includes('cancellation_reason') ||
         String(error.message || '').toLowerCase().includes('replacement_code') ||
         String(error.message || '').toLowerCase().includes('original_voucher_code') ||
-        String(error.message || '').toLowerCase().includes('pre_cancel_voucher_code'))
+        String(error.message || '').toLowerCase().includes('pre_cancel_voucher_code') ||
+        String(error.message || '').toLowerCase().includes('replacement_sent_at'))
     ) {
+      const msg = String(error.message || '').toLowerCase();
       const fallbackPayload = { ...rawPayload };
-      if (String(error.message || '').toLowerCase().includes('cancellation_reason')) {
+      if (msg.includes('cancellation_reason')) {
         delete fallbackPayload.cancellation_reason;
       }
       if (
-        String(error.message || '').toLowerCase().includes('replacement_code') ||
-        String(error.message || '').toLowerCase().includes('original_voucher_code') ||
-        String(error.message || '').toLowerCase().includes('pre_cancel_voucher_code')
+        msg.includes('replacement_code') ||
+        msg.includes('original_voucher_code') ||
+        msg.includes('pre_cancel_voucher_code')
       ) {
         delete fallbackPayload.replacement_code;
         delete fallbackPayload.original_voucher_code;
         delete fallbackPayload.pre_cancel_voucher_code;
+      }
+      if (msg.includes('replacement_sent_at')) {
+        delete fallbackPayload.replacement_sent_at;
       }
       const retryRes = await client.from('permits').upsert(fallbackPayload, { onConflict: 'id' });
       error = retryRes.error;
