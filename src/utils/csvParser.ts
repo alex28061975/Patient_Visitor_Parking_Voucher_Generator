@@ -1509,7 +1509,7 @@ export function getTodayISO(): string {
   return `${year}-${month}-${day}`;
 }
 
-export const MAX_DAYS_AHEAD = 6;
+export const MAX_DAYS_AHEAD = 2;
 export const MAX_DAYS_BACKDATED = 6;
 
 export interface BackdateCheckOptions {
@@ -1785,8 +1785,8 @@ export function isDateRequiredOutsideValidWindow(dateRequiredStr?: string, refer
 
   const [py, pm, pd] = iso.split("-").map(Number);
   const daysDiff = Math.round((Date.UTC(py, pm - 1, pd) - Date.UTC(ry, rm - 1, rd)) / 86400000);
-  // 7-day inclusive window counting start date as day 1:
-  // Valid when -MAX_DAYS_BACKDATED (-6) <= daysDiff <= MAX_DAYS_AHEAD (+6).
+  // Asymmetric valid window: 7 days inclusive back (-6) through 2 days ahead (+2):
+  // Valid when -MAX_DAYS_BACKDATED (-6) <= daysDiff <= MAX_DAYS_AHEAD (+2).
   return daysDiff < -MAX_DAYS_BACKDATED || daysDiff > MAX_DAYS_AHEAD;
 }
 
@@ -3727,6 +3727,7 @@ export function checkIsBlockedDuplicate(
   if (
     record.cancellationReason === "MANUAL" ||
     record.cancellationReason === "BLOCKLIST" ||
+    (record.cancellationReason === "FUTURE" && !isRecordDispatchedForBackdate(record, options)) ||
     (record.cancellationReason === "EXPIRED" && !isRecordDispatchedForBackdate(record, options) && (options?.dispatchHistoryLoaded === false || isPermitExpiredBackdate(record, refDateISO, options) || isPermitFuture(record, options))) ||
     isVrmSilentBlockedSync(record.vrm) ||
     (typeof record.status === "string" && record.status.trim().toUpperCase() === "BLOCKED")

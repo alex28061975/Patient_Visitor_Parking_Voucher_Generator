@@ -41,7 +41,7 @@ function makePermit(overrides: Partial<CsvPermitRecord> = {}): CsvPermitRecord {
   };
 }
 
-describe('ParkPass 7-Day Inclusive Valid From / Expiry Window Rule', () => {
+describe('ParkPass Asymmetric Valid From Window Rule (6 Days Back, 2 Days Ahead)', () => {
   const originalLocalStorage = (globalThis as any).localStorage;
 
   afterEach(() => {
@@ -52,16 +52,16 @@ describe('ParkPass 7-Day Inclusive Valid From / Expiry Window Rule', () => {
     }
   });
 
-  it('1. Exports symmetric 7-day inclusive constants (MAX_DAYS_AHEAD = 6, MAX_DAYS_BACKDATED = 6)', () => {
-    assert.equal(MAX_DAYS_AHEAD, 6);
+  it('1. Exports asymmetric window constants (MAX_DAYS_AHEAD = 2, MAX_DAYS_BACKDATED = 6)', () => {
+    assert.equal(MAX_DAYS_AHEAD, 2);
     assert.equal(MAX_DAYS_BACKDATED, 6);
   });
 
-  it('2. Keeps requests within 7 days inclusive (counting start date as day 1) valid in both directions', () => {
+  it('2. Keeps requests within the asymmetric window (up to 6 days back, up to 2 days ahead) valid', () => {
     const reqDate = '2026-12-11';
     const opts = { dispatchHistoryLoaded: true, dispatchedKeys: [] as string[] };
 
-    // Request 11/12/2026 with Valid From 05/12/2026 (7 days inclusive: 05/12 day 1 .. 11/12 day 7) -> VALID
+    // Request 11/12/2026 with Valid From 05/12/2026 (6 days back / 7 days inclusive) -> VALID
     const back6 = makePermit({
       id: '2001',
       vrm: 'VAL05DE',
@@ -71,7 +71,7 @@ describe('ParkPass 7-Day Inclusive Valid From / Expiry Window Rule', () => {
       completionTime: `${reqDate} 10:00:00`,
       startTime: `${reqDate} 09:55:00`
     });
-    // Request 11/12/2026 with Valid From 08/12/2026 (4 days inclusive; previously caught by 2-day rule) -> VALID
+    // Request 11/12/2026 with Valid From 08/12/2026 (3 days back) -> VALID
     const back3 = makePermit({
       id: '2002',
       vrm: 'VAL08DE',
@@ -91,25 +91,25 @@ describe('ParkPass 7-Day Inclusive Valid From / Expiry Window Rule', () => {
       completionTime: `${reqDate} 10:00:00`,
       startTime: `${reqDate} 09:55:00`
     });
-    // Request 11/12/2026 with Valid From 17/12/2026 (7 days ahead inclusive: 11/12 day 1 .. 17/12 day 7) -> VALID
-    const ahead6 = makePermit({
+    // Request 11/12/2026 with Valid From 13/12/2026 (2 days ahead, MAX_DAYS_AHEAD = 2) -> VALID
+    const ahead2 = makePermit({
       id: '2004',
-      vrm: 'VAL17DE',
-      validFrom: '2026-12-17',
-      dateRequired: '2026-12-17',
-      validTo: '2026-12-23',
+      vrm: 'VAL13DE',
+      validFrom: '2026-12-13',
+      dateRequired: '2026-12-13',
+      validTo: '2026-12-19',
       completionTime: `${reqDate} 10:00:00`,
       startTime: `${reqDate} 09:55:00`
     });
 
-    for (const rec of [back6, back3, sameDay, ahead6]) {
+    for (const rec of [back6, back3, sameDay, ahead2]) {
       assert.equal(isPermitExpiredBackdate(rec, reqDate, opts), false, `${rec.validFrom} must not be expired backdate`);
       assert.equal(isPermitFuture(rec, opts), false, `${rec.validFrom} must not be outside future window`);
       assert.equal(isDateRequiredOutsideValidWindow(rec.validFrom, reqDate), false, `${rec.validFrom} must be inside valid window`);
       assert.equal(isRecordCancelled(rec, reqDate, [rec], opts), false, `${rec.validFrom} must not be cancelled`);
     }
 
-    const reconciled = autoCancelDuplicates([back6, back3, sameDay, ahead6], opts);
+    const reconciled = autoCancelDuplicates([back6, back3, sameDay, ahead2], opts);
     for (const rec of reconciled) {
       assert.notEqual(rec.status, 'CANCELLED');
       assert.equal(rec.isCancelled, false);
@@ -117,11 +117,11 @@ describe('ParkPass 7-Day Inclusive Valid From / Expiry Window Rule', () => {
     }
   });
 
-  it('3. Marks requests outside the 7-day window (past or ahead) as EXPIRED', () => {
+  it('3. Marks requests >6 days back as EXPIRED and >2 days ahead as FUTURE', () => {
     const reqDate = '2026-12-11';
     const opts = { dispatchHistoryLoaded: true, dispatchedKeys: [] as string[] };
 
-    // 04/12/2026 -> 8 days inclusive in past -> EXPIRED
+    // 04/12/2026 -> 7 days back (8 days inclusive) -> EXPIRED
     const back7 = makePermit({
       id: '2101',
       vrm: 'EXP04DE',
@@ -130,7 +130,7 @@ describe('ParkPass 7-Day Inclusive Valid From / Expiry Window Rule', () => {
       validTo: '2026-12-10',
       completionTime: `${reqDate} 10:00:00`
     });
-    // 01/12/2026 -> 11 days inclusive in past -> EXPIRED
+    // 01/12/2026 -> 10 days back (11 days inclusive) -> EXPIRED
     const back10 = makePermit({
       id: '2102',
       vrm: 'EXP01DE',
@@ -139,47 +139,57 @@ describe('ParkPass 7-Day Inclusive Valid From / Expiry Window Rule', () => {
       validTo: '2026-12-07',
       completionTime: `${reqDate} 10:00:00`
     });
-    // 18/12/2026 -> 8 days ahead inclusive -> EXPIRED
-    const ahead7 = makePermit({
+    // 14/12/2026 -> 3 days ahead (> MAX_DAYS_AHEAD = 2) -> FUTURE
+    const ahead3 = makePermit({
       id: '2103',
-      vrm: 'EXP18DE',
-      validFrom: '2026-12-18',
-      dateRequired: '2026-12-18',
-      validTo: '2026-12-24',
+      vrm: 'FUT14DE',
+      validFrom: '2026-12-14',
+      dateRequired: '2026-12-14',
+      validTo: '2026-12-20',
       completionTime: `${reqDate} 10:00:00`
     });
-    // 20/12/2026 -> 10 days ahead inclusive -> EXPIRED
-    const ahead9 = makePermit({
+    // 17/12/2026 -> 6 days ahead (> MAX_DAYS_AHEAD = 2) -> FUTURE
+    const ahead6 = makePermit({
       id: '2104',
-      vrm: 'EXP20DE',
-      validFrom: '2026-12-20',
-      dateRequired: '2026-12-20',
-      validTo: '2026-12-26',
+      vrm: 'FUT17DE',
+      validFrom: '2026-12-17',
+      dateRequired: '2026-12-17',
+      validTo: '2026-12-23',
       completionTime: `${reqDate} 10:00:00`
     });
 
     assert.equal(isPermitExpiredBackdate(back7, reqDate, opts), true);
     assert.equal(isPermitExpiredBackdate(back10, reqDate, opts), true);
-    assert.equal(isPermitFuture(ahead7, opts), true);
-    assert.equal(isPermitFuture(ahead9, opts), true);
+    assert.equal(isPermitFuture(ahead3, opts), true);
+    assert.equal(isPermitFuture(ahead6, opts), true);
 
-    for (const rec of [back7, back10, ahead7, ahead9]) {
+    for (const rec of [back7, back10, ahead3, ahead6]) {
       assert.equal(isDateRequiredOutsideValidWindow(rec.validFrom, reqDate), true, `${rec.validFrom} must be outside valid window`);
       assert.equal(isRecordCancelled(rec, reqDate, [rec], opts), true, `${rec.validFrom} must be cancelled`);
     }
 
-    const reconciled = autoCancelDuplicates([back7, back10, ahead7, ahead9], opts);
-    for (const rec of reconciled) {
-      assert.equal(rec.status, 'CANCELLED');
-      assert.equal(rec.isCancelled, true);
-      assert.equal(rec.cancellationReason, 'EXPIRED');
-    }
+    const reconciled = autoCancelDuplicates([back7, back10, ahead3, ahead6], opts);
+    assert.equal(reconciled[0].status, 'CANCELLED');
+    assert.equal(reconciled[0].isCancelled, true);
+    assert.equal(reconciled[0].cancellationReason, 'EXPIRED');
+    assert.equal(reconciled[1].status, 'CANCELLED');
+    assert.equal(reconciled[1].isCancelled, true);
+    assert.equal(reconciled[1].cancellationReason, 'EXPIRED');
+    assert.equal(reconciled[2].status, 'CANCELLED');
+    assert.equal(reconciled[2].isCancelled, true);
+    assert.equal(reconciled[2].cancellationReason, 'FUTURE');
+    assert.equal(reconciled[3].status, 'CANCELLED');
+    assert.equal(reconciled[3].isCancelled, true);
+    assert.equal(reconciled[3].cancellationReason, 'FUTURE');
 
-    const enriched = enrichRecordsWithVouchers([back7, back10, ahead7, ahead9], [], {}, reqDate, [], [], opts);
+    const enriched = enrichRecordsWithVouchers([back7, back10, ahead3, ahead6], [], {}, reqDate, [], [], opts);
+    assert.equal(enriched[0].cancellationReason, 'EXPIRED');
+    assert.equal(enriched[1].cancellationReason, 'EXPIRED');
+    assert.equal(enriched[2].cancellationReason, 'FUTURE');
+    assert.equal(enriched[3].cancellationReason, 'FUTURE');
     for (const rec of enriched) {
       assert.equal(rec.status, 'CANCELLED');
       assert.equal(rec.isCancelled, true);
-      assert.equal(rec.cancellationReason, 'EXPIRED');
     }
   });
 
@@ -294,12 +304,12 @@ describe('ParkPass 7-Day Inclusive Valid From / Expiry Window Rule', () => {
     assert.notEqual(duringLoad[0].status, 'CANCELLED');
     assert.notEqual(duringLoad[1].status, 'CANCELLED');
 
-    // Once loaded: dispatched past permit stays untouched; non-dispatched future permit becomes EXPIRED
+    // Once loaded: dispatched past permit stays untouched; non-dispatched future permit becomes FUTURE
     const loadedOpts = { dispatchHistoryLoaded: true, dispatchedKeys: [pkPast] };
     const afterLoad = autoCancelDuplicates(duringLoad, loadedOpts);
     assert.notEqual(afterLoad[0].status, 'CANCELLED');
     assert.equal(afterLoad[1].status, 'CANCELLED');
-    assert.equal(afterLoad[1].cancellationReason, 'EXPIRED');
+    assert.equal(afterLoad[1].cancellationReason, 'FUTURE');
   });
 
   it('6. Never overwrites protected cancellation reasons (MANUAL, BLOCKLIST, DUPLICATE_VRM, FUTURE)', () => {
@@ -387,27 +397,27 @@ describe('ParkPass 7-Day Inclusive Valid From / Expiry Window Rule', () => {
     assert.equal(isPermitExpiredBackdate(ukValidBack, '25/12/2026', opts), false);
     assert.equal(isPermitExpiredBackdate(isoValidBack, '2026-12-25', opts), false);
 
-    // Valid: 11/12/2026 with Valid From 17/12/2026
+    // Valid: 11/12/2026 with Valid From 13/12/2026 (2 days ahead, within MAX_DAYS_AHEAD = 2)
     const ukValidAhead = makePermit({
       id: '2503',
       vrm: 'UKISO02',
-      validFrom: '17/12/2026',
-      dateRequired: '17/12/2026',
-      validTo: '23/12/2026',
+      validFrom: '13/12/2026',
+      dateRequired: '13/12/2026',
+      validTo: '19/12/2026',
       completionTime: '11/12/2026 09:00:00'
     });
     const isoValidAhead = makePermit({
       id: '2504',
       vrm: 'UKISO02',
-      validFrom: '2026-12-17',
-      dateRequired: '2026-12-17',
-      validTo: '2026-12-23',
+      validFrom: '2026-12-13',
+      dateRequired: '2026-12-13',
+      validTo: '2026-12-19',
       completionTime: '2026-12-11 09:00:00'
     });
     assert.equal(isPermitFuture(ukValidAhead, opts), false);
     assert.equal(isPermitFuture(isoValidAhead, opts), false);
 
-    // Expired: 11/12/2026 with Valid From 01/12/2026 and 20/12/2026
+    // Outside window: 11/12/2026 with Valid From 01/12/2026 (EXPIRED) and 14/12/2026 (FUTURE, 3 days ahead)
     const ukExpPast = makePermit({
       id: '2505',
       vrm: 'UKISO03',
@@ -428,15 +438,15 @@ describe('ParkPass 7-Day Inclusive Valid From / Expiry Window Rule', () => {
     const ukExpAhead = makePermit({
       id: '2507',
       vrm: 'UKISO04',
-      validFrom: '20/12/2026',
-      dateRequired: '20/12/2026',
+      validFrom: '14/12/2026',
+      dateRequired: '14/12/2026',
       completionTime: '11/12/2026 09:00:00'
     });
     const isoExpAhead = makePermit({
       id: '2508',
       vrm: 'UKISO04',
-      validFrom: '2026-12-20',
-      dateRequired: '2026-12-20',
+      validFrom: '2026-12-14',
+      dateRequired: '2026-12-14',
       completionTime: '2026-12-11 09:00:00'
     });
     assert.equal(isPermitFuture(ukExpAhead, opts), true);
@@ -512,28 +522,28 @@ describe('ParkPass 7-Day Inclusive Valid From / Expiry Window Rule', () => {
     assert.ok(email.plainText.includes('The start date on your application was 01/12/2026, and the 7-day validity period for this concession has now ended. As the concession can no longer be issued for this period, your request has been cancelled.'));
     assert.ok(email.plainText.includes(NHS_SUPPORT_EMAIL));
 
-    // Future outside 7-day window (20/12/2026 on 11/12/2026) resolves to advance booking email
-    const expiredFuture = makePermit({
+    // Future > 2 days ahead (14/12/2026 on 11/12/2026) resolves to FUTURE advance-booking email
+    const futurePermit = makePermit({
       id: '2702',
       vrm: 'EML02FU',
       driverName: 'Jane Doe',
-      validFrom: '20/12/2026',
-      dateRequired: '20/12/2026',
-      validTo: '26/12/2026',
+      validFrom: '14/12/2026',
+      dateRequired: '14/12/2026',
+      validTo: '20/12/2026',
       completionTime: '11/12/2026 09:00:00',
-      cancellationReason: 'EXPIRED',
+      cancellationReason: 'FUTURE',
       isCancelled: true,
       status: 'CANCELLED'
     });
-    const futureDetails = resolveCancellationDetails(expiredFuture, [expiredFuture], '11/12/2026', opts);
+    const futureDetails = resolveCancellationDetails(futurePermit, [futurePermit], '11/12/2026', opts);
     assert.equal(futureDetails.reason, 'future');
     const futureEmail = getCancellationEmailContent({
-      vrm: expiredFuture.vrm,
-      driverName: expiredFuture.driverName,
-      validFrom: expiredFuture.validFrom,
+      vrm: futurePermit.vrm,
+      driverName: futurePermit.driverName,
+      validFrom: futurePermit.validFrom,
       submissionDate: '11/12/2026',
       reason: futureDetails.reason
     });
-    assert.ok(futureEmail.plainText.includes('The start date on your application was set to 20/12/2026, which is outside the permitted advance booking period.'));
+    assert.ok(futureEmail.plainText.includes('The start date on your application was set to 14/12/2026, which is outside the permitted advance booking period.'));
   });
 });

@@ -217,7 +217,7 @@ export function resolveCancellationDetails(
     daysDiff = Math.round((Date.UTC(vy, vm - 1, vd) - Date.UTC(ry, rm - 1, rd)) / 86400000);
   }
 
-  // 1. Future concession requested more than MAX_DAYS_AHEAD (6) days in advance (outside 7-day inclusive window)
+  // 1. Future concession requested more than MAX_DAYS_AHEAD (2) days in advance
   if (canonicalReason === "FUTURE" || (validFromISO && daysDiff > MAX_DAYS_AHEAD)) {
     return {
       reason: 'future',

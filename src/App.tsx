@@ -669,16 +669,14 @@ export const autoCancelDuplicates = (records: CsvPermitRecord[], options?: Backd
       existingReason === "DUPLICATE" ||
       existingReason === "FUTURE";
 
-    // Requests outside the 7-day Valid From window (past or ahead) must be cancelled as EXPIRED
-    // unless already dispatched or holding another cancellation reason
+    // Expired backdate requests (> MAX_DAYS_BACKDATED days back) must be cancelled unless already dispatched or holding another cancellation reason
     const rawRefDate = record.todayDate || record.processingDate || record.submissionDate;
     const refDate = rawRefDate ? (parseDateToISO(String(rawRefDate)) || "") : "";
     const isBackdateExpired = !isDispatchedRec && !hasProtectedReason && isPermitExpiredBackdate(record, refDate, normalizedOptions);
-    const isFutureOutsideWindow = !isDispatchedRec && !hasProtectedReason && isPermitFuture(record, normalizedOptions);
     const dateRequired = record.dateRequired || record.validFrom || "";
     const reqIsoVal = parseDateToISO(dateRequired);
     const isExpiredDate = !isDispatchedRec && !hasProtectedReason && normalizedOptions?.dispatchHistoryLoaded !== false && !getOriginalSubmissionDateISO(record) && refDate && reqIsoVal && Math.floor((new Date(reqIsoVal + "T00:00:00").getTime() - new Date(refDate + "T00:00:00").getTime()) / 86400000) <= -7;
-    const isExpired = isBackdateExpired || isFutureOutsideWindow || Boolean(isExpiredDate);
+    const isExpired = isBackdateExpired || Boolean(isExpiredDate);
 
     if (isExpired) {
       const currentCode = getCurrentCode(record);
@@ -754,7 +752,7 @@ export const autoCancelDuplicates = (records: CsvPermitRecord[], options?: Backd
           ...entry.record,
           isCancelled: true,
           status: "CANCELLED",
-          cancellationReason: entry.record.cancellationReason || ((isPermitFuture(entry.record, normalizedOptions) || isPermitExpiredBackdate(entry.record, undefined, normalizedOptions)) ? "EXPIRED" : "MANUAL"),
+          cancellationReason: entry.record.cancellationReason || (isPermitFuture(entry.record, normalizedOptions) ? "FUTURE" : isPermitExpiredBackdate(entry.record, undefined, normalizedOptions) ? "EXPIRED" : "MANUAL"),
           voucherCode: "CANCELLED",
           prePaidCode: "CANCELLED",
           preCancelVoucherCode,
@@ -855,7 +853,7 @@ export const autoCancelDuplicates = (records: CsvPermitRecord[], options?: Backd
           ...entry.record,
           isCancelled: true,
           status: "CANCELLED",
-          cancellationReason: entry.record.cancellationReason || ((isPermitFuture(entry.record, normalizedOptions) || isPermitExpiredBackdate(entry.record, undefined, normalizedOptions)) ? "EXPIRED" : "MANUAL"),
+          cancellationReason: entry.record.cancellationReason || (isPermitFuture(entry.record, normalizedOptions) ? "FUTURE" : isPermitExpiredBackdate(entry.record, undefined, normalizedOptions) ? "EXPIRED" : "MANUAL"),
           voucherCode: "CANCELLED",
           prePaidCode: "CANCELLED",
           preCancelVoucherCode,
@@ -1032,7 +1030,8 @@ export function enrichRecordsWithVouchers(
       const isExpired7Days = Boolean(!isDispatchedRec && effectiveBackdateOptions.dispatchHistoryLoaded !== false && !getOriginalSubmissionDateISO(record) && fallbackDateStr && reqIso && Math.floor((new Date(reqIso + "T00:00:00").getTime() - new Date(parseDateToISO(fallbackDateStr) + "T00:00:00").getTime()) / 86400000) <= -7);
       const determinedReason = record.cancellationReason ||
         (pre.isSilentBlocked ? "BLOCKLIST" :
-        (isBackdate || isFutureOutside || isExpired7Days) ? "EXPIRED" :
+        isFutureOutside ? "FUTURE" :
+        (isBackdate || isExpired7Days) ? "EXPIRED" :
         checkIsBlockedDuplicate(record, recordsList, recDateISO || fallbackDateStr, undefined, effectiveBackdateOptions) ? "DUPLICATE_VRM" :
         "MANUAL");
 
@@ -1245,7 +1244,8 @@ export function enrichRecordsWithVouchers(
       const isExpired7Days = Boolean(!isDispatchedRec && effectiveBackdateOptions.dispatchHistoryLoaded !== false && !getOriginalSubmissionDateISO(record) && fallbackDateStr && reqIso && Math.floor((new Date(reqIso + "T00:00:00").getTime() - new Date(normalizeDateToISO(fallbackDateStr) + "T00:00:00").getTime()) / 86400000) <= -7);
       const determinedReason = record.cancellationReason ||
         (pre.isSilentBlocked ? "BLOCKLIST" :
-        (isBackdate || isFutureOutside || isExpired7Days) ? "EXPIRED" :
+        isFutureOutside ? "FUTURE" :
+        (isBackdate || isExpired7Days) ? "EXPIRED" :
         checkIsBlockedDuplicate(record, recordsList, reqDateD || fallbackDateStr, undefined, effectiveBackdateOptions) ? "DUPLICATE_VRM" :
         "MANUAL");
 
