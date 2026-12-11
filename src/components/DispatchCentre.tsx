@@ -95,6 +95,7 @@ interface DispatchCentreProps {
   vouchersDatabase: ParsedVoucherData[];
   dispatchedKeys: string[];
   unsentKeys?: string[];
+  dispatchHistoryLoaded?: boolean;
   dispatchDates?: Record<string, string>;
   customVouchers?: Record<string, string>;
   processingDate: string;
@@ -205,7 +206,7 @@ export function computeAverageCodesPerDay({
     if (
       rec.isCancelled === true ||
       (typeof rec.status === "string" && rec.status.trim().toLowerCase().includes("cancel")) ||
-      isRecordCancelled(rec, reqDate, database)
+      isRecordCancelled(rec, reqDate, database, { dispatchedKeys: dispatchedKeysSet, unsentKeys: unsentKeysSet })
     ) {
       continue;
     }
@@ -395,6 +396,7 @@ function DispatchCentreComponent({
   vouchersDatabase, 
   dispatchedKeys, 
   unsentKeys = [], 
+  dispatchHistoryLoaded = true,
   dispatchDates,
   customVouchers,
   processingDate, 
@@ -436,6 +438,15 @@ function DispatchCentreComponent({
   const unsentKeysSet = useMemo(
     () => new Set(unsentKeys || []),
     [unsentKeys]
+  );
+
+  const backdateCheckOptions = useMemo(
+    () => ({
+      dispatchedKeys: dispatchedKeysSet,
+      unsentKeys: unsentKeysSet,
+      dispatchHistoryLoaded
+    }),
+    [dispatchedKeysSet, unsentKeysSet, dispatchHistoryLoaded]
   );
 
   useEffect(() => {
@@ -569,11 +580,11 @@ function DispatchCentreComponent({
         return;
       }
       const reqDate = getRequestedPermitDateISO(record, processingDate);
-      const isCancelled = isRecordCancelled(record, reqDate, database);
+      const isCancelled = isRecordCancelled(record, reqDate, database, backdateCheckOptions);
       map.set(record, isCancelled);
     });
     return map;
-  }, [database, processingDate]);
+  }, [database, processingDate, backdateCheckOptions]);
 
   const recordTimestampMap = useMemo(() => {
     const map = new WeakMap<object, number | null>();
@@ -670,9 +681,10 @@ function DispatchCentreComponent({
       database,
       processingDate,
       vouchersDatabase,
-      customVouchers
+      customVouchers,
+      backdateCheckOptions
     );
-  }, [baseRecords, database, processingDate, vouchersDatabase, customVouchers, blocklistVersion]);
+  }, [baseRecords, database, processingDate, vouchersDatabase, customVouchers, blocklistVersion, backdateCheckOptions]);
 
   const assignedVoucherCodesSet = useMemo(() => {
     const set = new Set<string>();
@@ -746,7 +758,7 @@ function DispatchCentreComponent({
               const reqDate = getRequestedPermitDateISO(matchingRec, processingDate);
               const isCancelled = recordCancellationMap.has(matchingRec)
                 ? recordCancellationMap.get(matchingRec)!
-                : isRecordCancelled(matchingRec, reqDate, database);
+                : isRecordCancelled(matchingRec, reqDate, database, backdateCheckOptions);
               if (isVrmSilentBlockedSync(matchingRec.vrm) || isCancelled) {
                 return;
               }
@@ -758,7 +770,7 @@ function DispatchCentreComponent({
     }
 
     return set;
-  }, [database, customVouchers, processingDate, recordCodeMap, formData?.replacementCode, formData?.originalVoucherCode]);
+  }, [database, customVouchers, processingDate, recordCodeMap, formData?.replacementCode, formData?.originalVoucherCode, backdateCheckOptions, recordCancellationMap]);
 
   const activeRecord = useMemo<CsvPermitRecord | null>(() => {
     if (selectedRowRecord) {
@@ -1228,8 +1240,8 @@ function DispatchCentreComponent({
       }
     }
     const reqDate = getRequestedPermitDateISO(record, processingDate);
-    return isRecordCancelled(record, reqDate, database);
-  }, [recordCancellationMap, processingDate, database]);
+    return isRecordCancelled(record, reqDate, database, backdateCheckOptions);
+  }, [recordCancellationMap, processingDate, database, backdateCheckOptions]);
 
   const getStatusStr = useCallback((record: CsvPermitRecord, idx?: number) => {
     if (!record) return "PENDING";

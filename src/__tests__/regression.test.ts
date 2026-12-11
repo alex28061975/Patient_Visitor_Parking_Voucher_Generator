@@ -290,24 +290,24 @@ describe('ParkPass Concessions Regression Test Suite', () => {
   });
 
   // =========================================================================
-  // TEST 6 — Future-date cancellation (requested date 2+ days ahead)
+  // TEST 6 — Future-date cancellation (requested date 7+ days ahead, outside 7-day window)
   // Expected: canonical category 'future'
   // =========================================================================
-  it('TEST 6: A permit requested 2+ days in advance resolves to future cancellation category', () => {
+  it('TEST 6: A permit requested 7+ days in advance resolves to future cancellation category', () => {
     const futureRecord: CsvPermitRecord = {
       id: '2001',
       formId: '2001',
       vrm: 'FU26TUE',
       driverName: 'Future Tester',
-      validFrom: '28/09/2026',
-      dateRequired: '28/09/2026',
+      validFrom: '02/10/2026',
+      dateRequired: '02/10/2026',
       hospital: 'Whipps Cross Hospital',
       ward: 'Maternity',
       todayDate: '25/09/2026'
     };
 
     const details = resolveCancellationDetails(futureRecord, [], '25/09/2026');
-    assert.equal(details.reason, 'future', 'Permit requested 3 days ahead must resolve to future category');
+    assert.equal(details.reason, 'future', 'Permit requested 7 days ahead (8 days inclusive) must resolve to future category');
 
     const email = getCancellationEmailContent({
       vrm: futureRecord.vrm,
@@ -321,42 +321,42 @@ describe('ParkPass Concessions Regression Test Suite', () => {
   });
 
   // =========================================================================
-  // TEST 6b — Future start date window up to MAX_DAYS_AHEAD (2 days ahead)
+  // TEST 6b — 7-day inclusive Valid From window (counting start date as day 1)
   // Acceptance tests for submission on 08/10/2026:
-  // - Start 09/10/2026 (1 day ahead): Valid / not outside valid window
-  // - Start 10/10/2026 (2 days ahead): Valid / not outside valid window
-  // - Start 11/10/2026 (3 days ahead): Outside valid window (beyond limit)
-  // - Start 12/10/2026 (4 days ahead): Outside valid window (beyond limit)
+  // - Start 02/10/2026 (6 days back, 7 days inclusive): Valid / within window
+  // - Start 01/10/2026 (7 days back, 8 days inclusive): Outside valid window
+  // - Start 14/10/2026 (6 days ahead, 7 days inclusive): Valid / within window
+  // - Start 15/10/2026 (7 days ahead, 8 days inclusive): Outside valid window
   // =========================================================================
-  it('TEST 6b: Concessions up to 2 days ahead are within valid window; 3+ days ahead are outside window', () => {
+  it('TEST 6b: Concessions within 7 days inclusive (back or ahead) are valid; 8+ days inclusive are outside window', () => {
     const submissionDate = '08/10/2026';
 
-    // 1 day ahead (09/10/2026): within window (not outside)
+    // 6 days back (02/10/2026, 7 days inclusive): within window
     assert.equal(
-      isDateRequiredOutsideValidWindow('09/10/2026', submissionDate),
+      isDateRequiredOutsideValidWindow('02/10/2026', submissionDate),
       false,
-      'Start 09/10/2026 (1 day ahead) must be within valid window'
+      'Start 02/10/2026 (7 days inclusive back) must be within valid window'
     );
 
-    // 2 days ahead (10/10/2026): within window (not outside)
+    // 7 days back (01/10/2026, 8 days inclusive): outside window
     assert.equal(
-      isDateRequiredOutsideValidWindow('10/10/2026', submissionDate),
+      isDateRequiredOutsideValidWindow('01/10/2026', submissionDate),
+      true,
+      'Start 01/10/2026 (8 days inclusive back) must be outside valid window'
+    );
+
+    // 6 days ahead (14/10/2026, 7 days inclusive): within window
+    assert.equal(
+      isDateRequiredOutsideValidWindow('14/10/2026', submissionDate),
       false,
-      'Start 10/10/2026 (2 days ahead) must be within valid window'
+      'Start 14/10/2026 (7 days inclusive ahead) must be within valid window'
     );
 
-    // 3 days ahead (11/10/2026): outside valid window (cancelled / beyond limit)
+    // 7 days ahead (15/10/2026, 8 days inclusive): outside window
     assert.equal(
-      isDateRequiredOutsideValidWindow('11/10/2026', submissionDate),
+      isDateRequiredOutsideValidWindow('15/10/2026', submissionDate),
       true,
-      'Start 11/10/2026 (3 days ahead) must be outside valid window'
-    );
-
-    // 4 days ahead (12/10/2026): outside valid window (cancelled / beyond limit)
-    assert.equal(
-      isDateRequiredOutsideValidWindow('12/10/2026', submissionDate),
-      true,
-      'Start 12/10/2026 (4 days ahead) must be outside valid window'
+      'Start 15/10/2026 (8 days inclusive ahead) must be outside valid window'
     );
   });
 
@@ -366,50 +366,50 @@ describe('ParkPass Concessions Regression Test Suite', () => {
   it('TEST 6c: Future-date cancellation resolves reason and exact email text with 08/10/2026 submission', () => {
     const submissionDate = '08/10/2026';
 
-    // 10/10/2026 (2 days ahead) is NOT cancelled as future
+    // 14/10/2026 (6 days ahead, 7 days inclusive) is NOT cancelled as future
     const withinWindowRec: CsvPermitRecord = {
       id: '2010',
       formId: '2010',
       vrm: 'AB12CDE',
       driverName: 'Test Driver',
-      validFrom: '10/10/2026',
-      dateRequired: '10/10/2026',
+      validFrom: '14/10/2026',
+      dateRequired: '14/10/2026',
       hospital: 'Whipps Cross Hospital',
       ward: 'Maternity',
       submissionDate
     };
-    assert.equal(isDateRequiredOutsideValidWindow('10/10/2026', submissionDate), false);
+    assert.equal(isDateRequiredOutsideValidWindow('14/10/2026', submissionDate), false);
     const withinDetails = resolveCancellationDetails(withinWindowRec, [], submissionDate);
     assert.notEqual(withinDetails.reason, 'future');
 
-    // 11/10/2026 (3 days ahead) resolves to 'future'
-    const futureRec11: CsvPermitRecord = {
+    // 15/10/2026 (7 days ahead, 8 days inclusive) resolves to 'future'
+    const futureRec15: CsvPermitRecord = {
       id: '2011',
       formId: '2011',
       vrm: 'AB12CDE',
       driverName: 'Test Driver',
-      validFrom: '11/10/2026',
-      dateRequired: '11/10/2026',
+      validFrom: '15/10/2026',
+      dateRequired: '15/10/2026',
       hospital: 'Whipps Cross Hospital',
       ward: 'Maternity',
       submissionDate
     };
-    const details11 = resolveCancellationDetails(futureRec11, [], submissionDate);
-    assert.equal(details11.reason, 'future');
+    const details15 = resolveCancellationDetails(futureRec15, [], submissionDate);
+    assert.equal(details15.reason, 'future');
 
-    const email11 = getCancellationEmailContent({
-      vrm: futureRec11.vrm,
-      driverName: futureRec11.driverName,
-      validFrom: futureRec11.validFrom,
-      submissionDate: futureRec11.submissionDate,
-      reason: details11.reason
+    const email15 = getCancellationEmailContent({
+      vrm: futureRec15.vrm,
+      driverName: futureRec15.driverName,
+      validFrom: futureRec15.validFrom,
+      submissionDate: futureRec15.submissionDate,
+      reason: details15.reason
     });
-    assert.equal(email11.subject, 'Cancelled: Parking Concession – AB12CDE');
-    const expectedBody11 = `Dear Test Driver,
+    assert.equal(email15.subject, 'Cancelled: Parking Concession – AB12CDE');
+    const expectedBody15 = `Dear Test Driver,
 
 We have received your parking concession request for vehicle AB12CDE.
 
-The start date on your application was set to 11/10/2026, which is outside the permitted advance booking period. To prevent an invalid concession from being issued and to reduce the risk of a Parking Charge Notice (PCN), this request has been cancelled.
+The start date on your application was set to 15/10/2026, which is outside the permitted advance booking period. To prevent an invalid concession from being issued and to reduce the risk of a Parking Charge Notice (PCN), this request has been cancelled.
 
 If you still require parking, please contact your ward or department to submit a new concession request with the correct start date.
 
@@ -418,32 +418,32 @@ If you have any queries, please contact: parkingadminbh.bartshealth@nhs.net
 Kind regards,
 Car Parking Services Team
 Barts Health NHS Trust`;
-    assert.equal(email11.plainText, expectedBody11);
-    assert.match(email11.htmlText, /<strong>AB12CDE<\/strong>/);
-    assert.match(email11.htmlText, /<a href="mailto:parkingadminbh\.bartshealth@nhs\.net"/);
+    assert.equal(email15.plainText, expectedBody15);
+    assert.match(email15.htmlText, /<strong>AB12CDE<\/strong>/);
+    assert.match(email15.htmlText, /<a href="mailto:parkingadminbh\.bartshealth@nhs\.net"/);
 
-    // 12/10/2026 (4 days ahead) also resolves to 'future'
-    const futureRec12: CsvPermitRecord = {
+    // 17/10/2026 (9 days ahead, 10 days inclusive) also resolves to 'future'
+    const futureRec17: CsvPermitRecord = {
       id: '2012',
       formId: '2012',
       vrm: 'AB12CDE',
       driverName: 'Test Driver',
-      validFrom: '12/10/2026',
-      dateRequired: '12/10/2026',
+      validFrom: '17/10/2026',
+      dateRequired: '17/10/2026',
       hospital: 'Whipps Cross Hospital',
       ward: 'Maternity',
       submissionDate
     };
-    const details12 = resolveCancellationDetails(futureRec12, [], submissionDate);
-    assert.equal(details12.reason, 'future');
-    const email12 = getCancellationEmailContent({
-      vrm: futureRec12.vrm,
-      driverName: futureRec12.driverName,
-      validFrom: futureRec12.validFrom,
-      submissionDate: futureRec12.submissionDate,
-      reason: details12.reason
+    const details17 = resolveCancellationDetails(futureRec17, [], submissionDate);
+    assert.equal(details17.reason, 'future');
+    const email17 = getCancellationEmailContent({
+      vrm: futureRec17.vrm,
+      driverName: futureRec17.driverName,
+      validFrom: futureRec17.validFrom,
+      submissionDate: futureRec17.submissionDate,
+      reason: details17.reason
     });
-    assert.match(email12.plainText, /The start date on your application was set to 12\/10\/2026, which is outside the permitted advance booking period\./);
+    assert.match(email17.plainText, /The start date on your application was set to 17\/10\/2026, which is outside the permitted advance booking period\./);
   });
 
   // =========================================================================
@@ -1823,8 +1823,8 @@ CON_ERR_2,,`;
     assert.notEqual(findRec('2353')?.cancellationReason, 'DUPLICATE_VRM');
   });
 
-  it('TEST 33: #2330 with unpopulated cancellationReason (NULL in Supabase) submitted 24/10 for 27/10 remains FUTURE regardless of current date (24/10, 25/10, 26/10, 27/10) and does not block #2353', () => {
-    const dates = ['24/10/2026', '25/10/2026', '26/10/2026', '27/10/2026'];
+  it('TEST 33: #2330 with unpopulated cancellationReason (NULL in Supabase) submitted 24/10 for 31/10 (outside 7-day window) remains CANCELLED/EXPIRED regardless of current date and does not block #2353', () => {
+    const dates = ['24/10/2026', '25/10/2026', '26/10/2026', '27/10/2026', '31/10/2026'];
 
     for (const todayStr of dates) {
       const r2330Unpopulated = makePermit({
@@ -1833,10 +1833,10 @@ CON_ERR_2,,`;
         startTime: '24/10/2026 16:44:10',
         todayDate: todayStr,
         vrm: 'MF12YCO',
-        validFrom: '27/10/2026',
-        validTo: '02/11/2026',
-        dateRequired: '27/10/2026',
-        dateExpiry: '02/11/2026',
+        validFrom: '31/10/2026',
+        validTo: '06/11/2026',
+        dateRequired: '31/10/2026',
+        dateExpiry: '06/11/2026',
         status: 'ACTIVE',
         voucherCode: '-'
       });
@@ -1858,9 +1858,9 @@ CON_ERR_2,,`;
       const findRec = (id: string) => reconciled.find(r => r.formId === id || r.id === id);
 
       assert.equal(findRec('2330')?.status, 'CANCELLED', `#2330 must be CANCELLED on ${todayStr}`);
-      assert.equal(findRec('2330')?.cancellationReason, 'FUTURE', `#2330 cancellationReason must be FUTURE on ${todayStr}`);
+      assert.equal(findRec('2330')?.cancellationReason, 'EXPIRED', `#2330 cancellationReason must be EXPIRED on ${todayStr}`);
       assert.equal(findRec('2353')?.status, 'ACTIVE', `#2353 must be ACTIVE on ${todayStr}`);
-      assert.equal(findRec('2353')?.isCancelled, false);
+      assert.equal(Boolean(findRec('2353')?.isCancelled), false);
     }
   });
 

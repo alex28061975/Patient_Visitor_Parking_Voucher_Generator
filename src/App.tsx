@@ -29,7 +29,7 @@ import {
 // CSV Database Imports
 import { INITIAL_DEMO_CSV } from "./data/defaultCsv";
 import { isVrmSilentBlockedSync, isVrmBlocked, hydrateBlocklistFromServer } from "./lib/blocklist";
-import { CsvPermitRecord, parsePermitCsv, parseDateToISO, addDays, formatPhoneNumber, ParsedVoucherData, addDaysSafe, parseDateRange, getDatesInRange, cleanVoucherCodeValue, exportToExcel, isVoucherCodeMatch, sortRecordsByFormIdDesc, getMatchingPermits, isDateRequiredOutsideValidWindow, isPermitExpiredBackdate, getTodayISO, checkIsBlockedDuplicate, parseFullDateTimeMs, normalizeVouchersList, isRecordCancelled, getRequestedPermitDateISO, isVoucherExactPeriodEligible, isVoucherAvailableStatus, isVoucherVrmCompatible, clearDuplicateCheckCache, extractRecordSubmissionTimeMs, extractRecordNumericFormId, isPermitFuture } from "./utils/csvParser";
+import { CsvPermitRecord, parsePermitCsv, parseDateToISO, addDays, formatPhoneNumber, ParsedVoucherData, addDaysSafe, parseDateRange, getDatesInRange, cleanVoucherCodeValue, exportToExcel, isVoucherCodeMatch, sortRecordsByFormIdDesc, getMatchingPermits, isDateRequiredOutsideValidWindow, isPermitExpiredBackdate, getTodayISO, checkIsBlockedDuplicate, parseFullDateTimeMs, normalizeVouchersList, isRecordCancelled, getRequestedPermitDateISO, isVoucherExactPeriodEligible, isVoucherAvailableStatus, isVoucherVrmCompatible, clearDuplicateCheckCache, extractRecordSubmissionTimeMs, extractRecordNumericFormId, isPermitFuture, isRecordDispatchedForBackdate, getOriginalSubmissionDateISO, type BackdateCheckOptions } from "./utils/csvParser";
 // ⭐ FIX: Import canonical voucher validation helper
 import { isVoucherForPermitDateRange, validateManualVoucherChange, getVoucherValidFromISO, getVoucherValidToISO, normalizeDateToISO, addDaysISO } from "./utils/voucherValidation";
 import { reconcileVoucherUpload } from "./utils/voucherReconcile";
@@ -48,6 +48,10 @@ import {
   syncVouchersToSupabase, 
   fetchDispatchedFromSupabase, 
   syncDispatchedToSupabase, 
+  syncReplacementSentToSupabase,
+  deleteReplacementSentFromSupabase,
+  getReplacementSentDispatchKey,
+  extractReplacementSentRecordKeys,
   bulkSyncDispatchedToSupabase,
   deleteDispatchedFromSupabase,
   deleteDispatchedKeysFromSupabase,
@@ -75,6 +79,120 @@ export interface DispatchStateSnapshot {
   dispatchDates: Record<string, string>;
   dispatchBy: Record<string, string>;
   unsentKeys: string[];
+}
+
+function pickLatestIsoTimestamp(a?: string | null, b?: string | null): string | undefined {
+  const cleanA = typeof a === "string" ? a.trim() : "";
+  const cleanB = typeof b === "string" ? b.trim() : "";
+  if (!cleanA && !cleanB) return undefined;
+  if (!cleanA) return cleanB;
+  if (!cleanB) return cleanA;
+  const msA = Date.parse(cleanA);
+  const msB = Date.parse(cleanB);
+  if (!isNaN(msA) && !isNaN(msB)) {
+    return msB > msA ? cleanB : cleanA;
+  }
+  if (!isNaN(msB)) return cleanB;
+  return cleanA;
+}
+
+export function mergeReplacementTimestampsIntoPermits(
+  permits: CsvPermitRecord[],
+  replacementSentAtByKey?: Record<string, string> | null
+): CsvPermitRecord[] {
+  if (!Array.isArray(permits) || permits.length === 0) return permits;
+  if (!replacementSentAtByKey || Object.keys(replacementSentAtByKey).length === 0) return permits;
+
+  let anyChanged = false;
+  const merged = permits.map((permit) => {
+    if (!permit) return permit;
+    const candidateKeys = extractReplacementSentRecordKeys(permit);
+    const pk = getRecordPrimaryKey(permit);
+    if (pk && !candidateKeys.includes(pk)) candidateKeys.push(pk);
+
+    let syncedTs: string | undefined = undefined;
+    for (const key of candidateKeys) {
+      const ts = replacementSentAtByKey[key];
+      if (ts) {
+        syncedTs = pickLatestIsoTimestamp(syncedTs, ts);
+      }
+    }
+
+    if (!syncedTs) return permit;
+    const bestTs = pickLatestIsoTimestamp(permit.replacementSentAt, syncedTs);
+    if (bestTs && bestTs !== permit.replacementSentAt) {
+      anyChanged = true;
+      return {
+        ...permit,
+        replacementSentAt: bestTs
+      };
+    }
+    return permit;
+  });
+
+  if (!anyChanged) return permits;
+  const result = merged as CsvPermitRecord[] & { totalCount?: number };
+  if (typeof (permits as { totalCount?: number }).totalCount === "number") {
+    result.totalCount = (permits as { totalCount?: number }).totalCount;
+  }
+  return result;
+}
+
+export function mergeSyncedReplacementEmailTracking(
+  currentTracking: Record<string, EmailTrackingInfo>,
+  permits: CsvPermitRecord[],
+  replacementSentAtByKey?: Record<string, string> | null,
+  pruneMissingSyncedKeys: boolean = false
+): Record<string, EmailTrackingInfo> {
+  const base = currentTracking || {};
+  let next: Record<string, EmailTrackingInfo> | null = null;
+  const activeSyncedKeys = new Set<string>();
+
+  const upsertKeyTimestamp = (key: string, ts?: string) => {
+    const cleanKey = String(key || "").trim();
+    const cleanTs = typeof ts === "string" ? ts.trim() : "";
+    if (!cleanKey || !cleanTs) return;
+    activeSyncedKeys.add(cleanKey);
+    const current = (next || base)[cleanKey];
+    const currentSentAt = current?.status === "SENT" ? current.sentAt : undefined;
+    const latest = pickLatestIsoTimestamp(currentSentAt, cleanTs);
+    if (latest && (current?.status !== "SENT" || latest !== currentSentAt)) {
+      if (!next) next = { ...base };
+      next[cleanKey] = {
+        ...current,
+        status: "SENT",
+        sentAt: latest,
+        trackingId: current?.trackingId || "supabase_sync"
+      };
+    }
+  };
+
+  if (replacementSentAtByKey) {
+    for (const [k, ts] of Object.entries(replacementSentAtByKey)) {
+      upsertKeyTimestamp(k, ts);
+    }
+  }
+
+  for (const permit of permits || []) {
+    if (!permit || !permit.replacementSentAt) continue;
+    const keys = extractReplacementSentRecordKeys(permit);
+    const pk = getRecordPrimaryKey(permit);
+    if (pk && !keys.includes(pk)) keys.push(pk);
+    for (const k of keys) {
+      upsertKeyTimestamp(k, permit.replacementSentAt);
+    }
+  }
+
+  if (pruneMissingSyncedKeys) {
+    for (const [k, info] of Object.entries(next || base)) {
+      if (info?.trackingId === "supabase_sync" && !activeSyncedKeys.has(k)) {
+        if (!next) next = { ...base };
+        delete next[k];
+      }
+    }
+  }
+
+  return next || base;
 }
 
 export interface ReplacementResendDeps {
@@ -467,6 +585,9 @@ function toTitleCase(str: string): string {
 let lastInputRef: CsvPermitRecord[] | null = null;
 let lastOutputRef: CsvPermitRecord[] | null = null;
 let lastSig = "";
+let lastAutoCancelLoaded: boolean | undefined = undefined;
+let lastAutoCancelDispatchedRef: string[] | Set<string> | undefined = undefined;
+let lastAutoCancelUnsentRef: string[] | Set<string> | undefined = undefined;
 
 export const getCurrentCode = (r: CsvPermitRecord): string | undefined => {
   const c = r.replacementCode || r.voucherCode || r.prePaidCode || "";
@@ -492,11 +613,18 @@ export const getPreservedVoucher = (r: CsvPermitRecord): string | undefined => {
 };
 
 // ⭐ Auto-Cancel Duplicates - GROUP BY VRM ONLY, earliest submission timestamp wins
-export const autoCancelDuplicates = (records: CsvPermitRecord[]): CsvPermitRecord[] => {
+export const autoCancelDuplicates = (records: CsvPermitRecord[], options?: BackdateCheckOptions): CsvPermitRecord[] => {
   if (!records || records.length === 0) return records;
 
   const sig = `${records.length}_${records[0]?.id || records[0]?.formId}_${records[records.length - 1]?.id || records[records.length - 1]?.formId}_${records[0]?.status}_${records[records.length - 1]?.status}`;
-  if (records === lastInputRef && sig === lastSig && lastOutputRef) {
+  if (
+    records === lastInputRef &&
+    sig === lastSig &&
+    options?.dispatchHistoryLoaded === lastAutoCancelLoaded &&
+    options?.dispatchedKeys === lastAutoCancelDispatchedRef &&
+    options?.unsentKeys === lastAutoCancelUnsentRef &&
+    lastOutputRef
+  ) {
     return lastOutputRef;
   }
 
@@ -522,16 +650,25 @@ export const autoCancelDuplicates = (records: CsvPermitRecord[]): CsvPermitRecor
       return;
     }
 
+    const isDispatchedRec = isRecordDispatchedForBackdate(record, options);
+    const existingReason = String(record.cancellationReason || "").trim().toUpperCase();
+    const hasProtectedReason =
+      existingReason === "MANUAL" ||
+      existingReason === "BLOCKLIST" ||
+      existingReason === "DUPLICATE_VRM" ||
+      existingReason === "DUPLICATE" ||
+      existingReason === "FUTURE";
 
-
-    // Expired requests backdated by 7+ days or 7+ days past the applicable reference date must be cancelled
+    // Requests outside the 7-day Valid From window (past or ahead) must be cancelled as EXPIRED
+    // unless already dispatched or holding another cancellation reason
     const rawRefDate = record.todayDate || record.processingDate || record.submissionDate;
     const refDate = rawRefDate ? (parseDateToISO(String(rawRefDate)) || "") : "";
-    const isBackdateExpired = isPermitExpiredBackdate(record, refDate);
+    const isBackdateExpired = !isDispatchedRec && !hasProtectedReason && isPermitExpiredBackdate(record, refDate, options);
+    const isFutureOutsideWindow = !isDispatchedRec && !hasProtectedReason && isPermitFuture(record, options);
     const dateRequired = record.dateRequired || record.validFrom || "";
     const reqIsoVal = parseDateToISO(dateRequired);
-    const isExpiredDate = refDate && reqIsoVal && Math.floor((new Date(reqIsoVal + "T00:00:00").getTime() - new Date(refDate + "T00:00:00").getTime()) / 86400000) <= -7;
-    const isExpired = isBackdateExpired || Boolean(isExpiredDate) || (record.cancellationReason === "EXPIRED" && (!record.vrm || record.vrm === "PENDING" || record.vrm === "-"));
+    const isExpiredDate = !isDispatchedRec && !hasProtectedReason && options?.dispatchHistoryLoaded !== false && !getOriginalSubmissionDateISO(record) && refDate && reqIsoVal && Math.floor((new Date(reqIsoVal + "T00:00:00").getTime() - new Date(refDate + "T00:00:00").getTime()) / 86400000) <= -7;
+    const isExpired = isBackdateExpired || isFutureOutsideWindow || Boolean(isExpiredDate);
 
     if (isExpired) {
       const currentCode = getCurrentCode(record);
@@ -542,7 +679,7 @@ export const autoCancelDuplicates = (records: CsvPermitRecord[]): CsvPermitRecor
         ...record,
         isCancelled: true,
         status: "CANCELLED",
-        cancellationReason: "EXPIRED",
+        cancellationReason: record.cancellationReason || "EXPIRED",
         voucherCode: "CANCELLED",
         prePaidCode: "CANCELLED",
         preCancelVoucherCode,
@@ -569,15 +706,19 @@ export const autoCancelDuplicates = (records: CsvPermitRecord[]): CsvPermitRecor
   const isGenuinelyCancelled = (r: CsvPermitRecord): boolean => {
     if (r.cancellationReason === "MANUAL") return true;
     if (r.cancellationReason === "BLOCKLIST") return true;
-    if (r.cancellationReason === "FUTURE" || isPermitFuture(r)) return true;
     if (isVrmSilentBlockedSync(r.vrm) || String(r.status || "").trim().toUpperCase() === "BLOCKED") return true;
+
+    const isDispatchedRec = isRecordDispatchedForBackdate(r, options);
+    if (isDispatchedRec) return false;
+    if (r.cancellationReason === "FUTURE" || isPermitFuture(r, options)) return true;
+    if (r.cancellationReason === "EXPIRED") return true;
 
     const rawRefDate = r.todayDate || r.processingDate || r.submissionDate;
     const refDate = rawRefDate ? (parseDateToISO(String(rawRefDate)) || "") : "";
-    if (isPermitExpiredBackdate(r, refDate)) return true;
+    if (isPermitExpiredBackdate(r, refDate, options)) return true;
     const dateRequired = r.dateRequired || r.validFrom || "";
     const reqIsoVal = parseDateToISO(dateRequired);
-    if (refDate && reqIsoVal && Math.floor((new Date(reqIsoVal + "T00:00:00").getTime() - new Date(refDate + "T00:00:00").getTime()) / 86400000) <= -7) return true;
+    if (options?.dispatchHistoryLoaded !== false && !getOriginalSubmissionDateISO(r) && refDate && reqIsoVal && Math.floor((new Date(reqIsoVal + "T00:00:00").getTime() - new Date(refDate + "T00:00:00").getTime()) / 86400000) <= -7) return true;
 
     return false;
   };
@@ -603,7 +744,7 @@ export const autoCancelDuplicates = (records: CsvPermitRecord[]): CsvPermitRecor
           ...entry.record,
           isCancelled: true,
           status: "CANCELLED",
-          cancellationReason: entry.record.cancellationReason || (isPermitFuture(entry.record) ? "FUTURE" : (isPermitExpiredBackdate(entry.record) ? "EXPIRED" : "MANUAL")),
+          cancellationReason: entry.record.cancellationReason || ((isPermitFuture(entry.record, options) || isPermitExpiredBackdate(entry.record, undefined, options)) ? "EXPIRED" : "MANUAL"),
           voucherCode: "CANCELLED",
           prePaidCode: "CANCELLED",
           preCancelVoucherCode,
@@ -704,7 +845,7 @@ export const autoCancelDuplicates = (records: CsvPermitRecord[]): CsvPermitRecor
           ...entry.record,
           isCancelled: true,
           status: "CANCELLED",
-          cancellationReason: entry.record.cancellationReason || (isPermitFuture(entry.record) ? "FUTURE" : (isPermitExpiredBackdate(entry.record) ? "EXPIRED" : "MANUAL")),
+          cancellationReason: entry.record.cancellationReason || ((isPermitFuture(entry.record, options) || isPermitExpiredBackdate(entry.record, undefined, options)) ? "EXPIRED" : "MANUAL"),
           voucherCode: "CANCELLED",
           prePaidCode: "CANCELLED",
           preCancelVoucherCode,
@@ -736,6 +877,9 @@ export const autoCancelDuplicates = (records: CsvPermitRecord[]): CsvPermitRecor
 
   lastInputRef = records;
   lastSig = sig;
+  lastAutoCancelLoaded = options?.dispatchHistoryLoaded;
+  lastAutoCancelDispatchedRef = options?.dispatchedKeys;
+  lastAutoCancelUnsentRef = options?.unsentKeys;
   lastOutputRef = results;
   return results;
 };
@@ -747,8 +891,14 @@ export function enrichRecordsWithVouchers(
   customVouchersMap: Record<string, string> = {},
   fallbackDateStr: string = "",
   dispatchedKeys: string[] = [],
-  unsentKeys: string[] = []
+  unsentKeys: string[] = [],
+  backdateOptions?: BackdateCheckOptions
 ): CsvPermitRecord[] {
+  const effectiveBackdateOptions: BackdateCheckOptions = {
+    dispatchedKeys: backdateOptions?.dispatchedKeys ?? dispatchedKeys,
+    unsentKeys: backdateOptions?.unsentKeys ?? unsentKeys,
+    dispatchHistoryLoaded: backdateOptions?.dispatchHistoryLoaded,
+  };
   const assignedGlobally = new Set<string>();
   const codeReservedByRecordIds = new Map<string, Set<string>>();
   const assignedPerCustomer = new Map<string, Set<string>>();
@@ -812,9 +962,10 @@ export function enrichRecordsWithVouchers(
       rec.voucherCode === "CANCELLED" ||
       rec.prePaidCode === "CANCELLED" ||
       rec.voucherCodesText === "CANCELLED" ||
-      isRecordCancelled(rec, recDateISO || fallbackDateStr, recordsList) ||
-      isPermitExpiredBackdate(rec, recDateISO || fallbackDateStr);
-    const wasSent = rec.status === 'SENT' || rec.status === 'sent' || rec.isDispatched === true || rec.emailSent === true || dispatchedKeys.includes(String(rec.formId || rec.id));
+      isRecordCancelled(rec, recDateISO || fallbackDateStr, recordsList, effectiveBackdateOptions) ||
+      isPermitExpiredBackdate(rec, recDateISO || fallbackDateStr, effectiveBackdateOptions) ||
+      isPermitFuture(rec, effectiveBackdateOptions);
+    const wasSent = rec.status === 'SENT' || rec.status === 'sent' || rec.isDispatched === true || rec.emailSent === true || isRecordDispatchedForBackdate(rec, effectiveBackdateOptions);
     const shouldReserveOriginal = !isCancelledRec || wasSent;
 
     if (shouldReserveOriginal && rec.originalVoucherCode && rec.originalVoucherCode !== "-" && rec.originalVoucherCode !== "CANCELLED") {
@@ -831,14 +982,16 @@ export function enrichRecordsWithVouchers(
     const keyWithDate = recDateISO ? `${cleanVrm}_${recDateISO}` : cleanVrm;
     const hasOriginalVoucher = false;
 
-    if (isRecordCancelled(record, recDateISO || fallbackDateStr, recordsList) || isPermitExpiredBackdate(record, recDateISO || fallbackDateStr)) {
-      const isBackdate = isPermitExpiredBackdate(record, recDateISO || fallbackDateStr);
+    if (isRecordCancelled(record, recDateISO || fallbackDateStr, recordsList, effectiveBackdateOptions) || isPermitExpiredBackdate(record, recDateISO || fallbackDateStr, effectiveBackdateOptions) || isPermitFuture(record, effectiveBackdateOptions)) {
+      const isDispatchedRec = isRecordDispatchedForBackdate(record, effectiveBackdateOptions);
+      const isBackdate = !isDispatchedRec && isPermitExpiredBackdate(record, recDateISO || fallbackDateStr, effectiveBackdateOptions);
+      const isFutureOutside = !isDispatchedRec && isPermitFuture(record, effectiveBackdateOptions);
       const reqIso = parseDateToISO(record.dateRequired || record.validFrom || "");
-      const isExpired7Days = Boolean(fallbackDateStr && reqIso && Math.floor((new Date(reqIso + "T00:00:00").getTime() - new Date(parseDateToISO(fallbackDateStr) + "T00:00:00").getTime()) / 86400000) <= -7);
+      const isExpired7Days = Boolean(!isDispatchedRec && effectiveBackdateOptions.dispatchHistoryLoaded !== false && !getOriginalSubmissionDateISO(record) && fallbackDateStr && reqIso && Math.floor((new Date(reqIso + "T00:00:00").getTime() - new Date(parseDateToISO(fallbackDateStr) + "T00:00:00").getTime()) / 86400000) <= -7);
       const determinedReason = record.cancellationReason ||
         (isVrmSilentBlockedSync(record.vrm) ? "BLOCKLIST" :
-        (isBackdate || isExpired7Days) ? "EXPIRED" :
-        checkIsBlockedDuplicate(record, recordsList, recDateISO || fallbackDateStr) ? "DUPLICATE_VRM" :
+        (isBackdate || isFutureOutside || isExpired7Days) ? "EXPIRED" :
+        checkIsBlockedDuplicate(record, recordsList, recDateISO || fallbackDateStr, undefined, effectiveBackdateOptions) ? "DUPLICATE_VRM" :
         "MANUAL");
 
       return {
@@ -962,8 +1115,9 @@ export function enrichRecordsWithVouchers(
     if (
       isVrmSilentBlockedSync(record.vrm) ||
       record.isCancelled === true ||
-      isRecordCancelled(record, reqIso || fallbackDateStr, recordsList) ||
-      isPermitExpiredBackdate(record, reqIso || fallbackDateStr)
+      isRecordCancelled(record, reqIso || fallbackDateStr, recordsList, effectiveBackdateOptions) ||
+      isPermitExpiredBackdate(record, reqIso || fallbackDateStr, effectiveBackdateOptions) ||
+      isPermitFuture(record, effectiveBackdateOptions)
     ) {
       return;
     }
@@ -1045,14 +1199,16 @@ export function enrichRecordsWithVouchers(
       return;
     }
 
-    if (record.isCancelled === true || String(record.status || "").trim().toUpperCase() === "CANCELLED" || isRecordCancelled(record, reqDateD || fallbackDateStr, recordsList) || isPermitExpiredBackdate(record, reqDateD || fallbackDateStr)) {
-      const isBackdate = isPermitExpiredBackdate(record, reqDateD || fallbackDateStr);
+    if (record.isCancelled === true || String(record.status || "").trim().toUpperCase() === "CANCELLED" || isRecordCancelled(record, reqDateD || fallbackDateStr, recordsList, effectiveBackdateOptions) || isPermitExpiredBackdate(record, reqDateD || fallbackDateStr, effectiveBackdateOptions) || isPermitFuture(record, effectiveBackdateOptions)) {
+      const isDispatchedRec = isRecordDispatchedForBackdate(record, effectiveBackdateOptions);
+      const isBackdate = !isDispatchedRec && isPermitExpiredBackdate(record, reqDateD || fallbackDateStr, effectiveBackdateOptions);
+      const isFutureOutside = !isDispatchedRec && isPermitFuture(record, effectiveBackdateOptions);
       const reqIso = normalizeDateToISO(record.dateRequired || record.validFrom || "");
-      const isExpired7Days = Boolean(fallbackDateStr && reqIso && Math.floor((new Date(reqIso + "T00:00:00").getTime() - new Date(normalizeDateToISO(fallbackDateStr) + "T00:00:00").getTime()) / 86400000) <= -7);
+      const isExpired7Days = Boolean(!isDispatchedRec && effectiveBackdateOptions.dispatchHistoryLoaded !== false && !getOriginalSubmissionDateISO(record) && fallbackDateStr && reqIso && Math.floor((new Date(reqIso + "T00:00:00").getTime() - new Date(normalizeDateToISO(fallbackDateStr) + "T00:00:00").getTime()) / 86400000) <= -7);
       const determinedReason = record.cancellationReason ||
         (isVrmSilentBlockedSync(record.vrm) ? "BLOCKLIST" :
-        (isBackdate || isExpired7Days) ? "EXPIRED" :
-        checkIsBlockedDuplicate(record, recordsList, reqDateD || fallbackDateStr) ? "DUPLICATE_VRM" :
+        (isBackdate || isFutureOutside || isExpired7Days) ? "EXPIRED" :
+        checkIsBlockedDuplicate(record, recordsList, reqDateD || fallbackDateStr, undefined, effectiveBackdateOptions) ? "DUPLICATE_VRM" :
         "MANUAL");
 
       enrichedByIndex.set(index, {
@@ -1180,6 +1336,7 @@ interface HiddenPermitCardEngineProps {
   vouchersDatabase: ParsedVoucherData[];
   dispatchedKeys: string[];
   unsentKeys: string[];
+  dispatchHistoryLoaded?: boolean;
   dispatchBy: Record<string, string>;
   emailTracking?: Record<string, EmailTrackingInfo>;
   markAsDispatched: (vrm?: string, email?: string, record?: CsvPermitRecord) => Promise<boolean>;
@@ -1195,6 +1352,7 @@ const areHiddenPermitCardEnginePropsEqual = (
   if (prevProps.cardRef !== nextProps.cardRef) return false;
   if (prevProps.database !== nextProps.database) return false;
   if (prevProps.vouchersDatabase !== nextProps.vouchersDatabase) return false;
+  if (prevProps.dispatchHistoryLoaded !== nextProps.dispatchHistoryLoaded) return false;
   if (prevProps.emailTracking !== nextProps.emailTracking) return false;
   if (prevProps.markAsDispatched !== nextProps.markAsDispatched) return false;
   if (prevProps.unmarkAsDispatched !== nextProps.unmarkAsDispatched) return false;
@@ -1244,6 +1402,7 @@ const HiddenPermitCardEngine = React.memo(({
   vouchersDatabase,
   dispatchedKeys,
   unsentKeys,
+  dispatchHistoryLoaded,
   dispatchBy,
   emailTracking,
   markAsDispatched,
@@ -1261,6 +1420,7 @@ const HiddenPermitCardEngine = React.memo(({
         vouchersDatabase={vouchersDatabase}
         dispatchedKeys={dispatchedKeys}
         unsentKeys={unsentKeys}
+        dispatchHistoryLoaded={dispatchHistoryLoaded}
         dispatchBy={dispatchBy}
         emailTracking={emailTracking}
         markAsDispatched={markAsDispatched}
@@ -1427,7 +1587,18 @@ export default function App() {
     try {
       if (!cached) return [];
       const parsed = JSON.parse(cached);
-      return Array.isArray(parsed) ? autoCancelDuplicates(parsed) : [];
+      const savedMode = safeLocalStorage.getItem("app_storage_mode");
+      const initialLoaded = savedMode === "offline" || !isSupabaseConfigured();
+      let initialDispatched: string[] = [];
+      try {
+        const rawDisp = safeLocalStorage.getItem("concessions_dispatched_keys");
+        if (rawDisp) initialDispatched = JSON.parse(rawDisp) || [];
+      } catch {
+        initialDispatched = [];
+      }
+      return Array.isArray(parsed)
+        ? autoCancelDuplicates(parsed, { dispatchedKeys: initialDispatched, dispatchHistoryLoaded: initialLoaded })
+        : [];
     } catch (e) {
       console.warn("Failed to parse cached permit database; starting empty:", e);
       return [];
@@ -1605,6 +1776,15 @@ export default function App() {
     try { return cached ? JSON.parse(cached) : {}; } catch (e) { return {}; }
   });
   const [unsentKeys, setUnsentKeys] = useState<string[]>([]);
+  const [dispatchHistoryLoaded, setDispatchHistoryLoaded] = useState<boolean>(() => {
+    const savedMode = safeLocalStorage.getItem("app_storage_mode");
+    return savedMode === "offline" || !isSupabaseConfigured();
+  });
+  const dispatchHistoryLoadedRef = useRef<boolean>(dispatchHistoryLoaded);
+  const updateDispatchHistoryLoaded = useCallback((loaded: boolean) => {
+    dispatchHistoryLoadedRef.current = loaded;
+    setDispatchHistoryLoaded(loaded);
+  }, []);
 
   const dispatchedKeysRef = useRef<string[]>(dispatchedKeys);
   const unsentKeysRef = useRef<string[]>(unsentKeys);
@@ -1730,10 +1910,17 @@ export default function App() {
         safeLocalStorage.setItem("concessions_permit_db", JSON.stringify(nextDb));
         if (storageModeRef.current === "cloud" && isSupabaseConfigured() && updatedRecordToSync) {
           const syncedRec = updatedRecordToSync;
-          updatePermitInSupabase(syncedRec)
-            .then((ok) => {
-              if (!ok) {
-                const errMsg = "Failed to sync replacement permit status to Supabase.";
+          const syncedRepAt = syncedRec.replacementSentAt || new Date().toISOString();
+          const syncedBy = currentUserName || 'System User';
+          Promise.all([
+            updatePermitInSupabase(syncedRec),
+            syncReplacementSentToSupabase(syncedRec, syncedRepAt, syncedBy)
+          ])
+            .then(([permitOk, repSyncRes]) => {
+              if (!permitOk || !repSyncRes.success) {
+                const errMsg = !permitOk
+                  ? "Failed to sync replacement permit status to Supabase."
+                  : (repSyncRes.error || "Failed to sync replacement timestamp to Supabase.");
                 console.error(errMsg);
                 setCloudSyncError(errMsg);
                 showToast(`❌ ${errMsg}`, "error");
@@ -2101,6 +2288,7 @@ export default function App() {
   const refreshDispatchedKeysOnly = async () => {
     if (!isSupabaseConfigured() || !authSessionRef.current) return;
     try {
+      const wasDispatchLoaded = dispatchHistoryLoadedRef.current;
       const dbDispatchedData = await fetchDispatchedFromSupabase();
       if (dbDispatchedData && dbDispatchedData.dispatchedKeys) {
         const isCorrupted = (k: string) => {
@@ -2129,6 +2317,18 @@ export default function App() {
           setDispatchedKeys(validKeys);
           safeLocalStorage.setItem("concessions_dispatched_keys", JSON.stringify(validKeys));
         }
+        updateDispatchHistoryLoaded(true);
+
+        if ((!wasDispatchLoaded || !isDispatchedEqual) && databaseRef.current.length > 0) {
+          const reconciled = autoCancelDuplicates(databaseRef.current, {
+            dispatchedKeys: validKeys,
+            unsentKeys: unsentKeysRef.current,
+            dispatchHistoryLoaded: true
+          });
+          databaseRef.current = reconciled;
+          setDatabase(reconciled);
+          safeLocalStorage.setItem("concessions_permit_db", JSON.stringify(reconciled));
+        }
 
         const isDatesEqual = areRecordStringMapsEqual(dispatchDatesRef.current, filteredDates);
         if (!isDatesEqual) {
@@ -2144,11 +2344,13 @@ export default function App() {
           safeLocalStorage.setItem("concessions_dispatch_by", JSON.stringify(filteredDispatchBy));
         }
       } else {
+        updateDispatchHistoryLoaded(false);
         const errMsg = "Failed to refresh dispatched status from Supabase.";
         console.error(errMsg);
         setCloudSyncError(errMsg);
       }
     } catch (err: any) {
+      updateDispatchHistoryLoaded(false);
       console.error("Dispatched keys background sync error:", err);
       setCloudSyncError(err?.message || "Dispatched status background sync failed.");
     }
@@ -2164,10 +2366,33 @@ export default function App() {
       const localDatesStr = safeLocalStorage.getItem("concessions_dispatch_dates");
       const localByStr = safeLocalStorage.getItem("concessions_dispatch_by");
 
+      let nextOfflineDispatched = dispatchedKeysRef.current;
+      if (localDispatchedStr) {
+        try {
+          const parsed = JSON.parse(localDispatchedStr);
+          if (Array.isArray(parsed)) {
+            nextOfflineDispatched = parsed;
+            if (!areStringSetsEqual(dispatchedKeysRef.current, parsed)) {
+              dispatchedKeysRef.current = parsed;
+              setDispatchedKeys(parsed);
+            }
+          }
+        } catch (e) {
+          console.warn("Failed to parse cached offline dispatched keys:", e);
+        }
+      }
+      updateDispatchHistoryLoaded(true);
+
       if (localDbStr && localDbStr !== lastOfflineDbRawRef.current) {
         try {
           const parsed = JSON.parse(localDbStr);
-          const reconciled = Array.isArray(parsed) ? autoCancelDuplicates(parsed) : [];
+          const reconciled = Array.isArray(parsed)
+            ? autoCancelDuplicates(parsed, {
+                dispatchedKeys: nextOfflineDispatched,
+                unsentKeys: unsentKeysRef.current,
+                dispatchHistoryLoaded: true
+              })
+            : [];
           databaseRef.current = reconciled;
           setDatabase(reconciled);
           setTotalRecordsCount(reconciled.length);
@@ -2191,17 +2416,6 @@ export default function App() {
           }
         } catch (e) {
           console.warn("Failed to parse cached offline vouchers database:", e);
-        }
-      }
-      if (localDispatchedStr) {
-        try {
-          const parsed = JSON.parse(localDispatchedStr);
-          if (Array.isArray(parsed) && !areStringSetsEqual(dispatchedKeysRef.current, parsed)) {
-            dispatchedKeysRef.current = parsed;
-            setDispatchedKeys(parsed);
-          }
-        } catch (e) {
-          console.warn("Failed to parse cached offline dispatched keys:", e);
         }
       }
       if (localDatesStr) {
@@ -2254,10 +2468,91 @@ export default function App() {
 
       if (reqId !== refreshRequestIdRef.current || (isSupabaseConfigured() && !authSessionRef.current)) return true;
 
-      if (dbPermits) {
+      // 🔥 FIX: Update dispatched keys FIRST from Supabase (Source of Truth) BEFORE evaluating backdate rules
+      const wasDispatchLoaded = dispatchHistoryLoadedRef.current;
+      let nextDispatchedKeys = dispatchedKeysRef.current;
+      let isDispatchedEqual = true;
+      let nextDispatchHistoryLoaded = false;
+
+      if (dbDispatchedData && dbDispatchedData.dispatchedKeys) {
+        const isCorrupted = (k: string) => {
+          if (!k || !k.trim()) return true;
+          const clean = k.trim();
+          if (/^\d{8}$/.test(clean)) return true;
+          if (/^\d{4}-\d{2}-\d{2}$/.test(clean)) return true;
+          if (clean.toUpperCase() === 'UNDEFINED' || clean.toUpperCase() === 'NULL') return true;
+          return false;
+        };
+
+        const currentUnsent = new Set(unsentKeysRef.current || []);
+        const validKeys = dbDispatchedData.dispatchedKeys
+          .filter(k => !isCorrupted(k))
+          .filter(k => !currentUnsent.has(k));
+
+        // Never let a background read undo an explicit Unsend action.
+        // Supabase can briefly return a stale row after the delete, so the
+        // local unsent override always wins until the user sends again.
+        const filteredDates = Object.fromEntries(
+          Object.entries(dbDispatchedData.dispatchDates || {}).filter(([k]) => !currentUnsent.has(k))
+        );
+        const filteredDispatchBy = Object.fromEntries(
+          Object.entries(dbDispatchedData.dispatchBy || {}).filter(([k]) => !currentUnsent.has(k))
+        );
+
+        nextDispatchedKeys = validKeys;
+        isDispatchedEqual = areStringSetsEqual(dispatchedKeysRef.current, validKeys);
+        if (!isDispatchedEqual) {
+          dispatchedKeysRef.current = validKeys;
+          setDispatchedKeys(validKeys);
+          safeLocalStorage.setItem("concessions_dispatched_keys", JSON.stringify(validKeys));
+        }
+
+        nextDispatchHistoryLoaded = true;
+        updateDispatchHistoryLoaded(true);
+
+        const isDatesEqual = areRecordStringMapsEqual(dispatchDatesRef.current, filteredDates);
+        if (!isDatesEqual) {
+          dispatchDatesRef.current = filteredDates;
+          setDispatchDates(filteredDates);
+          safeLocalStorage.setItem("concessions_dispatch_dates", JSON.stringify(filteredDates));
+        }
+
+        const isByEqual = areRecordStringMapsEqual(dispatchByRef.current, filteredDispatchBy);
+        if (!isByEqual) {
+          dispatchByRef.current = filteredDispatchBy;
+          setDispatchBy(filteredDispatchBy);
+          safeLocalStorage.setItem("concessions_dispatch_by", JSON.stringify(filteredDispatchBy));
+        }
+      } else {
+        nextDispatchHistoryLoaded = false;
+        updateDispatchHistoryLoaded(false);
+      }
+
+      const dispatchStateChanged = !isDispatchedEqual || wasDispatchLoaded !== nextDispatchHistoryLoaded;
+      const syncedReplacementSentMap = dbDispatchedData?.replacementSentAtByKey || {};
+      const hydratedDbPermits = dbPermits
+        ? mergeReplacementTimestampsIntoPermits(dbPermits, syncedReplacementSentMap)
+        : null;
+
+      const hasRecentLocalAction = Date.now() - lastUserActionTimestampRef.current < 5000;
+      if (hydratedDbPermits || Object.keys(syncedReplacementSentMap).length > 0) {
+        const nextEmailTracking = mergeSyncedReplacementEmailTracking(
+          emailTrackingRef.current || {},
+          hydratedDbPermits || databaseRef.current || [],
+          syncedReplacementSentMap,
+          nextDispatchHistoryLoaded && !hasRecentLocalAction
+        );
+        if (nextEmailTracking !== emailTrackingRef.current) {
+          emailTrackingRef.current = nextEmailTracking;
+          setEmailTracking(nextEmailTracking);
+          safeLocalStorage.setItem("concessions_email_tracking", JSON.stringify(nextEmailTracking));
+        }
+      }
+
+      if (hydratedDbPermits) {
         const currentDb = databaseRef.current;
-        const isIdentical = currentDb.length === dbPermits.length && currentDb.every((rec, idx) => {
-          const target = dbPermits[idx];
+        const isIdentical = currentDb.length === hydratedDbPermits.length && currentDb.every((rec, idx) => {
+          const target = hydratedDbPermits[idx];
           return target &&
             rec.id === target.id &&
             rec.formId === target.formId &&
@@ -2286,43 +2581,55 @@ export default function App() {
             rec.replacementSentAt === target.replacementSentAt;
         });
 
-        if (!isIdentical) {
-          // O(1) indexed Map merge: preserve any local records older than 90 days
-          const currentDbMap = new Map<string, CsvPermitRecord>();
-          for (const rec of currentDb) {
-            const key = getNormalizedPermitKey(rec);
-            if (key) currentDbMap.set(key, rec);
-          }
-
-          const mergedMap = new Map<string, CsvPermitRecord>(currentDbMap);
-
-          for (const dbRec of dbPermits) {
-            const key = getNormalizedPermitKey(dbRec);
-            const localMatch = key ? currentDbMap.get(key) : undefined;
-            const preservedReplacementSentAt = dbRec.replacementSentAt || localMatch?.replacementSentAt;
-            const preservedDispatchedAt = dbRec.dispatchedAt || localMatch?.dispatchedAt;
-            if (localMatch?.replacementCode) {
-              mergedMap.set(key || String(dbRec.id), {
-                ...dbRec,
-                replacementCode: localMatch.replacementCode,
-                originalVoucherCode: localMatch.originalVoucherCode,
-                replacementSentAt: preservedReplacementSentAt,
-                dispatchedAt: preservedDispatchedAt,
-                isResend: true,
-                emailType: "RESEND_CONCESSION",
-                emailTemplate: "replacement"
-              });
-            } else {
-              mergedMap.set(key || String(dbRec.id), {
-                ...dbRec,
-                ...(preservedReplacementSentAt ? { replacementSentAt: preservedReplacementSentAt } : {}),
-                ...(preservedDispatchedAt ? { dispatchedAt: preservedDispatchedAt } : {})
-              });
+        if (!isIdentical || dispatchStateChanged) {
+          let mergedPermits: CsvPermitRecord[];
+          if (!isIdentical) {
+            // O(1) indexed Map merge: preserve any local records older than 90 days
+            const currentDbMap = new Map<string, CsvPermitRecord>();
+            for (const rec of currentDb) {
+              const key = getNormalizedPermitKey(rec);
+              if (key) currentDbMap.set(key, rec);
             }
+
+            const mergedMap = new Map<string, CsvPermitRecord>(currentDbMap);
+
+            for (const dbRec of hydratedDbPermits) {
+              const key = getNormalizedPermitKey(dbRec);
+              const localMatch = key ? currentDbMap.get(key) : undefined;
+              const resolvedReplacementSentAt = (nextDispatchHistoryLoaded && !hasRecentLocalAction)
+                ? dbRec.replacementSentAt
+                : pickLatestIsoTimestamp(dbRec.replacementSentAt, localMatch?.replacementSentAt);
+              const preservedDispatchedAt = dbRec.dispatchedAt || localMatch?.dispatchedAt;
+              if (localMatch?.replacementCode) {
+                mergedMap.set(key || String(dbRec.id), {
+                  ...dbRec,
+                  replacementCode: localMatch.replacementCode,
+                  originalVoucherCode: localMatch.originalVoucherCode,
+                  replacementSentAt: resolvedReplacementSentAt,
+                  dispatchedAt: preservedDispatchedAt,
+                  isResend: true,
+                  emailType: "RESEND_CONCESSION",
+                  emailTemplate: "replacement"
+                });
+              } else {
+                mergedMap.set(key || String(dbRec.id), {
+                  ...dbRec,
+                  ...(resolvedReplacementSentAt ? { replacementSentAt: resolvedReplacementSentAt } : {}),
+                  ...(preservedDispatchedAt ? { dispatchedAt: preservedDispatchedAt } : {})
+                });
+              }
+            }
+
+            mergedPermits = Array.from(mergedMap.values());
+          } else {
+            mergedPermits = currentDb;
           }
 
-          const mergedPermits = Array.from(mergedMap.values());
-          const reconciled = autoCancelDuplicates(mergedPermits);
+          const reconciled = autoCancelDuplicates(mergedPermits, {
+            dispatchedKeys: nextDispatchedKeys,
+            unsentKeys: unsentKeysRef.current,
+            dispatchHistoryLoaded: nextDispatchHistoryLoaded
+          });
           databaseRef.current = reconciled;
           setDatabase(reconciled);
           safeLocalStorage.setItem("concessions_permit_db", JSON.stringify(reconciled));
@@ -2383,11 +2690,22 @@ export default function App() {
           });
         }
 
-        const countFromDb = (dbPermits as { totalCount?: number }).totalCount;
+        const countFromDb = (hydratedDbPermits as { totalCount?: number }).totalCount;
         const nextTotal = (typeof countFromDb === 'number' && countFromDb > 0) ? countFromDb : databaseRef.current.length;
         setTotalRecordsCount(prev => prev === nextTotal ? prev : nextTotal);
         setHasFullHistoryLoaded(prev => prev ? false : prev);
+      } else if ((dispatchStateChanged || Object.keys(syncedReplacementSentMap).length > 0) && databaseRef.current.length > 0 && nextDispatchHistoryLoaded) {
+        const hydratedCurrent = mergeReplacementTimestampsIntoPermits(databaseRef.current, syncedReplacementSentMap);
+        const reconciled = autoCancelDuplicates(hydratedCurrent, {
+          dispatchedKeys: nextDispatchedKeys,
+          unsentKeys: unsentKeysRef.current,
+          dispatchHistoryLoaded: true
+        });
+        databaseRef.current = reconciled;
+        setDatabase(reconciled);
+        safeLocalStorage.setItem("concessions_permit_db", JSON.stringify(reconciled));
       }
+
       if (dbVouchers) {
         const currentVouchersDb = vouchersDatabaseRef.current || [];
         const isVouchersIdentical = currentVouchersDb.length === dbVouchers.length && currentVouchersDb.every((v, idx) => {
@@ -2398,54 +2716,6 @@ export default function App() {
           vouchersDatabaseRef.current = dbVouchers;
           setVouchersDatabase(dbVouchers);
           safeLocalStorage.setItem("concessions_vouchers_db", JSON.stringify(dbVouchers));
-        }
-      }
-      
-      // 🔥 FIX: Update dispatched keys directly from Supabase (Source of Truth)
-      if (dbDispatchedData && dbDispatchedData.dispatchedKeys) {
-        const isCorrupted = (k: string) => {
-          if (!k || !k.trim()) return true;
-          const clean = k.trim();
-          if (/^\d{8}$/.test(clean)) return true;
-          if (/^\d{4}-\d{2}-\d{2}$/.test(clean)) return true;
-          if (clean.toUpperCase() === 'UNDEFINED' || clean.toUpperCase() === 'NULL') return true;
-          return false;
-        };
-
-        const currentUnsent = new Set(unsentKeysRef.current || []);
-        const validKeys = dbDispatchedData.dispatchedKeys
-          .filter(k => !isCorrupted(k))
-          .filter(k => !currentUnsent.has(k));
-
-        // Never let a background read undo an explicit Unsend action.
-        // Supabase can briefly return a stale row after the delete, so the
-        // local unsent override always wins until the user sends again.
-        const filteredDates = Object.fromEntries(
-          Object.entries(dbDispatchedData.dispatchDates || {}).filter(([k]) => !currentUnsent.has(k))
-        );
-        const filteredDispatchBy = Object.fromEntries(
-          Object.entries(dbDispatchedData.dispatchBy || {}).filter(([k]) => !currentUnsent.has(k))
-        );
-
-        const isDispatchedEqual = areStringSetsEqual(dispatchedKeysRef.current, validKeys);
-        if (!isDispatchedEqual) {
-          dispatchedKeysRef.current = validKeys;
-          setDispatchedKeys(validKeys);
-          safeLocalStorage.setItem("concessions_dispatched_keys", JSON.stringify(validKeys));
-        }
-
-        const isDatesEqual = areRecordStringMapsEqual(dispatchDatesRef.current, filteredDates);
-        if (!isDatesEqual) {
-          dispatchDatesRef.current = filteredDates;
-          setDispatchDates(filteredDates);
-          safeLocalStorage.setItem("concessions_dispatch_dates", JSON.stringify(filteredDates));
-        }
-
-        const isByEqual = areRecordStringMapsEqual(dispatchByRef.current, filteredDispatchBy);
-        if (!isByEqual) {
-          dispatchByRef.current = filteredDispatchBy;
-          setDispatchBy(filteredDispatchBy);
-          safeLocalStorage.setItem("concessions_dispatch_by", JSON.stringify(filteredDispatchBy));
         }
       }
 
@@ -2464,6 +2734,7 @@ export default function App() {
       setCloudSyncError(null);
       return true;
     } catch (err: any) {
+      updateDispatchHistoryLoaded(false);
       console.error("Real-time database fetch error:", err);
       if (!isSupabaseConfigured() || authSessionRef.current) {
         setCloudSyncError(err?.message || "Failed to synchronize database with Supabase.");
@@ -2515,6 +2786,7 @@ export default function App() {
       // Switching from Cloud to Offline
       setStorageMode("offline");
       storageModeRef.current = "offline";
+      updateDispatchHistoryLoaded(true);
       setCloudSyncError(null);
       safeLocalStorage.setItem("app_storage_mode", "offline");
       
@@ -2540,6 +2812,7 @@ export default function App() {
       // Switching from Offline back to Supabase Cloud -> Trigger Auto-Re-Sync
       setStorageMode("cloud");
       storageModeRef.current = "cloud";
+      updateDispatchHistoryLoaded(!isSupabaseConfigured());
       safeLocalStorage.setItem("app_storage_mode", "cloud");
       setIsSyncing(true);
       showToast("Reconnected to Cloud. Synchronizing local records to Supabase...", "info");
@@ -2594,13 +2867,27 @@ export default function App() {
           }
         }
 
-        // 3. Bulk sync local dispatched keys to Supabase
-        if (localDispatchedKeys.length > 0) {
-          const itemsToSync = localDispatchedKeys.map(k => ({
-            key: k,
-            date: localDates[k] || getTodayISO(),
-            by: localBy[k] || currentUserName || 'System User'
-          }));
+        // 3. Bulk sync local dispatched keys and replacement-sent timestamps to Supabase
+        const itemsToSync: Array<{ key: string; date?: string; by?: string; vrm?: string; email?: string }> = localDispatchedKeys.map(k => ({
+          key: k,
+          date: localDates[k] || getTodayISO(),
+          by: localBy[k] || currentUserName || 'System User'
+        }));
+        for (const rec of localPermits) {
+          if (rec?.replacementSentAt) {
+            const repKey = getReplacementSentDispatchKey(getNormalizedPermitKey(rec) || getRecordPrimaryKey(rec));
+            if (repKey) {
+              itemsToSync.push({
+                key: repKey,
+                date: rec.replacementSentAt,
+                by: currentUserName || 'System User',
+                vrm: rec.vrm,
+                email: rec.email
+              });
+            }
+          }
+        }
+        if (itemsToSync.length > 0) {
           const dispatchedOk = await bulkSyncDispatchedToSupabase(itemsToSync);
           if (!dispatchedOk) {
             throw new Error("Failed to sync offline dispatched history to Supabase.");
@@ -2664,7 +2951,11 @@ export default function App() {
       try {
         const allPermits = await fetchPermitsFromSupabase({ daysLimit: null });
         if (allPermits && allPermits.length > 0) {
-          const reconciled = autoCancelDuplicates(allPermits);
+          const reconciled = autoCancelDuplicates(allPermits, {
+            dispatchedKeys: dispatchedKeysRef.current,
+            unsentKeys: unsentKeysRef.current,
+            dispatchHistoryLoaded: dispatchHistoryLoadedRef.current
+          });
           recordsToExport = reconciled;
           setDatabase(reconciled);
           databaseRef.current = reconciled;
@@ -2681,7 +2972,14 @@ export default function App() {
         recordsToExport,
         vouchersDatabaseRef.current || vouchersDatabase,
         customVouchersRef.current || customVouchers,
-        formDataRef.current?.todayDate || getTodayISO()
+        formDataRef.current?.todayDate || getTodayISO(),
+        dispatchedKeysRef.current,
+        unsentKeysRef.current,
+        {
+          dispatchedKeys: dispatchedKeysRef.current,
+          unsentKeys: unsentKeysRef.current,
+          dispatchHistoryLoaded: dispatchHistoryLoadedRef.current
+        }
       );
       exportToExcel(
         enrichedExport,
@@ -2706,12 +3004,18 @@ export default function App() {
     const initAndFetch = async () => {
       // If offline mode is active, ensure memory is hydrated and do not connect to Supabase
       if (storageModeRef.current === "offline") {
+        updateDispatchHistoryLoaded(true);
+        const offlineBackdateOpts: BackdateCheckOptions = {
+          dispatchedKeys: dispatchedKeysRef.current,
+          unsentKeys: unsentKeysRef.current,
+          dispatchHistoryLoaded: true
+        };
         if (!databaseRef.current || databaseRef.current.length === 0) {
           const localPermits = safeLocalStorage.getItem("concessions_permit_db");
           if (localPermits) {
             try {
               const parsed = JSON.parse(localPermits);
-              const reconciled = Array.isArray(parsed) ? autoCancelDuplicates(parsed) : [];
+              const reconciled = Array.isArray(parsed) ? autoCancelDuplicates(parsed, offlineBackdateOpts) : [];
               setDatabase(reconciled);
               databaseRef.current = reconciled;
               setTotalRecordsCount(reconciled.length);
@@ -2719,7 +3023,7 @@ export default function App() {
               console.warn("Failed to parse offline permits cache on init:", e);
             }
           } else {
-            const demoData = autoCancelDuplicates(parsePermitCsv(INITIAL_DEMO_CSV));
+            const demoData = autoCancelDuplicates(parsePermitCsv(INITIAL_DEMO_CSV), offlineBackdateOpts);
             setDatabase(demoData);
             databaseRef.current = demoData;
             setTotalRecordsCount(demoData.length);
@@ -2755,7 +3059,13 @@ export default function App() {
       const configured = isSupabaseConfigured();
       if (!configured) {
         setIsSupabaseActive(false);
+        updateDispatchHistoryLoaded(true);
         initialSupabaseSyncDone.current = true;
+        const localBackdateOpts: BackdateCheckOptions = {
+          dispatchedKeys: dispatchedKeysRef.current,
+          unsentKeys: unsentKeysRef.current,
+          dispatchHistoryLoaded: true
+        };
         
         // Hydrate permits from LocalStorage only if not already hydrated on mount
         if (!databaseRef.current || databaseRef.current.length === 0) {
@@ -2763,19 +3073,19 @@ export default function App() {
           if (localPermits) {
             try {
               const parsed = JSON.parse(localPermits);
-              const reconciled = Array.isArray(parsed) ? autoCancelDuplicates(parsed) : [];
+              const reconciled = Array.isArray(parsed) ? autoCancelDuplicates(parsed, localBackdateOpts) : [];
               setDatabase(reconciled);
               databaseRef.current = reconciled;
               setTotalRecordsCount(reconciled.length);
             } catch (e) {
               console.warn("Failed to parse cached permits; falling back to initial demo data:", e);
-              const demoData = autoCancelDuplicates(parsePermitCsv(INITIAL_DEMO_CSV));
+              const demoData = autoCancelDuplicates(parsePermitCsv(INITIAL_DEMO_CSV), localBackdateOpts);
               setDatabase(demoData);
               databaseRef.current = demoData;
               setTotalRecordsCount(demoData.length);
             }
           } else {
-            const demoData = autoCancelDuplicates(parsePermitCsv(INITIAL_DEMO_CSV));
+            const demoData = autoCancelDuplicates(parsePermitCsv(INITIAL_DEMO_CSV), localBackdateOpts);
             setDatabase(demoData);
             databaseRef.current = demoData;
             setTotalRecordsCount(demoData.length);
@@ -2810,6 +3120,7 @@ export default function App() {
       if (isCancelled) return;
       setIsSupabaseActive(conn.connected);
 
+      let removeFocusListeners: (() => void) | null = null;
       if (conn.connected) {
         cleanupCorruptedDispatchedKeys().catch(e => console.warn("Cleanup key check failed:", e));
         await refreshDatabase(undefined, false);
@@ -2823,13 +3134,45 @@ export default function App() {
           refreshDatabase(undefined, true);
         });
 
-        // Safety reconciliation poll (5 minutes). Realtime subscriptions + visibilitychange provide instant updates.
+        // Instant cross-device refresh whenever the user returns to this tab/window
+        let lastFocusRefreshAt = 0;
+        const triggerFocusRefresh = () => {
+          if (isCancelled || storageModeRef.current !== "cloud" || !authSessionRef.current) return;
+          if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+          const now = Date.now();
+          if (now - lastUserActionTimestampRef.current < 2500) return;
+          if (now - lastFocusRefreshAt < 3000) return;
+          lastFocusRefreshAt = now;
+          refreshDatabase(undefined, true);
+        };
+        if (typeof document !== "undefined") {
+          document.addEventListener("visibilitychange", triggerFocusRefresh);
+        }
+        if (typeof window !== "undefined") {
+          window.addEventListener("focus", triggerFocusRefresh);
+        }
+        removeFocusListeners = () => {
+          if (typeof document !== "undefined") {
+            document.removeEventListener("visibilitychange", triggerFocusRefresh);
+          }
+          if (typeof window !== "undefined") {
+            window.removeEventListener("focus", triggerFocusRefresh);
+          }
+        };
+
+        // Safety reconciliation poll (30 seconds when visible) in case Realtime replication is unavailable or idle.
         pollInterval = setInterval(() => {
           if (!isCancelled && storageModeRef.current === "cloud" && document.visibilityState === 'visible') {
             refreshDatabase(undefined, true);
           }
-        }, 300000);
+        }, 30000);
       } else {
+        updateDispatchHistoryLoaded(false);
+        const failedBackdateOpts: BackdateCheckOptions = {
+          dispatchedKeys: dispatchedKeysRef.current,
+          unsentKeys: unsentKeysRef.current,
+          dispatchHistoryLoaded: false
+        };
         if (conn.error) {
           setCloudSyncError(`Unable to connect to Supabase: ${conn.error}`);
         }
@@ -2838,15 +3181,15 @@ export default function App() {
           if (localPermits) {
             try {
               const parsed = JSON.parse(localPermits);
-              const reconciled = Array.isArray(parsed) ? autoCancelDuplicates(parsed) : [];
+              const reconciled = Array.isArray(parsed) ? autoCancelDuplicates(parsed, failedBackdateOpts) : [];
               setDatabase(reconciled);
               databaseRef.current = reconciled;
             } catch (e) {
               console.warn("Failed to parse cached permits after failed connection:", e);
-              setDatabase(autoCancelDuplicates(parsePermitCsv(INITIAL_DEMO_CSV)));
+              setDatabase(autoCancelDuplicates(parsePermitCsv(INITIAL_DEMO_CSV), failedBackdateOpts));
             }
           } else {
-            setDatabase(autoCancelDuplicates(parsePermitCsv(INITIAL_DEMO_CSV)));
+            setDatabase(autoCancelDuplicates(parsePermitCsv(INITIAL_DEMO_CSV), failedBackdateOpts));
           }
         }
 
@@ -2870,12 +3213,24 @@ export default function App() {
         }
       }
       initialSupabaseSyncDone.current = true;
+      return removeFocusListeners;
     };
 
-    initAndFetch();
+    let cleanupFocusListeners: (() => void) | null = null;
+    initAndFetch().then((cleanup) => {
+      if (isCancelled) {
+        cleanup?.();
+      } else {
+        cleanupFocusListeners = cleanup || null;
+      }
+    });
 
     return () => {
       isCancelled = true;
+      if (cleanupFocusListeners) {
+        cleanupFocusListeners();
+        cleanupFocusListeners = null;
+      }
       if (unsubscribe) {
         unsubscribe();
         unsubscribe = null;
@@ -2892,9 +3247,12 @@ export default function App() {
       database,
       vouchersDatabase,
       customVouchers,
-      formData.todayDate || getTodayISO()
+      formData.todayDate || getTodayISO(),
+      dispatchedKeys,
+      unsentKeys,
+      { dispatchedKeys, unsentKeys, dispatchHistoryLoaded }
     );
-  }, [database, vouchersDatabase, customVouchers, formData.todayDate]);
+  }, [database, vouchersDatabase, customVouchers, formData.todayDate, dispatchedKeys, unsentKeys, dispatchHistoryLoaded]);
 
   const isManualSelectionRef = useRef(false);
   const isUserNavigationRef = useRef(false);
@@ -3445,7 +3803,11 @@ export default function App() {
     }
 
     const sorted = sortRecordsByFormIdDesc(updatedDb);
-    const reconciled = autoCancelDuplicates(sorted);
+    const reconciled = autoCancelDuplicates(sorted, {
+      dispatchedKeys: dispatchedKeysRef.current,
+      unsentKeys: unsentKeysRef.current,
+      dispatchHistoryLoaded: dispatchHistoryLoadedRef.current
+    });
     setDatabase(reconciled);
     databaseRef.current = reconciled;
     setTotalRecordsCount(prev => Math.max(prev, reconciled.length));
@@ -3689,7 +4051,11 @@ export default function App() {
     // ⭐ CRITICAL: run duplicate cancellation across the FULL reconciled database, not just
     // the newly uploaded rows. This catches cases where an older request was already stored
     // and a later duplicate was created by a subsequent submission.
-    const processedRecords = autoCancelDuplicates(reconciled);
+    const processedRecords = autoCancelDuplicates(reconciled, {
+      dispatchedKeys: dispatchedKeysRef.current,
+      unsentKeys: unsentKeysRef.current,
+      dispatchHistoryLoaded: dispatchHistoryLoadedRef.current
+    });
 
     const cancelledCount = processedRecords.filter(r =>
       String(r?.status || "").trim().toUpperCase() === "CANCELLED"
@@ -3969,7 +4335,7 @@ export default function App() {
       updatePermitInSupabase,
       refreshFromSupabase: () => refreshDatabase(undefined, false),
       markAsDispatched,
-      isRecordCurrentlyDispatched: (rec) => checkIsRecordDispatched(rec, dispatchedKeysRef.current, unsentKeysRef.current),
+      isRecordCurrentlyDispatched: (rec) => checkIsRecordDispatched(rec, rec.vrm, rec.driverName, rec.dateRequired, dispatchedKeysRef.current, unsentKeysRef.current),
       getDispatchSnapshot: () => ({
         dispatchedKeys: [...dispatchedKeysRef.current],
         dispatchDates: { ...dispatchDatesRef.current },
@@ -3988,14 +4354,20 @@ export default function App() {
       },
       rollbackDispatch: async (origRec, wasPrevDispatched, prevSnap) => {
         const keys = Array.from(new Set([getRecordPrimaryKey(origRec), ...getRecordKeys(origRec)].filter(Boolean)));
-        if (keys.length === 0) return true;
+        let ok = true;
+        if (origRec.replacementSentAt) {
+          const repRestore = await syncReplacementSentToSupabase(origRec, origRec.replacementSentAt, currentUserName || 'System User');
+          ok = repRestore.success && ok;
+        } else {
+          ok = (await deleteReplacementSentFromSupabase(origRec)) && ok;
+        }
+        if (keys.length === 0) return ok;
         if (!wasPrevDispatched) {
-          return deleteDispatchedKeysFromSupabase(keys);
+          return (await deleteDispatchedKeysFromSupabase(keys)) && ok;
         }
         const prevKeySet = new Set(prevSnap?.dispatchedKeys || []);
         const keysToRestore = keys.filter((k) => prevKeySet.has(k));
         const keysToRemove = keys.filter((k) => !prevKeySet.has(k));
-        let ok = true;
         if (keysToRemove.length > 0) {
           ok = (await deleteDispatchedKeysFromSupabase(keysToRemove)) && ok;
         }
@@ -4085,6 +4457,7 @@ export default function App() {
     setIsLoadingHistory(false);
     setCloudSyncError(null);
     setIsSupabaseActive(false);
+    updateDispatchHistoryLoaded(!isSupabaseConfigured() || storageModeRef.current === "offline");
 
     const client = getSupabaseClient();
     if (client) {
@@ -4280,6 +4653,7 @@ export default function App() {
             vouchersDatabase={vouchersDatabase}
             dispatchedKeys={dispatchedKeys}
             unsentKeys={unsentKeys}
+            dispatchHistoryLoaded={dispatchHistoryLoaded}
             dispatchDates={dispatchDates}
             customVouchers={customVouchers}
             processingDate={formData.todayDate || getTodayISO()}
@@ -4315,6 +4689,7 @@ export default function App() {
             vouchersDatabase={vouchersDatabase}
             dispatchedKeys={dispatchedKeys}
             unsentKeys={unsentKeys}
+            dispatchHistoryLoaded={dispatchHistoryLoaded}
             dispatchBy={dispatchBy}
             emailTracking={emailTracking}
             markAsDispatched={markAsDispatched}
@@ -4364,6 +4739,7 @@ export default function App() {
                 vouchersDatabase={vouchersDatabase}
                 dispatchedKeys={dispatchedKeys}
                 unsentKeys={unsentKeys}
+                dispatchHistoryLoaded={dispatchHistoryLoaded}
                 dispatchBy={dispatchBy}
                 emailTracking={emailTracking}
                 markAsDispatched={markAsDispatched}
@@ -4392,6 +4768,7 @@ export default function App() {
         vouchersDatabase={vouchersDatabase}
         dispatchedKeys={dispatchedKeys}
         unsentKeys={unsentKeys}
+        dispatchHistoryLoaded={dispatchHistoryLoaded}
         onClose={() => {
           setIsEditModalOpen(false);
           setEditingRecord(null);

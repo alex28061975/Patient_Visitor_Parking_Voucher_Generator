@@ -10,7 +10,8 @@ import {
   normalizePermitDateUKFirstToISO,
   getPermitWindowISORange,
   doPermitWindowsOverlap,
-  MAX_DAYS_AHEAD
+  MAX_DAYS_AHEAD,
+  type BackdateCheckOptions
 } from "./csvParser";
 
 export type CancellationReason = 'future' | 'expired' | 'duplicate';
@@ -71,7 +72,8 @@ export function resolveCancellationDetails(
     cancellationReason?: "DUPLICATE_VRM" | "BLOCKLIST" | "EXPIRED" | "MANUAL" | string;
   },
   database?: any[],
-  refDateStr?: string
+  refDateStr?: string,
+  backdateOptions?: BackdateCheckOptions
 ): {
   reason: CancellationReason;
   currentExpiryDate: string;
@@ -205,29 +207,29 @@ export function resolveCancellationDetails(
     return { currentExpiryDate, earliestRenewalDate, activePermitFound };
   };
 
-  const isBackdate = isPermitExpiredBackdate(record, refDateISO);
+  const isBackdate = isPermitExpiredBackdate(record, refDateISO, backdateOptions);
   const validFromStr = record.validFrom || record.dateRequired || "";
   const validFromISO = toIsoUKFirst(validFromStr);
   let daysDiff = 0;
-  if (validFromISO && refDateISO) {
+  if (validFromISO && refDateISO && /^\d{4}-\d{2}-\d{2}$/.test(validFromISO) && /^\d{4}-\d{2}-\d{2}$/.test(refDateISO)) {
     const [vy, vm, vd] = validFromISO.split("-").map(Number);
     const [ry, rm, rd] = refDateISO.split("-").map(Number);
-    daysDiff = Math.floor((new Date(vy, vm - 1, vd).getTime() - new Date(ry, rm - 1, rd).getTime()) / (1000 * 60 * 60 * 24));
+    daysDiff = Math.round((Date.UTC(vy, vm - 1, vd) - Date.UTC(ry, rm - 1, rd)) / 86400000);
   }
 
-  // 1. Expired validity period: explicit EXPIRED canonical reason, backdate where 7-day validity ended, or date requested 7+ days in past
-  if (canonicalReason === "EXPIRED" || isBackdate || (validFromISO && daysDiff <= -7)) {
+  // 1. Future concession requested more than MAX_DAYS_AHEAD (6) days in advance (outside 7-day inclusive window)
+  if (canonicalReason === "FUTURE" || (validFromISO && daysDiff > MAX_DAYS_AHEAD)) {
     return {
-      reason: 'expired',
+      reason: 'future',
       currentExpiryDate: '',
       earliestRenewalDate: ''
     };
   }
 
-  // Future concession requested more than MAX_DAYS_AHEAD days in advance
-  if (canonicalReason === "FUTURE" || (validFromISO && daysDiff > MAX_DAYS_AHEAD)) {
+  // 2. Expired validity period: explicit EXPIRED canonical reason, backdate where 7-day validity ended, or date requested 7+ days in past
+  if (canonicalReason === "EXPIRED" || isBackdate || (validFromISO && daysDiff <= -7)) {
     return {
-      reason: 'future',
+      reason: 'expired',
       currentExpiryDate: '',
       earliestRenewalDate: ''
     };
@@ -246,7 +248,7 @@ export function resolveCancellationDetails(
 
   // 3. Check if an active permit for this VRM exists in the database
   if (cleanVrm && cleanVrm !== "PENDING" && cleanVrm !== "-" && database && database.length > 0) {
-    if (activePermitFound || checkIsBlockedDuplicate(record, database, refDateISO)) {
+    if (activePermitFound || checkIsBlockedDuplicate(record, database, refDateISO, undefined, backdateOptions)) {
       return {
         reason: 'duplicate',
         currentExpiryDate,
@@ -505,7 +507,7 @@ export function getCancellationEmailContent(
       if (validFromIso && refIso) {
         const [vy, vm, vd] = validFromIso.split("-").map(Number);
         const [ry, rm, rd] = refIso.split("-").map(Number);
-        const daysDiff = Math.floor((new Date(vy, vm - 1, vd).getTime() - new Date(ry, rm - 1, rd).getTime()) / (1000 * 60 * 60 * 24));
+        const daysDiff = Math.round((Date.UTC(vy, vm - 1, vd) - Date.UTC(ry, rm - 1, rd)) / 86400000);
         if (daysDiff > MAX_DAYS_AHEAD) {
           reason = 'future';
         } else if (daysDiff <= -7) {
@@ -528,7 +530,7 @@ export function getCancellationEmailContent(
       if (validFromIso && refIso) {
         const [vy, vm, vd] = validFromIso.split("-").map(Number);
         const [ry, rm, rd] = refIso.split("-").map(Number);
-        const daysDiff = Math.floor((new Date(vy, vm - 1, vd).getTime() - new Date(ry, rm - 1, rd).getTime()) / (1000 * 60 * 60 * 24));
+        const daysDiff = Math.round((Date.UTC(vy, vm - 1, vd) - Date.UTC(ry, rm - 1, rd)) / 86400000);
         if (daysDiff <= MAX_DAYS_AHEAD && daysDiff > -7) {
           reason = 'duplicate';
         }
@@ -545,7 +547,7 @@ export function getCancellationEmailContent(
     if (validFromIso && refIso) {
       const [vy, vm, vd] = validFromIso.split("-").map(Number);
       const [ry, rm, rd] = refIso.split("-").map(Number);
-      const daysDiff = Math.floor((new Date(vy, vm - 1, vd).getTime() - new Date(ry, rm - 1, rd).getTime()) / (1000 * 60 * 60 * 24));
+      const daysDiff = Math.round((Date.UTC(vy, vm - 1, vd) - Date.UTC(ry, rm - 1, rd)) / 86400000);
       if (daysDiff <= MAX_DAYS_AHEAD) {
         if (daysDiff <= -7) {
           reason = 'expired';
@@ -563,7 +565,7 @@ export function getCancellationEmailContent(
     if (validFromIso && refIso) {
       const [vy, vm, vd] = validFromIso.split("-").map(Number);
       const [ry, rm, rd] = refIso.split("-").map(Number);
-      const daysDiff = Math.floor((new Date(vy, vm - 1, vd).getTime() - new Date(ry, rm - 1, rd).getTime()) / (1000 * 60 * 60 * 24));
+      const daysDiff = Math.round((Date.UTC(vy, vm - 1, vd) - Date.UTC(ry, rm - 1, rd)) / 86400000);
       if (daysDiff > -7 && (params.currentExpiryDate || params.activePermitExpiry || String(params.cancellationReason || "").trim().toUpperCase().includes("DUPLICATE"))) {
         reason = 'duplicate';
       }

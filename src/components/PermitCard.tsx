@@ -26,7 +26,8 @@ import {
   isVoucherInValidityPeriod,
   cleanVoucherCodeValue,
   getCancelledNoEmailResolution,
-  isReappliedReplacementSentUnsend
+  isReappliedReplacementSentUnsend,
+  isRecordDispatchedForBackdate
 } from "../utils/csvParser";
 import { getRecordKeys, checkIsRecordDispatched, getRecordPrimaryKey, startQrClipboardWrite, type ClipboardWriteSession } from "../utils/dispatchUtils";
 export { startQrClipboardWrite, type ClipboardWriteSession };
@@ -81,6 +82,7 @@ interface PermitCardProps {
   vouchersDatabase?: ParsedVoucherData[];
   dispatchedKeys?: string[];
   unsentKeys?: string[];
+  dispatchHistoryLoaded?: boolean;
   dispatchBy?: {[key: string]: string};
   emailTracking?: Record<string, { status?: string; sentAt?: string; [key: string]: any }>;
   markAsDispatched?: (vrm?: string, email?: string, record?: CsvPermitRecord) => Promise<boolean | void> | boolean | void;
@@ -147,6 +149,7 @@ function PermitCardInner({
   vouchersDatabase = [], 
   dispatchedKeys = [],
   unsentKeys = [],
+  dispatchHistoryLoaded = true,
   dispatchBy = {},
   emailTracking,
   markAsDispatched,
@@ -156,6 +159,10 @@ function PermitCardInner({
   previewOnly = false,
   isOffscreen = false
 }: PermitCardProps, ref: React.ForwardedRef<PermitCardHandle>) {
+  const backdateCheckOptions = useMemo(
+    () => ({ dispatchedKeys, unsentKeys, dispatchHistoryLoaded }),
+    [dispatchedKeys, unsentKeys, dispatchHistoryLoaded]
+  );
   const [qrUrl, setQrUrl] = useState<string>("");
   const [qrUrlSmall, setQrUrlSmall] = useState<string>("");
   const [isSilentBlocked, setIsSilentBlocked] = useState<boolean>(false);
@@ -437,11 +444,11 @@ function PermitCardInner({
         return;
       }
       const recProcessingDate = p.todayDate || p.createdAt || p.created_at || data.todayDate || "";
-      const recCancelled = isRecordCancelled(p, recProcessingDate, database);
+      const recCancelled = isRecordCancelled(p, recProcessingDate, database, backdateCheckOptions);
       cancelledMap.set(p, recCancelled);
     });
     return cancelledMap;
-  }, [isOffscreen, database, matchingPermits, data.todayDate]);
+  }, [isOffscreen, database, matchingPermits, data.todayDate, backdateCheckOptions]);
 
   const matchingStats = useMemo(() => {
     // Metrics are per permit, never per dispatch-key alias.
@@ -552,7 +559,11 @@ function PermitCardInner({
       }
     }
     const refSubDate = data.submissionDate || (data as any).completionTime || (data as any).startTime || (data as any).createdAt || data.todayDate;
-    if (isDateRequiredOutsideValidWindow(data.validFrom || data.dateRequired, refSubDate)) {
+    if (
+      dispatchHistoryLoaded !== false &&
+      !isRecordDispatchedForBackdate(data, backdateCheckOptions) &&
+      isDateRequiredOutsideValidWindow(data.validFrom || data.dateRequired, refSubDate)
+    ) {
       return true;
     }
     const dataToCheck = {
@@ -561,8 +572,8 @@ function PermitCardInner({
       voucherCodesText: data.voucherCodesText === "CANCELLED" ? "CANCELLED" : "-",
       prePaidCode: data.prePaidCode === "CANCELLED" ? "CANCELLED" : "-",
     };
-    return isRecordCancelled(data, refSubDate, database) || isRecordCancelled(dataToCheck, refSubDate, database);
-  }, [data.todayDate, data.submissionDate, (data as any).completionTime, (data as any).startTime, (data as any).createdAt, data.validFrom, data.dateRequired, data.isCancelled, data.status, data.voucherCodesText, data.voucherCode, data.prePaidCode, data, database]);
+    return isRecordCancelled(data, refSubDate, database, backdateCheckOptions) || isRecordCancelled(dataToCheck, refSubDate, database, backdateCheckOptions);
+  }, [data.todayDate, data.submissionDate, (data as any).completionTime, (data as any).startTime, (data as any).createdAt, data.validFrom, data.dateRequired, data.isCancelled, data.status, data.voucherCodesText, data.voucherCode, data.prePaidCode, data, database, backdateCheckOptions]);
 
   // isDateRequiredOutsideValidWindow covers both "too far in the future" and
   // "too far in the past" in one boolean - this distinguishes which, purely
@@ -590,11 +601,11 @@ function PermitCardInner({
   }, [data.submissionDate, (data as any).completionTime, (data as any).startTime, (data as any).createdAt, data.todayDate]);
 
   const cancellationDetails = useMemo(() => {
-    return resolveCancellationDetails(data, database || [], refSubDate);
-  }, [data, database, refSubDate]);
+    return resolveCancellationDetails(data, database || [], refSubDate, backdateCheckOptions);
+  }, [data, database, refSubDate, backdateCheckOptions]);
 
   const getCancellationEmailContentCallback = useCallback(() => {
-    const details = resolveCancellationDetails(data, database || [], refSubDate);
+    const details = resolveCancellationDetails(data, database || [], refSubDate, backdateCheckOptions);
     return getCancellationEmailContent({
       vrm: data.vrm,
       driverName: data.name,
@@ -609,7 +620,7 @@ function PermitCardInner({
       activePermitExpiry: details.currentExpiryDate,
       reapplyDate: details.earliestRenewalDate,
     });
-  }, [data, database, refSubDate]);
+  }, [data, database, refSubDate, backdateCheckOptions]);
 
   const isReplacement = useMemo(() => {
     // Only Choose a code / EDIT can set replacementCode. Historical flags,
@@ -675,8 +686,8 @@ function PermitCardInner({
 
     // CANCELLED records are intentionally allowed through to the email composer.
     // Route cancelled records to handleSendClick to prepare the cancellation email and open Outlook.
-    const isCancelledCheck = isRecordCancelled(resendTargetRecord, recTodayDate, database) ||
-                             isRecordCancelled(recordToCheck, recTodayDate, database);
+    const isCancelledCheck = isRecordCancelled(resendTargetRecord, recTodayDate, database, backdateCheckOptions) ||
+                             isRecordCancelled(recordToCheck, recTodayDate, database, backdateCheckOptions);
 
     if (isCancelled || isCancelledCheck) {
       options?.clipboardSession?.rejectBlob(new Error("Permit is cancelled"));
@@ -929,13 +940,16 @@ function PermitCardInner({
       prePaidCode: record.prePaidCode === "CANCELLED" ? "CANCELLED" : "-",
     };
     const refSubDate = rec?.submissionDate || (rec as any)?.completionTime || (rec as any)?.startTime || (rec as any)?.createdAt || recTodayDate;
-    const isCancelledOutsideWindow = isDateRequiredOutsideValidWindow(rec?.validFrom || rec?.dateRequired || record?.validFrom || record?.dateRequired, refSubDate);
-    const isCancelled = isRecordCancelled(record, refSubDate, database) ||
-                        isRecordCancelled(recordToCheck, refSubDate, database) ||
+    const isCancelledOutsideWindow =
+      dispatchHistoryLoaded !== false &&
+      !isRecordDispatchedForBackdate(rec || record, backdateCheckOptions) &&
+      isDateRequiredOutsideValidWindow(rec?.validFrom || rec?.dateRequired || record?.validFrom || record?.dateRequired, refSubDate);
+    const isCancelled = isRecordCancelled(record, refSubDate, database, backdateCheckOptions) ||
+                        isRecordCancelled(recordToCheck, refSubDate, database, backdateCheckOptions) ||
                         isCancelledOutsideWindow;
 
     const isCancelledRec = Boolean(
-      (rec ? (isRecordCancelled(rec, refSubDate, database) || isCancelledOutsideWindow) : isCancelled) ||
+      (rec ? (isRecordCancelled(rec, refSubDate, database, backdateCheckOptions) || isCancelledOutsideWindow) : isCancelled) ||
       (rec && (
         rec.isCancelled === true ||
         (typeof rec.status === 'string' && rec.status.toLowerCase().includes('cancel')) ||
@@ -2038,11 +2052,14 @@ function PermitCardInner({
     };
 
     const targetRefSubDate = targetRec.submissionDate || (targetRec as any).completionTime || (targetRec as any).startTime || (targetRec as any).createdAt || targetTodayDate;
-    const isTargetOutsideWindow = isDateRequiredOutsideValidWindow(targetRec.validFrom || targetRec.dateRequired, targetRefSubDate);
+    const isTargetOutsideWindow =
+      dispatchHistoryLoaded !== false &&
+      !isRecordDispatchedForBackdate(targetRec, backdateCheckOptions) &&
+      isDateRequiredOutsideValidWindow(targetRec.validFrom || targetRec.dateRequired, targetRefSubDate);
 
     const targetIsCancelled = Boolean(
-      (targetRecord ? isRecordCancelled(targetRec, targetRefSubDate, database) : isCancelled) ||
-      isRecordCancelled(targetRec, targetRefSubDate, database) ||
+      (targetRecord ? isRecordCancelled(targetRec, targetRefSubDate, database, backdateCheckOptions) : isCancelled) ||
+      isRecordCancelled(targetRec, targetRefSubDate, database, backdateCheckOptions) ||
       isTargetOutsideWindow ||
       targetRec.isCancelled === true ||
       (typeof targetRec.status === 'string' && targetRec.status.toLowerCase().includes('cancel')) ||
@@ -2108,7 +2125,7 @@ function PermitCardInner({
     };
 
     if (targetIsCancelled) {
-      const details = resolveCancellationDetails(targetRec, database || [], targetRefSubDate);
+      const details = resolveCancellationDetails(targetRec, database || [], targetRefSubDate, backdateCheckOptions);
       const cancelContent = getCancellationEmailContent({
         vrm: targetVrm,
         driverName: targetDriverName,

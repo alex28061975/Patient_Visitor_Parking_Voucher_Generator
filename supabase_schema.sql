@@ -24,10 +24,12 @@ CREATE TABLE IF NOT EXISTS public.permits (
   replacement_code TEXT,
   original_voucher_code TEXT,
   pre_cancel_voucher_code TEXT,
+  replacement_sent_at TEXT,
   start_time TEXT,
   completion_time TEXT,
   created_at TIMESTAMPTZ DEFAULT NOW()
 );
+ALTER TABLE public.permits ADD COLUMN IF NOT EXISTS replacement_sent_at TEXT;
 
 -- 2. Create Vouchers Table
 CREATE TABLE IF NOT EXISTS public.vouchers (
@@ -309,5 +311,30 @@ $$;
 
 REVOKE EXECUTE ON FUNCTION public.replace_blocklist(JSONB) FROM public, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.replace_blocklist(JSONB) TO service_role;
+
+-- Ensure Realtime broadcasts changes for permits, vouchers, and dispatched_history across devices
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_publication WHERE pubname = 'supabase_realtime') THEN
+    IF NOT EXISTS (
+      SELECT 1 FROM pg_publication_tables
+      WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'permits'
+    ) THEN
+      ALTER PUBLICATION supabase_realtime ADD TABLE public.permits;
+    END IF;
+    IF NOT EXISTS (
+      SELECT 1 FROM pg_publication_tables
+      WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'vouchers'
+    ) THEN
+      ALTER PUBLICATION supabase_realtime ADD TABLE public.vouchers;
+    END IF;
+    IF NOT EXISTS (
+      SELECT 1 FROM pg_publication_tables
+      WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'dispatched_history'
+    ) THEN
+      ALTER PUBLICATION supabase_realtime ADD TABLE public.dispatched_history;
+    END IF;
+  END IF;
+END $$;
 
 

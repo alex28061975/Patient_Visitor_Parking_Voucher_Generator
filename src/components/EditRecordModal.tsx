@@ -22,6 +22,7 @@ interface EditRecordModalProps {
   vouchersDatabase: ParsedVoucherData[];
   dispatchedKeys?: string[] | Set<string>;
   unsentKeys?: string[] | Set<string>;
+  dispatchHistoryLoaded?: boolean;
   onClose: () => void;
   onSave: (updatedRecord: CsvPermitRecord) => void | Promise<any>;
   resolvedVoucherCode?: string;
@@ -35,6 +36,7 @@ function EditRecordModalComponent({
   vouchersDatabase,
   dispatchedKeys,
   unsentKeys,
+  dispatchHistoryLoaded = true,
   onClose,
   onSave,
   resolvedVoucherCode,
@@ -179,9 +181,9 @@ function EditRecordModalComponent({
       ) return true;
     }
     const reqDate = getRequestedPermitDateISO(record) || parseDateToISO(record.dateRequired || record.validFrom) || "";
-    if (isRecordCancelled(record, reqDate, database)) return true;
+    if (isRecordCancelled(record, reqDate, database, { dispatchedKeys, unsentKeys, dispatchHistoryLoaded })) return true;
     return false;
-  }, [record, database]);
+  }, [record, database, dispatchedKeys, unsentKeys, dispatchHistoryLoaded]);
 
   // Check if record is blocked
   const isBlocked = useMemo(() => {

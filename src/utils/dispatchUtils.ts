@@ -1,6 +1,7 @@
 import { CsvPermitRecord, getTodayISO, parseDateToISO, cleanVoucherCodeValue, addDays, formatDateDDMM } from "./csvParser";
 import {
   syncDispatchedToSupabase,
+  syncReplacementSentToSupabase,
   deleteDispatchedKeysFromSupabase,
   fetchDispatchedFromSupabase,
   checkDispatchedKeysViaServer,
@@ -297,6 +298,18 @@ export async function markRecordAsDispatched(
       };
     }
 
+    const repSentAt = typeof record.replacementSentAt === 'string' ? record.replacementSentAt.trim() : '';
+    if (repSentAt) {
+      const repSyncRes = await syncReplacementSentToSupabase(record, repSentAt, dispatchedByName);
+      if (!repSyncRes.success) {
+        return {
+          success: false,
+          error: repSyncRes.error || 'Failed to save replacement send timestamp to database',
+          isRlsError: repSyncRes.isRlsError
+        };
+      }
+    }
+
     return { success: true };
   } catch (error: any) {
     console.error('Error marking record as dispatched:', error);
@@ -337,6 +350,7 @@ export async function fetchDispatchedFormIdsFromSupabase(): Promise<{
   dispatchedKeys: string[];
   dispatchDates: Record<string, string>;
   dispatchBy: Record<string, string>;
+  replacementSentAtByKey?: Record<string, string>;
 } | null> {
   return fetchDispatchedFromSupabase();
 }

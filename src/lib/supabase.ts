@@ -476,27 +476,34 @@ export const syncPermitsToSupabase = async (records: CsvPermitRecord[], replaceA
         });
 
       let { error } = await client.from('permits').upsert(prepareChunk(), { onConflict: 'id' });
-      if (error) {
+      let retryAttempts = 0;
+      while (error && retryAttempts < 3) {
         const msg = String(error.message || '').toLowerCase();
-        if (
-          msg.includes('cancellation_reason') ||
-          msg.includes('replacement_code') ||
-          msg.includes('original_voucher_code') ||
-          msg.includes('pre_cancel_voucher_code') ||
-          msg.includes('replacement_sent_at')
-        ) {
-          if (msg.includes('cancellation_reason')) skipCancellation = true;
-          if (
-            msg.includes('replacement_code') ||
-            msg.includes('original_voucher_code') ||
-            msg.includes('pre_cancel_voucher_code')
-          ) {
-            skipReplacement = true;
-          }
-          if (msg.includes('replacement_sent_at')) skipReplacementSentAt = true;
-          const retryRes = await client.from('permits').upsert(prepareChunk(), { onConflict: 'id' });
-          error = retryRes.error;
+        let stripped = false;
+        if (msg.includes('cancellation_reason') && !skipCancellation) {
+          skipCancellation = true;
+          stripped = true;
         }
+        if (
+          (msg.includes('replacement_code') ||
+            msg.includes('original_voucher_code') ||
+            msg.includes('pre_cancel_voucher_code')) &&
+          !skipReplacement
+        ) {
+          skipReplacement = true;
+          stripped = true;
+        }
+        if (msg.includes('replacement_sent_at') && !skipReplacementSentAt) {
+          skipReplacementSentAt = true;
+          stripped = true;
+          console.warn(
+            'Supabase permits.replacement_sent_at column not found; retrying without it (replacement timestamps still sync via dispatched_history).'
+          );
+        }
+        if (!stripped) break;
+        retryAttempts++;
+        const retryRes = await client.from('permits').upsert(prepareChunk(), { onConflict: 'id' });
+        error = retryRes.error;
       }
       if (error) {
         if (isVoucherCodeConflictError(error)) {
@@ -575,33 +582,39 @@ export const updatePermitInSupabase = async (record: CsvPermitRecord): Promise<b
   };
 
   try {
-    let { error } = await client.from('permits').upsert(rawPayload, { onConflict: 'id' });
-    if (
-      error &&
-      (String(error.message || '').toLowerCase().includes('cancellation_reason') ||
-        String(error.message || '').toLowerCase().includes('replacement_code') ||
-        String(error.message || '').toLowerCase().includes('original_voucher_code') ||
-        String(error.message || '').toLowerCase().includes('pre_cancel_voucher_code') ||
-        String(error.message || '').toLowerCase().includes('replacement_sent_at'))
-    ) {
+    const payload = { ...rawPayload };
+    let { error } = await client.from('permits').upsert(payload, { onConflict: 'id' });
+    let retryAttempts = 0;
+    while (error && retryAttempts < 3) {
       const msg = String(error.message || '').toLowerCase();
-      const fallbackPayload = { ...rawPayload };
-      if (msg.includes('cancellation_reason')) {
-        delete fallbackPayload.cancellation_reason;
+      let stripped = false;
+      if (msg.includes('cancellation_reason') && 'cancellation_reason' in payload) {
+        delete payload.cancellation_reason;
+        stripped = true;
       }
       if (
-        msg.includes('replacement_code') ||
-        msg.includes('original_voucher_code') ||
-        msg.includes('pre_cancel_voucher_code')
+        (msg.includes('replacement_code') ||
+          msg.includes('original_voucher_code') ||
+          msg.includes('pre_cancel_voucher_code')) &&
+        ('replacement_code' in payload ||
+          'original_voucher_code' in payload ||
+          'pre_cancel_voucher_code' in payload)
       ) {
-        delete fallbackPayload.replacement_code;
-        delete fallbackPayload.original_voucher_code;
-        delete fallbackPayload.pre_cancel_voucher_code;
+        delete payload.replacement_code;
+        delete payload.original_voucher_code;
+        delete payload.pre_cancel_voucher_code;
+        stripped = true;
       }
-      if (msg.includes('replacement_sent_at')) {
-        delete fallbackPayload.replacement_sent_at;
+      if (msg.includes('replacement_sent_at') && 'replacement_sent_at' in payload) {
+        delete payload.replacement_sent_at;
+        stripped = true;
+        console.warn(
+          `Supabase permits.replacement_sent_at column not found while updating permit ${permitId}; retrying without it (replacement timestamp still syncs via dispatched_history).`
+        );
       }
-      const retryRes = await client.from('permits').upsert(fallbackPayload, { onConflict: 'id' });
+      if (!stripped) break;
+      retryAttempts++;
+      const retryRes = await client.from('permits').upsert(payload, { onConflict: 'id' });
       error = retryRes.error;
     }
 
@@ -903,10 +916,41 @@ export interface SupabaseDispatched {
   email?: string;
 }
 
+export const REPLACEMENT_SENT_KEY_PREFIX = 'REPLACEMENT_SENT:';
+
+export const normalizeReplacementTrackingKey = (key?: string | number | null): string => {
+  if (key === undefined || key === null) return '';
+  const s = String(key).trim().replace(/^#/, '');
+  if (!s || s === '-' || s.toLowerCase() === 'undefined' || s.toLowerCase() === 'null') return '';
+  return s;
+};
+
+export const getReplacementSentDispatchKey = (permitKey?: string | number | null): string => {
+  const clean = normalizeReplacementTrackingKey(permitKey);
+  return clean ? `${REPLACEMENT_SENT_KEY_PREFIX}${clean}` : '';
+};
+
+export const extractReplacementSentRecordKeys = (record?: CsvPermitRecord | null): string[] => {
+  if (!record) return [];
+  const keys: string[] = [];
+  const add = (val?: string | number | null) => {
+    const clean = normalizeReplacementTrackingKey(val);
+    if (clean && !keys.includes(clean)) keys.push(clean);
+  };
+  const formId = normalizeReplacementTrackingKey(record.formId);
+  const id = normalizeReplacementTrackingKey(record.id);
+  if (formId && !formId.startsWith('row-')) add(formId);
+  if (id && !id.startsWith('row-')) add(id);
+  if (formId) add(formId);
+  if (id) add(id);
+  return keys;
+};
+
 export const fetchDispatchedFromSupabase = async (): Promise<{
   dispatchedKeys: string[];
   dispatchDates: Record<string, string>;
   dispatchBy: Record<string, string>;
+  replacementSentAtByKey: Record<string, string>;
 } | null> => {
   const client = getSupabaseClient();
   if (!client) return null;
@@ -957,17 +1001,33 @@ export const fetchDispatchedFromSupabase = async (): Promise<{
     const dispatchedKeys: string[] = [];
     const dispatchDates: Record<string, string> = {};
     const dispatchBy: Record<string, string> = {};
+    const replacementSentAtByKey: Record<string, string> = {};
+    const replacementSentAtMsByKey: Record<string, number> = {};
     allData.forEach((item: any) => {
       if (item && item.key) {
         const cleanKey = String(item.key).trim();
-        if (cleanKey) {
-          dispatchedKeys.push(cleanKey);
-          if (item.dispatch_date) dispatchDates[cleanKey] = item.dispatch_date;
-          if (item.dispatch_by) dispatchBy[cleanKey] = item.dispatch_by;
+        if (!cleanKey) return;
+        if (cleanKey.startsWith(REPLACEMENT_SENT_KEY_PREFIX)) {
+          const targetKey = normalizeReplacementTrackingKey(cleanKey.slice(REPLACEMENT_SENT_KEY_PREFIX.length));
+          const rawTs = String(item.dispatch_date || item.created_at || '').trim();
+          if (targetKey && rawTs) {
+            const parsedMs = Date.parse(rawTs);
+            const prevMs = replacementSentAtMsByKey[targetKey] ?? -Infinity;
+            if (!replacementSentAtByKey[targetKey] || (!isNaN(parsedMs) && parsedMs >= prevMs)) {
+              replacementSentAtByKey[targetKey] = rawTs;
+              if (!isNaN(parsedMs)) {
+                replacementSentAtMsByKey[targetKey] = parsedMs;
+              }
+            }
+          }
+          return;
         }
+        dispatchedKeys.push(cleanKey);
+        if (item.dispatch_date) dispatchDates[cleanKey] = item.dispatch_date;
+        if (item.dispatch_by) dispatchBy[cleanKey] = item.dispatch_by;
       }
     });
-    return { dispatchedKeys, dispatchDates, dispatchBy };
+    return { dispatchedKeys, dispatchDates, dispatchBy, replacementSentAtByKey };
   } catch (err) {
     console.error('Failed to fetch dispatched from Supabase:', err);
     reportCloudSyncError('fetchDispatched', err);
@@ -1057,6 +1117,7 @@ export const cleanupCorruptedDispatchedKeys = async (): Promise<{ count: number;
       .filter((item: any) => {
         const k = String(item?.key || '').trim();
         if (!k) return true;
+        if (k.startsWith(REPLACEMENT_SENT_KEY_PREFIX)) return false;
         if (/^\d{8}$/.test(k)) return true;
         if (/^\d{4}-\d{2}-\d{2}$/.test(k)) return true;
         if (k.toUpperCase() === 'UNDEFINED' || k.toUpperCase() === 'NULL') return true;
@@ -1210,6 +1271,35 @@ export const syncDispatchedToSupabase = async (
       isRlsError: false
     };
   }
+};
+
+export const syncReplacementSentToSupabase = async (
+  record: CsvPermitRecord,
+  sentAtIso: string,
+  dispatchedBy: string = 'System User'
+): Promise<DispatchedSyncResult> => {
+  const keys = extractReplacementSentRecordKeys(record);
+  const primaryKey = keys[0] || '';
+  const dispatchKey = getReplacementSentDispatchKey(primaryKey);
+  if (!dispatchKey) {
+    return { success: false, error: 'Could not determine permit key for replacement tracking' };
+  }
+  const cleanTimestamp = String(sentAtIso || '').trim() || new Date().toISOString();
+  return syncDispatchedToSupabase(
+    dispatchKey,
+    cleanTimestamp,
+    dispatchedBy || 'System User',
+    record.vrm,
+    record.email
+  );
+};
+
+export const deleteReplacementSentFromSupabase = async (record: CsvPermitRecord): Promise<boolean> => {
+  const keys = extractReplacementSentRecordKeys(record)
+    .map((k) => getReplacementSentDispatchKey(k))
+    .filter(Boolean);
+  if (keys.length === 0) return true;
+  return deleteDispatchedKeysFromSupabase(keys);
 };
 
 export const deleteDispatchedFromSupabase = async (key: string): Promise<boolean> => {

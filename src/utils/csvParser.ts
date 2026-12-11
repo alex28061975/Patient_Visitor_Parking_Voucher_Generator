@@ -1509,119 +1509,296 @@ export function getTodayISO(): string {
   return `${year}-${month}-${day}`;
 }
 
-export const MAX_DAYS_AHEAD = 2;
+export const MAX_DAYS_AHEAD = 6;
+export const MAX_DAYS_BACKDATED = 6;
 
-export function isPermitFuture(record: any): boolean {
+export interface BackdateCheckOptions {
+  dispatchedKeys?: string[] | Set<string>;
+  unsentKeys?: string[] | Set<string>;
+  dispatchHistoryLoaded?: boolean;
+}
+
+function fnv1aHashForDispatchKey(str: string): string {
+  let hash = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    hash ^= str.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(36);
+}
+
+function getBackdateDispatchKeys(record: any): string[] {
+  if (!record) return [];
+  const keys = new Set<string>();
+  const add = (k?: string | number | null) => {
+    if (k === undefined || k === null) return;
+    const str = String(k).trim();
+    if (str) keys.add(str);
+  };
+  const addWithAliases = (raw?: string | number | null) => {
+    if (raw === undefined || raw === null) return;
+    const str = String(raw).trim();
+    if (!str) return;
+    add(str);
+    const cleanNum = str.replace(/[^0-9]/g, "");
+    if (cleanNum) {
+      add(cleanNum);
+      add(`FORM_${cleanNum}`);
+    }
+  };
+
+  if (record.formId !== undefined && record.formId !== null && String(record.formId).trim() !== "") {
+    addWithAliases(record.formId);
+  } else if (record.id !== undefined && record.id !== null && String(record.id).trim() !== "") {
+    addWithAliases(record.id);
+  } else {
+    const fallbackVrm = (record.vrm || "").toString().trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+    const fallbackDate = (record.dateRequired || record.validFrom || record.todayDate || "").toString().trim();
+    if (fallbackVrm && fallbackDate) add(`${fallbackVrm}_${fallbackDate}`);
+    else if (fallbackVrm) add(fallbackVrm);
+  }
+
+  addWithAliases(record.id);
+  addWithAliases(record.formId);
+
+  const vrm = (record.vrm || "").toString().trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const email = (record.email || record.driverEmail || "").toString().trim().toLowerCase();
+  const dateRequired = (record.dateRequired || record.validFrom || record.todayDate || "").toString().trim();
+  const driverName = (record.driverName || record.name || "").toString().trim().toLowerCase();
+  const stableSeed = `${vrm}_${email}_${dateRequired}_${driverName}`;
+  if (stableSeed.replace(/_/g, "").length > 0) {
+    add(`rec_${fnv1aHashForDispatchKey(stableSeed)}`);
+  }
+
+  return Array.from(keys);
+}
+
+export function isRecordDispatchedForBackdate(record: any, options?: BackdateCheckOptions): boolean {
   if (!record) return false;
-  const canonicalReason = String(record.cancellationReason || "").trim().toUpperCase();
-  if (canonicalReason === "FUTURE") return true;
+  const recordKeys = getBackdateDispatchKeys(record);
 
-  const reqDateIso = parseDateToISO(record.dateRequired || record.validFrom || "");
-  if (!reqDateIso) return false;
+  const unsentSet = options?.unsentKeys
+    ? (options.unsentKeys instanceof Set ? options.unsentKeys : new Set(options.unsentKeys))
+    : null;
+  if (unsentSet && unsentSet.size > 0 && recordKeys.some((k) => unsentSet.has(k))) {
+    return false;
+  }
 
-  const subMs = extractRecordSubmissionTimeMs(record);
-  let refMs: number | null = subMs > 0 ? subMs : null;
+  const statusUpper = String(record.status || "").trim().toUpperCase();
+  if (statusUpper === "UNSENT") {
+    return false;
+  }
 
-  if (!refMs || refMs <= 0) {
-    const rawRef = record.todayDate || record.processingDate || record.submissionDate;
-    if (rawRef) {
-      const refIso = parseDateToISO(String(rawRef));
-      if (/^\d{4}-\d{2}-\d{2}$/.test(refIso)) {
-        const [ry, rm, rd] = refIso.split("-").map(Number);
-        refMs = new Date(ry, rm - 1, rd, 0, 0, 0, 0).getTime();
+  const dispatchedSet = options?.dispatchedKeys
+    ? (options.dispatchedKeys instanceof Set ? options.dispatchedKeys : new Set(options.dispatchedKeys))
+    : null;
+  if (dispatchedSet && dispatchedSet.size > 0 && recordKeys.some((k) => dispatchedSet.has(k))) {
+    return true;
+  }
+
+  const hasNonEmptyTimestamp = (val: unknown): boolean => {
+    if (val === undefined || val === null) return false;
+    const s = String(val).trim();
+    if (!s || s === "-" || s === "—" || s.toLowerCase() === "null" || s.toLowerCase() === "undefined") {
+      return false;
+    }
+    return true;
+  };
+
+  return Boolean(
+    record.isDispatched === true ||
+    statusUpper === "SENT" ||
+    statusUpper === "DISPATCHED" ||
+    record.emailSent === true ||
+    hasNonEmptyTimestamp(record.dispatchedAt) ||
+    hasNonEmptyTimestamp(record.replacementSentAt)
+  );
+}
+
+function getOriginalSubmissionInfo(record: any): { dateISO: string; ms: number | null } | null {
+  if (!record) return null;
+  const candidates = [
+    record.completionTime,
+    record.completion_time,
+    record.startTime,
+    record.start_time,
+    record.submissionTime,
+    record.submission_time,
+    record.submittedAt,
+    record.submitted_at,
+    record.submissionDate,
+    record.submission_date,
+    record.createdAt,
+    record.created_at
+  ];
+
+  for (const raw of candidates) {
+    if (raw === undefined || raw === null) continue;
+    if (raw instanceof Date) {
+      const t = raw.getTime();
+      if (!isNaN(t) && t > 0) {
+        const y = raw.getFullYear();
+        const m = String(raw.getMonth() + 1).padStart(2, "0");
+        const d = String(raw.getDate()).padStart(2, "0");
+        return { dateISO: `${y}-${m}-${d}`, ms: t };
       }
+      continue;
+    }
+    if (typeof raw === "number") {
+      const ms = safeParseDateToTimestamp(raw);
+      if (ms !== null && !isNaN(ms) && ms > 0) {
+        const d = new Date(ms);
+        const dateISO = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+        return { dateISO, ms };
+      }
+      continue;
+    }
+    const s = String(raw).trim();
+    if (!s || s === "-" || s === "—" || s.toLowerCase() === "null" || s.toLowerCase() === "undefined") {
+      continue;
+    }
+    const iso = normalizePermitDateUKFirstToISO(s) || parseDateToISO(s);
+    const ms = safeParseDateToTimestamp(s);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(iso)) {
+      return { dateISO: iso, ms: ms !== null && !isNaN(ms) ? ms : null };
+    }
+    if (ms !== null && !isNaN(ms) && ms > 0) {
+      const d = new Date(ms);
+      const fallbackIso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+      return { dateISO: fallbackIso, ms };
     }
   }
 
-  if (!refMs || refMs <= 0) return false;
+  return null;
+}
 
-  const refDate = new Date(refMs);
-  const refStartOfDayMs = new Date(refDate.getFullYear(), refDate.getMonth(), refDate.getDate(), 0, 0, 0, 0).getTime();
+export function getOriginalSubmissionDateISO(record: any): string {
+  return getOriginalSubmissionInfo(record)?.dateISO || "";
+}
+
+export function isPermitFuture(record: any, options?: BackdateCheckOptions): boolean {
+  if (!record) return false;
+  if (isRecordDispatchedForBackdate(record, options)) return false;
+
+  const canonicalReason = String(record.cancellationReason || "").trim().toUpperCase();
+  if (canonicalReason === "FUTURE") return true;
+
+  if (options?.dispatchHistoryLoaded === false) return false;
+
+  const validFromRaw =
+    record.validFrom ||
+    record.valid_from ||
+    record.dateRequired ||
+    record["Valid From"] ||
+    record["Date Required"] ||
+    "";
+  const reqDateIso = normalizePermitDateUKFirstToISO(String(validFromRaw)) || parseDateToISO(String(validFromRaw));
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(reqDateIso)) return false;
+
+  const origSub = getOriginalSubmissionInfo(record);
+  let refIso = origSub?.dateISO || "";
+
+  if (!refIso) {
+    const rawRef = record.todayDate || record.processingDate || record.submissionDate;
+    if (rawRef) {
+      refIso = normalizePermitDateUKFirstToISO(String(rawRef)) || parseDateToISO(String(rawRef));
+    }
+  }
+
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(refIso)) return false;
+
+  const [ry, rm, rd] = refIso.split("-").map(Number);
   const [py, pm, pd] = reqDateIso.split("-").map(Number);
-  const parkingStartOfDayMs = new Date(py, pm - 1, pd, 0, 0, 0, 0).getTime();
-  const aheadDays = Math.floor((parkingStartOfDayMs - refStartOfDayMs) / 86400000);
+  const aheadDays = Math.round((Date.UTC(py, pm - 1, pd) - Date.UTC(ry, rm - 1, rd)) / 86400000);
   return aheadDays > MAX_DAYS_AHEAD;
 }
 
 export function isDateRequiredOutsideValidWindow(dateRequiredStr?: string, referenceDateStr?: string): boolean {
   if (!dateRequiredStr) return false;
-  const iso = parseDateToISO(String(dateRequiredStr));
+  const iso = normalizePermitDateUKFirstToISO(String(dateRequiredStr)) || parseDateToISO(String(dateRequiredStr));
   if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return false;
 
-  const refIso = referenceDateStr ? parseDateToISO(String(referenceDateStr)) : "";
-  let today: Date;
+  const refIso = referenceDateStr
+    ? (normalizePermitDateUKFirstToISO(String(referenceDateStr)) || parseDateToISO(String(referenceDateStr)))
+    : "";
+  let ry: number;
+  let rm: number;
+  let rd: number;
   if (/^\d{4}-\d{2}-\d{2}$/.test(refIso)) {
-    const [ry, rm, rd] = refIso.split("-").map(Number);
-    today = new Date(ry, rm - 1, rd, 0, 0, 0, 0);
+    [ry, rm, rd] = refIso.split("-").map(Number);
   } else {
     const now = new Date();
-    today = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+    ry = now.getFullYear();
+    rm = now.getMonth() + 1;
+    rd = now.getDate();
   }
 
   const [py, pm, pd] = iso.split("-").map(Number);
-  const parkingDate = new Date(py, pm - 1, pd, 0, 0, 0, 0);
-
-  const daysDiff = Math.floor((parkingDate.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
-  // A permit is 7 days (day 0 to day 6). By day 7 (e.g. 19/09 for 12/09), daysDiff is <= -7, meaning it has expired.
-  return daysDiff <= -7 || daysDiff > MAX_DAYS_AHEAD;
+  const daysDiff = Math.round((Date.UTC(py, pm - 1, pd) - Date.UTC(ry, rm - 1, rd)) / 86400000);
+  // 7-day inclusive window counting start date as day 1:
+  // Valid when -MAX_DAYS_BACKDATED (-6) <= daysDiff <= MAX_DAYS_AHEAD (+6).
+  return daysDiff < -MAX_DAYS_BACKDATED || daysDiff > MAX_DAYS_AHEAD;
 }
 
 /**
- * Evaluates whether a permit requested a start date that is 7 or more days in the past
- * relative to its submission timestamp (completion_time / start_time / created_at) or reference date.
+ * Evaluates whether a permit requested a Valid From date outside the 7-day backdate window
+ * (counting the start date itself as day 1, i.e., backdated > MAX_DAYS_BACKDATED (6) calendar days,
+ * or >= 7 calendar days before the original recorded submission date).
+ * Already-dispatched permits and records evaluated while dispatch history is unavailable are never cancelled.
  */
-export function isPermitExpiredBackdate(record: any, referenceDateStr?: string): boolean {
+export function isPermitExpiredBackdate(
+  record: any,
+  referenceDateStr?: string,
+  options?: BackdateCheckOptions
+): boolean {
   if (!record) return false;
-
-  const validFromStr = record.validFrom || record.dateRequired;
-  if (!validFromStr) return false;
-  const validFromISO = parseDateToISO(String(validFromStr));
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(validFromISO)) return false;
-
-  const [py, pm, pd] = validFromISO.split("-").map(Number);
-  const validFromStartOfDayMs = new Date(py, pm - 1, pd, 0, 0, 0, 0).getTime();
-
-  // Reference date/time preference:
-  // 1. Completion / submission time on record (completionTime, startTime, createdAt, created_at, submissionDate)
-  // 2. referenceDateStr passed in (e.g. todayDateOrReference or processingDate)
-  // 3. Fallback to now
-  const rawSubTime = record.completionTime || record.startTime || record.createdAt || record.created_at || record.submissionDate;
-  let subMs: number | null = null;
-  if (rawSubTime) {
-    subMs = safeParseDateToTimestamp(rawSubTime);
+  if (options?.dispatchHistoryLoaded === false) {
+    return false;
   }
-  if (!subMs || isNaN(subMs)) {
-    const rawRef = referenceDateStr || record.todayDate || record.processingDate;
-    if (rawRef) {
-      subMs = safeParseDateToTimestamp(rawRef);
-      if (!subMs || isNaN(subMs)) {
-        const refIso = parseDateToISO(String(rawRef));
-        if (/^\d{4}-\d{2}-\d{2}$/.test(refIso)) {
-          const [ry, rm, rd] = refIso.split("-").map(Number);
-          subMs = new Date(ry, rm - 1, rd, 0, 0, 0, 0).getTime();
-        }
-      }
-    }
-  }
-  if (!subMs || isNaN(subMs)) {
+  if (isRecordDispatchedForBackdate(record, options)) {
     return false;
   }
 
-  // 1. Precise timestamp check: valid_from date (00:00:00) is 7+ days (7 * 86400000 ms) earlier than submission timestamp
-  const diffMs = subMs - validFromStartOfDayMs;
-  if (diffMs >= 7 * 86400000) {
-    return true;
+  const validFromStr =
+    record.validFrom ||
+    record.valid_from ||
+    record.dateRequired ||
+    record["Valid From"] ||
+    record["Date Required"];
+  if (!validFromStr) return false;
+  const validFromISO = normalizePermitDateUKFirstToISO(String(validFromStr)) || parseDateToISO(String(validFromStr));
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(validFromISO)) return false;
+
+  const [py, pm, pd] = validFromISO.split("-").map(Number);
+  const validFromUtcMs = Date.UTC(py, pm - 1, pd);
+
+  const origSub = getOriginalSubmissionInfo(record);
+
+  if (origSub && /^\d{4}-\d{2}-\d{2}$/.test(origSub.dateISO)) {
+    const [sy, sm, sd] = origSub.dateISO.split("-").map(Number);
+    const daysBackdated = Math.round((Date.UTC(sy, sm - 1, sd) - validFromUtcMs) / 86400000);
+    return daysBackdated > MAX_DAYS_BACKDATED;
   }
 
-  // 2. Calendar day check: if submitted on 19/09 for 12/09, diff is >= 7 days
-  const subDate = new Date(subMs);
-  const subStartOfDayMs = new Date(subDate.getFullYear(), subDate.getMonth(), subDate.getDate(), 0, 0, 0, 0).getTime();
-  const calendarDayDiff = Math.floor((subStartOfDayMs - validFromStartOfDayMs) / 86400000);
-  if (calendarDayDiff >= 7) {
-    return true;
+  // Fallback when original submission time is missing: use explicit reference / today / processing date.
+  const rawRef = referenceDateStr || record.todayDate || record.processingDate;
+  if (!rawRef) return false;
+
+  let refIso = normalizePermitDateUKFirstToISO(String(rawRef)) || parseDateToISO(String(rawRef));
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(refIso)) {
+    const refMs = safeParseDateToTimestamp(rawRef);
+    if (refMs !== null && !isNaN(refMs)) {
+      const d = new Date(refMs);
+      refIso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    }
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(refIso)) {
+    return false;
   }
 
-  return false;
+  const [ry, rm, rd] = refIso.split("-").map(Number);
+  const daysBackdated = Math.round((Date.UTC(ry, rm - 1, rd) - validFromUtcMs) / 86400000);
+  return daysBackdated > MAX_DAYS_BACKDATED;
 }
 
 export function parseUKDate(dateStr: string): string {
@@ -2467,33 +2644,49 @@ export function isVoucherExactPeriodEligible(
   return isVoucherForPermitDateRange(voucher, requestedDateStr, permitToDateStr);
 }
 
-export function isRecordCancelledCanonical(record: any, todayDateOrReference?: string, database?: CsvPermitRecord[]): boolean {
+export function isRecordCancelledCanonical(
+  record: any,
+  todayDateOrReference?: string,
+  database?: CsvPermitRecord[],
+  options?: BackdateCheckOptions
+): boolean {
   if (!record) return false;
-  if (record.cancellationReason === "MANUAL" || record.cancellationReason === "BLOCKLIST" || record.cancellationReason === "FUTURE" || isPermitFuture(record)) return true;
+  const isDispatchedRec = isRecordDispatchedForBackdate(record, options);
+  if (record.cancellationReason === "MANUAL" || record.cancellationReason === "BLOCKLIST") return true;
+  if (!isDispatchedRec && (record.cancellationReason === "FUTURE" || isPermitFuture(record, options))) return true;
   if (record.cancellationReason === "DUPLICATE_VRM") {
     if (database && database.length > 0) {
       const rawRefDate = todayDateOrReference || record.todayDate || record.processingDate;
       const referenceDate = rawRefDate ? (parseDateToISO(String(rawRefDate)) || "") : "";
-      return checkIsBlockedDuplicate(record, database, referenceDate);
+      return checkIsBlockedDuplicate(record, database, referenceDate, undefined, options);
     }
     return false;
   }
   if (isVrmSilentBlockedSync(record.vrm) || String(record.status || "").trim().toUpperCase() === "BLOCKED") return true;
 
   const rawRefDate = todayDateOrReference || record.todayDate || record.processingDate;
-  const referenceDate = rawRefDate 
-    ? (parseDateToISO(String(rawRefDate)) || "") 
+  const referenceDate = rawRefDate
+    ? (normalizePermitDateUKFirstToISO(String(rawRefDate)) || parseDateToISO(String(rawRefDate)) || "")
     : "";
-  const isBackdate = isPermitExpiredBackdate(record, referenceDate);
+  const isBackdate = isPermitExpiredBackdate(record, referenceDate, options);
   const dateRequired = record.dateRequired || record.validFrom || "";
-  const reqIso = parseDateToISO(dateRequired);
-  const isExpiredDate = referenceDate && reqIso && Math.floor((new Date(reqIso + "T00:00:00").getTime() - new Date(referenceDate + "T00:00:00").getTime()) / 86400000) <= -7;
-  if (isBackdate || Boolean(isExpiredDate)) return true;
+  const reqIso = normalizePermitDateUKFirstToISO(String(dateRequired)) || parseDateToISO(String(dateRequired));
+  const calcUtcDayDiff = (fromIso: string, refIso: string): number => {
+    const [fy, fm, fd] = fromIso.split("-").map(Number);
+    const [ry, rm, rd] = refIso.split("-").map(Number);
+    return Math.round((Date.UTC(fy, fm - 1, fd) - Date.UTC(ry, rm - 1, rd)) / 86400000);
+  };
+  const isExpiredDate =
+    !isDispatchedRec &&
+    options?.dispatchHistoryLoaded !== false &&
+    !getOriginalSubmissionDateISO(record) &&
+    Boolean(referenceDate && reqIso && /^\d{4}-\d{2}-\d{2}$/.test(referenceDate) && /^\d{4}-\d{2}-\d{2}$/.test(reqIso)) &&
+    calcUtcDayDiff(reqIso, referenceDate) < -MAX_DAYS_BACKDATED;
+  if (isBackdate || isExpiredDate) return true;
 
-  const rawSubDate = record.completionTime || record.startTime || record.createdAt || record.submissionDate;
-  const subDateIso = rawSubDate ? parseDateToISO(String(rawSubDate)) : "";
-  if (subDateIso && reqIso) {
-    const aheadDays = Math.floor((new Date(reqIso + "T00:00:00").getTime() - new Date(subDateIso + "T00:00:00").getTime()) / 86400000);
+  const subDateIso = getOriginalSubmissionDateISO(record);
+  if (!isDispatchedRec && options?.dispatchHistoryLoaded !== false && subDateIso && reqIso && /^\d{4}-\d{2}-\d{2}$/.test(reqIso)) {
+    const aheadDays = calcUtcDayDiff(reqIso, subDateIso);
     if (aheadDays > MAX_DAYS_AHEAD) {
       return true;
     }
@@ -2506,7 +2699,7 @@ export function isRecordCancelledCanonical(record: any, todayDateOrReference?: s
 
   // ⭐ Live duplicate check: same VRM, requested within overlapping dates of an earlier non-cancelled request
   if (database && database.length > 0) {
-    if (checkIsBlockedDuplicate(record, database, referenceDate)) {
+    if (checkIsBlockedDuplicate(record, database, referenceDate, undefined, options)) {
       return true;
     }
     return false;
@@ -2522,7 +2715,8 @@ export function getSpreadsheetMatchingAllocationsMap(
   database: CsvPermitRecord[] = [],
   processingDate: string = "",
   vouchersDatabase: ParsedVoucherData[] = [],
-  customVouchersMap?: Record<string, string>
+  customVouchersMap?: Record<string, string>,
+  backdateOptions?: BackdateCheckOptions
 ): Map<string, string> {
   const map = new Map<string, string>();
   const activeFromISO = parseDateToISO(processingDate);
@@ -2593,7 +2787,7 @@ export function getSpreadsheetMatchingAllocationsMap(
       return;
     }
 
-    if (isRecordCancelledCanonical(r, reqDate || processingDate, effectiveDatabase)) {
+    if (isRecordCancelledCanonical(r, reqDate || processingDate, effectiveDatabase, backdateOptions)) {
       map.set(recordKey, "CANCELLED");
       return;
     }
@@ -2646,7 +2840,7 @@ export function getSpreadsheetMatchingAllocationsMap(
       ? (parseDateToISO(r.validTo) || (reqDateD ? addDaysSafe(reqDateD, 6) : ""))
       : (r.dateExpiry ? (parseDateToISO(r.dateExpiry) || (reqDateD ? addDaysSafe(reqDateD, 6) : "")) : (reqDateD ? addDaysSafe(reqDateD, 6) : ""));
 
-    if (isRecordCancelledCanonical(r, reqDateD || processingDate, effectiveDatabase)) {
+    if (isRecordCancelledCanonical(r, reqDateD || processingDate, effectiveDatabase, backdateOptions)) {
       map.set(recordKey, "CANCELLED");
       return;
     }
@@ -3406,7 +3600,8 @@ export function checkIsBlockedDuplicate(
   record: { vrm?: string; validFrom?: string; validTo?: string; dateExpiry?: string; dateRequired?: string; id?: string | number; formId?: string | number; voucherCode?: string; createdAt?: string; startTime?: string; driverName?: string; isCancelled?: boolean; status?: string; voucherCodesText?: string; prePaidCode?: string; cancellationReason?: string },
   database: CsvPermitRecord[],
   refDateISO?: string,
-  visited?: Set<string>
+  visited?: Set<string>,
+  options?: BackdateCheckOptions
 ): boolean {
   if (!record || !record.vrm) return false;
   
@@ -3421,7 +3616,7 @@ export function checkIsBlockedDuplicate(
   if (
     record.cancellationReason === "MANUAL" ||
     record.cancellationReason === "BLOCKLIST" ||
-    (record.cancellationReason === "EXPIRED" && isPermitExpiredBackdate(record, refDateISO)) ||
+    (record.cancellationReason === "EXPIRED" && !isRecordDispatchedForBackdate(record, options) && (options?.dispatchHistoryLoaded === false || isPermitExpiredBackdate(record, refDateISO, options) || isPermitFuture(record, options))) ||
     isVrmSilentBlockedSync(record.vrm) ||
     (typeof record.status === "string" && record.status.trim().toUpperCase() === "BLOCKED")
   ) {
@@ -3431,8 +3626,15 @@ export function checkIsBlockedDuplicate(
   const reqIsoX = parseDateToISO(record.dateRequired || record.validFrom || "") || 
                   parseDateToISO(record.startTime || record.createdAt || "") || 
                   refDateISO || getTodayISO();
-  const cacheKey = `${String(record.formId ?? record.id ?? cleanVrm)}_${reqIsoX}_${cleanVrm}_${database.length}`;
-  if (blockedDuplicateCheckCache.has(cacheKey)) {
+  const dispatchedCountOpt = options?.dispatchedKeys
+    ? (options.dispatchedKeys instanceof Set ? options.dispatchedKeys.size : options.dispatchedKeys.length)
+    : 0;
+  const unsentCountOpt = options?.unsentKeys
+    ? (options.unsentKeys instanceof Set ? options.unsentKeys.size : options.unsentKeys.length)
+    : 0;
+  const cacheKey = `${String(record.formId ?? record.id ?? cleanVrm)}_${reqIsoX}_${cleanVrm}_${database.length}_${options?.dispatchHistoryLoaded ?? "u"}_${dispatchedCountOpt}_${unsentCountOpt}`;
+  const bypassBlockedCache = Boolean(options?.dispatchedKeys || options?.unsentKeys || options?.dispatchHistoryLoaded !== undefined);
+  if (!bypassBlockedCache && blockedDuplicateCheckCache.has(cacheKey)) {
     return blockedDuplicateCheckCache.get(cacheKey)!;
   }
 
@@ -3506,16 +3708,17 @@ export function checkIsBlockedDuplicate(
       earlier?.cancellationReason === "MANUAL" ||
       earlier?.cancellationReason === "EXPIRED" ||
       earlier?.cancellationReason === "FUTURE" ||
-      isPermitFuture(earlier) ||
+      isPermitFuture(earlier, options) ||
       Boolean(earlier?.cancellationReason);
 
-    // Check if earlier record is genuinely invalid (cancelled, silent blocked on security blocklist, or expired date)
+    // Check if earlier record is genuinely invalid (cancelled, silent blocked on security blocklist, or outside 7-day window)
+    const isEarlierDispatched = isRecordDispatchedForBackdate(earlier, options);
     const earlierIsInvalid = 
       isEarlierCancelled ||
       isVrmSilentBlockedSync(earlier?.vrm) ||
       (typeof earlier?.status === "string" && earlier.status.trim().toUpperCase() === "BLOCKED") ||
-      isDateRequiredOutsideValidWindow(earlierDateRequired, earlierRefDate) ||
-      isPermitExpiredBackdate(earlier, earlierRefDate);
+      (!isEarlierDispatched && options?.dispatchHistoryLoaded !== false && isDateRequiredOutsideValidWindow(earlierDateRequired, earlierRefDate)) ||
+      isPermitExpiredBackdate(earlier, earlierRefDate, options);
 
     if (earlierIsInvalid) {
       continue;
@@ -3529,7 +3732,7 @@ export function checkIsBlockedDuplicate(
     const earlierId = String(earlier.formId ?? earlier.id ?? "");
     if (earlierId && !currentVisited.has(earlierId)) {
       currentVisited.add(earlierId);
-      if (checkIsBlockedDuplicate(earlier, database, earlierRefDate, currentVisited)) {
+      if (checkIsBlockedDuplicate(earlier, database, earlierRefDate, currentVisited, options)) {
         // Earlier record is itself a duplicate of an even earlier record, so it will be cancelled and does not block this permit
         continue;
       }
@@ -3581,9 +3784,10 @@ function simpleStringHash(str: string): number {
 export function isRecordCancelled(
   record: any,
   todayDateOrReference?: string,
-  database?: CsvPermitRecord[]
+  database?: CsvPermitRecord[],
+  options?: BackdateCheckOptions
 ): boolean {
-  return isRecordCancelledCanonical(record, todayDateOrReference, database);
+  return isRecordCancelledCanonical(record, todayDateOrReference, database, options);
 }
 
 export function resolvePermitDate(record?: any): string {
@@ -3951,11 +4155,20 @@ export function hasReplacementBeenSent(
     cleanCurr !== "PENDING" &&
     cleanOrig !== cleanCurr
   );
+  const hasExplicitReplacementTimestamp = Boolean(
+    normalizeReapplicationTimestampMs((record as any).replacementSentAt) !== null ||
+    normalizeReapplicationTimestampMs((record as any).replacement_sent_at) !== null ||
+    normalizeReapplicationTimestampMs((record as any).replacementDispatchedAt) !== null ||
+    normalizeReapplicationTimestampMs((record as any).replacement_dispatched_at) !== null ||
+    normalizeReapplicationTimestampMs((record as any).resentAt) !== null ||
+    normalizeReapplicationTimestampMs((record as any).resent_at) !== null
+  );
   const flaggedAsReplacement = Boolean(
     (record.replacementCode && record.replacementCode !== "-" && record.replacementCode !== "CANCELLED") ||
     record.isResend ||
     record.emailTemplate === "replacement" ||
-    hasReplacedVoucher
+    hasReplacedVoucher ||
+    hasExplicitReplacementTimestamp
   );
   if (!flaggedAsReplacement) return false;
 
@@ -4081,7 +4294,7 @@ function getRealSubmissionTimestampMs(record?: any): number {
   return 0;
 }
 
-function isCandidateExplicitlyCancelled(candidate?: any): boolean {
+function isCandidateExplicitlyCancelled(candidate?: any, dispatchedKeys?: string[] | Set<string>): boolean {
   if (!candidate) return true;
   const candStatus = String(candidate.status || "").trim().toUpperCase();
   const candVoucher = String(candidate.voucherCode || "").trim().toUpperCase();
@@ -4098,7 +4311,7 @@ function isCandidateExplicitlyCancelled(candidate?: any): boolean {
     candPrePaid === "CANCELLED" ||
     Boolean(candidate.cancellationReason) ||
     isVrmSilentBlockedSync(candidate.vrm) ||
-    isPermitFuture(candidate)
+    isPermitFuture(candidate, dispatchedKeys ? { dispatchedKeys } : undefined)
   );
 }
 
@@ -4181,7 +4394,7 @@ function findResolvingPermitInCandidates(
   for (const candidate of candidates) {
     if (!candidate) continue;
     if (isSamePermitRecord(candidate, record)) continue;
-    if (isCandidateExplicitlyCancelled(candidate)) continue;
+    if (isCandidateExplicitlyCancelled(candidate, dispatchedKeys)) continue;
     if (!isPermitDispatchedForLookup(candidate, dispatchedKeys, customIsDispatched)) continue;
     if (!isCandidateStrictlyAfterRecord(candidate, record)) continue;
 
@@ -4235,7 +4448,7 @@ export function findOriginalSentPermit(
   for (const candidate of candidates) {
     if (!candidate) continue;
     if (isSamePermitRecord(candidate, record)) continue;
-    if (isCandidateExplicitlyCancelled(candidate) || isRecordCancelled(candidate, undefined, candidates)) continue;
+    if (isCandidateExplicitlyCancelled(candidate, dispatchedKeys) || isRecordCancelled(candidate, undefined, candidates, dispatchedKeys ? { dispatchedKeys } : undefined)) continue;
 
     if (!isPermitDispatchedForLookup(candidate, dispatchedKeys, customIsDispatched)) continue;
 
