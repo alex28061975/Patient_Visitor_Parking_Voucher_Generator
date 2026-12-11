@@ -572,6 +572,20 @@ export async function executeReplacementResendTransaction(
   deps.applyEmailTracking(nextTrackingSent);
   storage.setItem("concessions_email_tracking", JSON.stringify(nextTrackingSent));
 
+  // Clear transient resend/replacement template flags on formData now that sendOne succeeded
+  deps.applyFormData({
+    ...snapshotFormData,
+    id: updatedRecord.id,
+    formId: updatedRecord.formId,
+    vrm: updatedRecord.vrm,
+    voucherCodesText: newVoucherCode,
+    replacementCode: undefined,
+    isResend: false,
+    emailType: "SEND_CONCESSION",
+    emailTemplate: "new",
+    status: "SENT"
+  });
+
   deps.showToast(`✅ Replacement permit resent with new code ${newVoucherCode}. Status updated to SENT.`, "success");
   return true;
 }
@@ -2619,7 +2633,28 @@ export default function App() {
                 ? dbRec.replacementSentAt
                 : pickLatestIsoTimestamp(dbRec.replacementSentAt, localMatch?.replacementSentAt);
               const preservedDispatchedAt = dbRec.dispatchedAt || localMatch?.dispatchedAt;
-              if (localMatch?.replacementCode) {
+              const localRepClean = cleanVoucherCodeValue(String(localMatch?.replacementCode || "")).toUpperCase();
+              const dbVoucherClean = cleanVoucherCodeValue(String(dbRec.voucherCode || "")).toUpperCase();
+              const dbRepClean = cleanVoucherCodeValue(String(dbRec.replacementCode || "")).toUpperCase();
+              const isLocalRepAlreadyPromoted = Boolean(
+                localRepClean && dbVoucherClean && localRepClean === dbVoucherClean
+              );
+              const isDbRepAlreadySent = Boolean(
+                resolvedReplacementSentAt &&
+                !dbRepClean &&
+                (!localMatch?.replacementSentAt || resolvedReplacementSentAt !== localMatch.replacementSentAt)
+              );
+              const shouldPreserveLocalReplacement = Boolean(
+                localRepClean &&
+                localRepClean !== "-" &&
+                localRepClean !== "CANCELLED" &&
+                localRepClean !== "BLOCKED" &&
+                !isLocalRepAlreadyPromoted &&
+                !isDbRepAlreadySent &&
+                (Boolean(dbRepClean && dbRepClean === localRepClean) || hasRecentLocalAction)
+              );
+
+              if (shouldPreserveLocalReplacement && localMatch?.replacementCode) {
                 mergedMap.set(key || String(dbRec.id), {
                   ...dbRec,
                   replacementCode: localMatch.replacementCode,
@@ -2673,8 +2708,8 @@ export default function App() {
             const cleanPhoneMatched = formatPhoneNumber(matched.phone || "");
             const cleanEmailMatched = (matched.email || "").toLowerCase();
 
-            const hasRep = Boolean(matched.replacementCode || prev.replacementCode);
-            const repCode = matched.replacementCode || prev.replacementCode;
+            const hasRep = Boolean(matched.replacementCode || (hasRecentLocalAction && prev.replacementCode));
+            const repCode = matched.replacementCode || (hasRecentLocalAction ? prev.replacementCode : undefined);
             const vCode = hasRep ? repCode : (matched.voucherCode || prev.voucherCodesText || "-");
 
             if (
@@ -2686,6 +2721,7 @@ export default function App() {
               prev.phone === cleanPhoneMatched &&
               prev.email === cleanEmailMatched &&
               prev.voucherCodesText === vCode &&
+              prev.replacementCode === repCode &&
               prev.status === (matched.status || prev.status) &&
               prev.validTo === (matched.validTo || matched.dateExpiry || prev.validTo)
             ) {
@@ -2705,6 +2741,8 @@ export default function App() {
               phone: cleanPhoneMatched || prev.phone,
               email: cleanEmailMatched || prev.email,
               voucherCodesText: vCode,
+              replacementCode: repCode,
+              ...(hasRep ? {} : { isResend: false, emailType: "SEND_CONCESSION" as const, emailTemplate: "new" as const }),
               status: matched.status || prev.status,
               startTime: matched.startTime || prev.startTime,
               completionTime: matched.completionTime || prev.completionTime,

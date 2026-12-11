@@ -856,4 +856,298 @@ describe('DispatchCentre Row Render & Replacement Lock Test Suite (row_render.te
     container.remove();
   });
 
+  it('Scenario I: "Code not in latest voucher export" badge shows on PENDING permits only and is hidden on SENT, REPLACED, and CANCELLED permits', async () => {
+    setupJsdom();
+    const React = await import('react');
+    const ReactDOMClient = await import('react-dom/client');
+    const { act } = await import('react');
+    const { DispatchCentre } = await import('../components/DispatchCentre');
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = ReactDOMClient.createRoot(container);
+
+    const pendingPermit = {
+      ...permitBase,
+      id: '901',
+      formId: '901',
+      vrm: 'PND901A',
+      driverName: 'Pending Missing Code Driver',
+      dateRequired: '2026-12-11',
+      validFrom: '2026-12-11',
+      validTo: '2026-12-17',
+      submissionTime: '2026-12-11T09:00:00Z',
+      voucherCode: 'STALE_PND_901',
+      status: 'PENDING'
+    };
+
+    const sentPermit = {
+      ...permitBase,
+      id: '902',
+      formId: '902',
+      vrm: 'SNT902B',
+      driverName: 'Sent Earlier Batch Driver',
+      dateRequired: '2026-12-11',
+      validFrom: '2026-12-11',
+      validTo: '2026-12-17',
+      submissionTime: '2026-12-11T09:05:00Z',
+      voucherCode: 'STALE_SNT_902',
+      status: 'SENT'
+    };
+
+    const originalReplacedTarget = {
+      ...permitBase,
+      id: '903',
+      formId: '903',
+      vrm: 'REP903C',
+      driverName: 'Original Replaced Driver',
+      dateRequired: '2026-12-11',
+      validFrom: '2026-12-11',
+      validTo: '2026-12-17',
+      submissionTime: '2026-12-11T08:00:00Z',
+      voucherCode: 'STALE_REP_903',
+      originalVoucherCode: 'OLD_REP_903',
+      replacementSentAt: '2026-12-11T10:30:00Z',
+      status: 'SENT'
+    };
+
+    const replacedReappPermit = {
+      ...permitBase,
+      id: '904',
+      formId: '904',
+      vrm: 'REP903C',
+      driverName: 'Replaced Reapplication Driver',
+      dateRequired: '2026-12-11',
+      validFrom: '2026-12-11',
+      validTo: '2026-12-17',
+      submissionTime: '2026-12-11T10:00:00Z',
+      voucherCode: 'STALE_REP_903',
+      isCancelled: true,
+      cancellationReason: 'DUPLICATE_VRM' as const,
+      status: 'CANCELLED'
+    };
+
+    const cancelledPermit = {
+      ...permitBase,
+      id: '905',
+      formId: '905',
+      vrm: 'CNC905D',
+      driverName: 'Cancelled Permit Driver',
+      dateRequired: '2026-12-11',
+      validFrom: '2026-12-11',
+      validTo: '2026-12-17',
+      submissionTime: '2026-12-11T09:10:00Z',
+      voucherCode: 'STALE_CNC_905',
+      isCancelled: true,
+      cancellationReason: 'MANUAL' as const,
+      status: 'CANCELLED'
+    };
+
+    const sentKeys = [
+      getRecordPrimaryKey(sentPermit),
+      ...getRecordKeys(sentPermit),
+      getRecordPrimaryKey(originalReplacedTarget),
+      ...getRecordKeys(originalReplacedTarget)
+    ].filter(Boolean) as string[];
+
+    await act(async () => {
+      root.render(
+        React.createElement(DispatchCentre, {
+          database: [pendingPermit, sentPermit, originalReplacedTarget, replacedReappPermit, cancelledPermit],
+          vouchersDatabase: [
+            { code: 'STALE_PND_901', validFrom: '2026-12-11', validTo: '2026-12-17', status: 'active', notInLatestExport: true },
+            { code: 'STALE_SNT_902', validFrom: '2026-12-11', validTo: '2026-12-17', status: 'active', notInLatestExport: true },
+            { code: 'STALE_REP_903', validFrom: '2026-12-11', validTo: '2026-12-17', status: 'active', notInLatestExport: true },
+            { code: 'STALE_CNC_905', validFrom: '2026-12-11', validTo: '2026-12-17', status: 'active', notInLatestExport: true }
+          ],
+          dispatchedKeys: sentKeys,
+          unsentKeys: [],
+          dateRangeFilter: 'all',
+          processingDate: '2026-12-11',
+          onSelectRecord: () => {},
+          onSendRecord: () => {},
+          onResendRecord: () => {},
+          onUnsendRecord: () => {}
+        })
+      );
+    });
+
+    const findRow = (driverName: string) =>
+      Array.from(container.querySelectorAll('tbody tr')).find(tr => tr.textContent?.includes(driverName));
+
+    const pendingRow = findRow('Pending Missing Code Driver');
+    assert.ok(pendingRow, 'Pending row must exist');
+    assert.ok(pendingRow.textContent?.includes('PENDING'), 'Pending row must show PENDING status');
+    assert.ok(pendingRow.textContent?.includes('Code not in latest voucher export'), 'Pending row must show "Code not in latest voucher export" badge');
+
+    const sentRow = findRow('Sent Earlier Batch Driver');
+    assert.ok(sentRow, 'Sent row must exist');
+    assert.ok(sentRow.textContent?.includes('SENT'), 'Sent row must show SENT status');
+    assert.ok(sentRow.textContent?.includes('STALE_SNT_902'), 'Sent row must still display its voucher code');
+    assert.equal(sentRow.textContent?.includes('Code not in latest voucher export'), false, 'Sent row must hide "Code not in latest voucher export" badge');
+
+    const replacedRow = findRow('Replaced Reapplication Driver');
+    assert.ok(replacedRow, 'Replaced row must exist');
+    assert.ok(replacedRow.textContent?.includes('REPLACED'), 'Replaced row must show REPLACED status');
+    assert.equal(replacedRow.textContent?.includes('Code not in latest voucher export'), false, 'Replaced row must hide "Code not in latest voucher export" badge');
+
+    const cancelledRow = findRow('Cancelled Permit Driver');
+    assert.ok(cancelledRow, 'Cancelled row must exist');
+    assert.ok(cancelledRow.textContent?.includes('CANCELLED'), 'Cancelled row must show CANCELLED status');
+    assert.equal(cancelledRow.textContent?.includes('Code not in latest voucher export'), false, 'Cancelled row must hide "Code not in latest voucher export" badge');
+
+    await act(async () => root.unmount());
+    container.remove();
+  });
+
+  it('Scenario J: SENT permits with earlier-export codes or stale replacementCode stay SENT/Unsend while genuine replacements stay REPLACEMENT/Resend and REPLACED stays REPLACED', async () => {
+    setupJsdom();
+    const React = await import('react');
+    const ReactDOMClient = await import('react-dom/client');
+    const { act } = await import('react');
+    const { DispatchCentre } = await import('../components/DispatchCentre');
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = ReactDOMClient.createRoot(container);
+
+    // 1. Normal SENT permit whose voucher came from an earlier export batch
+    const sentEarlierBatch = {
+      ...permitBase,
+      id: '951',
+      formId: '951',
+      vrm: 'SNT951A',
+      driverName: 'Normal Sent Earlier Batch',
+      dateRequired: '2026-12-11',
+      validFrom: '2026-12-11',
+      validTo: '2026-12-17',
+      submissionTime: '2026-12-11T08:00:00Z',
+      voucherCode: 'OLD_BATCH_951',
+      status: 'SENT'
+    };
+
+    // 2. SENT permit with stale replacementCode from an earlier export batch whose voucherCode was cleared
+    const sentStaleEarlierRep = {
+      ...permitBase,
+      id: '952',
+      formId: '952',
+      vrm: 'SNT952B',
+      driverName: 'Sent Stale Earlier Rep',
+      dateRequired: '2026-12-11',
+      validFrom: '2026-12-11',
+      validTo: '2026-12-17',
+      submissionTime: '2026-12-11T08:05:00Z',
+      voucherCode: '-',
+      replacementCode: 'OLD_BATCH_952',
+      status: 'SENT'
+    };
+
+    // 3. SENT permit whose replacement was already sent (replacementSentAt set) with leftover replacementCode
+    const sentAlreadyReplaced = {
+      ...permitBase,
+      id: '953',
+      formId: '953',
+      vrm: 'SNT953C',
+      driverName: 'Sent Already Replaced',
+      dateRequired: '2026-12-11',
+      validFrom: '2026-12-11',
+      validTo: '2026-12-17',
+      submissionTime: '2026-12-11T08:10:00Z',
+      voucherCode: 'ACTIVE_953_ORIG',
+      replacementCode: 'ACTIVE_953_DONE',
+      replacementSentAt: '2026-12-11T09:00:00Z',
+      status: 'SENT'
+    };
+
+    // 4. Genuine pending replacement permit
+    const genuinePendingRep = {
+      ...permitBase,
+      id: '954',
+      formId: '954',
+      vrm: 'GEN954D',
+      driverName: 'Genuine Pending Replacement',
+      dateRequired: '2026-12-11',
+      validFrom: '2026-12-11',
+      validTo: '2026-12-17',
+      submissionTime: '2026-12-11T08:15:00Z',
+      voucherCode: 'ACTIVE_954_OLD',
+      replacementCode: 'ACTIVE_954_NEW',
+      isResend: true,
+      emailTemplate: 'replacement' as const,
+      status: 'SENT'
+    };
+
+    // 5. Re-application row that was already REPLACED by #953
+    const replacedReapp = {
+      ...permitBase,
+      id: '955',
+      formId: '955',
+      vrm: 'SNT953C',
+      driverName: 'Replaced Reapp Row',
+      dateRequired: '2026-12-11',
+      validFrom: '2026-12-11',
+      validTo: '2026-12-17',
+      submissionTime: '2026-12-11T08:30:00Z',
+      isCancelled: true,
+      cancellationReason: 'DUPLICATE_VRM' as const,
+      status: 'CANCELLED'
+    };
+
+    const sentKeys = [
+      sentEarlierBatch,
+      sentStaleEarlierRep,
+      sentAlreadyReplaced,
+      genuinePendingRep
+    ].flatMap((rec) => [getRecordPrimaryKey(rec), ...getRecordKeys(rec)]).filter(Boolean) as string[];
+
+    await act(async () => {
+      root.render(
+        React.createElement(DispatchCentre, {
+          database: [sentEarlierBatch, sentStaleEarlierRep, sentAlreadyReplaced, genuinePendingRep, replacedReapp],
+          vouchersDatabase: [
+            { code: 'OLD_BATCH_951', validFrom: '2026-12-11', validTo: '2026-12-17', status: 'active', notInLatestExport: true },
+            { code: 'OLD_BATCH_952', validFrom: '2026-12-11', validTo: '2026-12-17', status: 'active', notInLatestExport: true },
+            { code: 'ACTIVE_953_ORIG', validFrom: '2026-12-11', validTo: '2026-12-17', status: 'active' },
+            { code: 'ACTIVE_953_DONE', validFrom: '2026-12-11', validTo: '2026-12-17', status: 'active' },
+            { code: 'ACTIVE_954_OLD', validFrom: '2026-12-11', validTo: '2026-12-17', status: 'active' },
+            { code: 'ACTIVE_954_NEW', validFrom: '2026-12-11', validTo: '2026-12-17', status: 'active' }
+          ],
+          dispatchedKeys: sentKeys,
+          unsentKeys: [],
+          dateRangeFilter: 'all',
+          processingDate: '2026-12-11',
+          onSelectRecord: () => {},
+          onSendRecord: () => {},
+          onResendRecord: () => {},
+          onUnsendRecord: () => {}
+        })
+      );
+    });
+
+    const findRow = (driverName: string) =>
+      Array.from(container.querySelectorAll('tbody tr')).find(tr => tr.textContent?.includes(driverName));
+
+    for (const name of ['Normal Sent Earlier Batch', 'Sent Stale Earlier Rep', 'Sent Already Replaced']) {
+      const row = findRow(name);
+      assert.ok(row, `Row for ${name} must exist`);
+      assert.ok(row.textContent?.includes('SENT'), `${name} must show SENT`);
+      assert.ok(row.textContent?.includes('Unsend'), `${name} must show Unsend`);
+      assert.equal(row.textContent?.includes('REPLACEMENT'), false, `${name} must NOT show REPLACEMENT`);
+      assert.equal(row.textContent?.includes('Resend'), false, `${name} must NOT show Resend`);
+      assert.equal(row.textContent?.includes('Code not in latest voucher export'), false, `${name} must NOT show "Code not in latest voucher export"`);
+    }
+
+    const genRow = findRow('Genuine Pending Replacement');
+    assert.ok(genRow, 'Genuine replacement row must exist');
+    assert.ok(genRow.textContent?.includes('REPLACEMENT'), 'Genuine replacement must show REPLACEMENT');
+    assert.ok(genRow.textContent?.includes('Resend'), 'Genuine replacement must show Resend');
+
+    const repReappRow = findRow('Replaced Reapp Row');
+    assert.ok(repReappRow, 'Replaced re-application row must exist');
+    assert.ok(repReappRow.textContent?.includes('REPLACED'), 'Replaced re-application must stay REPLACED');
+
+    await act(async () => root.unmount());
+    container.remove();
+  });
+
 });

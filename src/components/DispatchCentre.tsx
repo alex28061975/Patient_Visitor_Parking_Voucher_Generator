@@ -1069,35 +1069,87 @@ function DispatchCentreComponent({
     const draftKey = getReplacementDraftKey(record);
     const localDraft = draftKey ? replacementDraftsByRecord[draftKey] : undefined;
 
-    const candidates = [
-      localDraft?.code,
-      record.replacementCode,
-    ];
-    const activeCode = cleanVoucherCodeValue(
-      String(record.voucherCode || record.prePaidCode || record.voucherCodesText || "")
-    ).toUpperCase();
-
-    // Check if an active resend/replacement workflow is flagged
-    const isResendActive = Boolean(
-      record.isResend || 
-      record.emailTemplate === "replacement" || 
-      localDraft
-    );
-
-    for (const rawCandidate of candidates) {
-      if (rawCandidate === null || rawCandidate === undefined || rawCandidate === "") continue;
-      const candidate = cleanVoucherCodeValue(String(rawCandidate)).toUpperCase();
-      if (!candidate || candidate === "-" || candidate === "CANCELLED") continue;
-
-      // Only skip if activeCode matches candidate AND there is no active resend draft/flag
-      if (activeCode && activeCode === candidate && !isResendActive) {
-        continue;
+    // 1. An explicit in-session local replacement draft is always pending until sent.
+    if (localDraft?.code) {
+      const draftCandidate = cleanVoucherCodeValue(String(localDraft.code)).toUpperCase();
+      if (
+        draftCandidate &&
+        draftCandidate !== "-" &&
+        draftCandidate !== "CANCELLED" &&
+        draftCandidate !== "BLOCKED" &&
+        draftCandidate !== "PENDING" &&
+        draftCandidate !== "N/A"
+      ) {
+        return draftCandidate;
       }
-      return candidate;
     }
 
-    return "";
-  }, [getReplacementDraftKey, replacementDraftsByRecord]);
+    // 2. Persisted replacementCode on the record itself
+    const rawRep = record.replacementCode;
+    if (rawRep === null || rawRep === undefined || rawRep === "") {
+      return "";
+    }
+    const candidate = cleanVoucherCodeValue(String(rawRep)).toUpperCase();
+    if (
+      !candidate ||
+      candidate === "-" ||
+      candidate === "CANCELLED" ||
+      candidate === "BLOCKED" ||
+      candidate === "PENDING" ||
+      candidate === "N/A"
+    ) {
+      return "";
+    }
+
+    // Check if an active resend/replacement workflow is explicitly flagged on this record
+    const isResendActive = Boolean(
+      record.isResend ||
+      record.emailTemplate === "replacement"
+    );
+
+    if (!isResendActive) {
+      // If a replacement has already been sent (synced via permits.replacement_sent_at or dispatched_history),
+      // any leftover replacementCode without an active resend workflow is stale.
+      if (record.replacementSentAt || (record as any).replacement_sent_at) {
+        return "";
+      }
+
+      // Skip if candidate already matches any active or original code recorded on the permit
+      const existingCodes = [
+        record.voucherCode,
+        record.prePaidCode,
+        record.voucherCodesText,
+        record.originalVoucherCode
+      ]
+        .filter((v) => v !== null && v !== undefined && v !== "")
+        .map((v) => cleanVoucherCodeValue(String(v)).toUpperCase())
+        .filter((c) => c && c !== "-" && c !== "CANCELLED" && c !== "BLOCKED");
+
+      if (existingCodes.includes(candidate)) {
+        return "";
+      }
+
+      // If vouchersDatabase is loaded and candidate is missing from the latest voucher export
+      // or flagged withdrawn/notInLatestExport, treat it as a stale earlier-batch code rather than
+      // a newly chosen pending replacement.
+      if (vouchersDatabase && vouchersDatabase.length > 0) {
+        const matchedVouchers = voucherIndex.codeMap.get(candidate);
+        if (
+          !matchedVouchers ||
+          matchedVouchers.length === 0 ||
+          matchedVouchers.some(
+            (v) =>
+              String(v.status || "").toLowerCase() === "withdrawn" ||
+              v.notInLatestExport === true
+          )
+        ) {
+          return "";
+        }
+      }
+    }
+
+    return candidate;
+  }, [getReplacementDraftKey, replacementDraftsByRecord, vouchersDatabase, voucherIndex]);
 
   const isReplacementPending = useCallback((record: CsvPermitRecord) => {
     if (!record) return false;
@@ -2722,6 +2774,8 @@ function DispatchCentreComponent({
                 const isStaleCode = Boolean(
                   !isBlocked &&
                   !isCancelled &&
+                  !isDispatched &&
+                  !isReplacedReapplicationRow &&
                   displayCode &&
                   displayCode !== "-" &&
                   (!candidatesForDisplay || !candidatesForDisplay.some(v => isVoucherForPermitDateRange(v, permitFromISO, permitToISO)))
@@ -2826,7 +2880,7 @@ function DispatchCentreComponent({
                       ) : (
                         <span className="text-slate-800 dark:text-slate-200 font-normal inline-flex items-center gap-1.5 flex-wrap">
                           <span>{displayCode || "-"}</span>
-                          {vouchersDatabase && vouchersDatabase.length > 0 && displayCode && displayCode !== "-" && displayCode !== "CANCELLED" && displayCode !== "BLOCKED" && (!voucherIndex.codeMap.has(cleanUpperDisplay) || voucherIndex.codeMap.get(cleanUpperDisplay)?.some(v => String(v.status || "").toLowerCase() === "withdrawn" || v.notInLatestExport === true)) && (
+                          {!isDispatched && !isReplacedReapplicationRow && !isCancelledRow && !isBlocked && String(record.status || "").trim().toUpperCase() !== "REPLACED" && vouchersDatabase && vouchersDatabase.length > 0 && displayCode && displayCode !== "-" && displayCode !== "CANCELLED" && displayCode !== "BLOCKED" && (!voucherIndex.codeMap.has(cleanUpperDisplay) || voucherIndex.codeMap.get(cleanUpperDisplay)?.some(v => String(v.status || "").toLowerCase() === "withdrawn" || v.notInLatestExport === true)) && (
                             <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-semibold bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300" title="Code not in latest voucher export">
                               Code not in latest voucher export
                             </span>
