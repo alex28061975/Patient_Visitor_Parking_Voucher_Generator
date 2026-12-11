@@ -1,4 +1,4 @@
-import { CsvPermitRecord, getTodayISO, parseDateToISO, cleanVoucherCodeValue, addDays, formatDateDDMM } from "./csvParser";
+import { CsvPermitRecord, getTodayISO, parseDateToISO, cleanVoucherCodeValue, addDays, formatDateDDMM, toFastStringSet } from "./csvParser";
 import {
   syncDispatchedToSupabase,
   syncReplacementSentToSupabase,
@@ -165,13 +165,8 @@ export function checkIsRecordDispatched(
   const recordKeys = getRecordKeys(record);
   if (recordKeys.length === 0) return false;
 
-  const dispatchedSet = dispatchedKeys
-    ? (Array.isArray(dispatchedKeys) ? new Set(dispatchedKeys) : dispatchedKeys)
-    : new Set<string>();
-
-  const unsentSet = unsentKeys
-    ? (Array.isArray(unsentKeys) ? new Set(unsentKeys) : unsentKeys)
-    : null;
+  const dispatchedSet = toFastStringSet(dispatchedKeys);
+  const unsentSet = toFastStringSet(unsentKeys);
 
   // If explicitly unmarked as dispatched / marked unsent in current session
   if (unsentSet && unsentSet.size > 0) {
@@ -183,7 +178,7 @@ export function checkIsRecordDispatched(
   }
 
   // Check if any resolved Form ID key alias for this specific record exists in dispatchedSet
-  if (dispatchedSet.size > 0) {
+  if (dispatchedSet && dispatchedSet.size > 0) {
     for (const k of recordKeys) {
       if (dispatchedSet.has(k)) {
         return true;
@@ -692,6 +687,110 @@ export function startQrClipboardWrite(): ClipboardWriteSession {
     console.warn("Clipboard write initiation error:", err);
     return { writePromise: null, resolveBlob, rejectBlob };
   }
+}
+
+const normOptStr = (val?: string | number | null): string =>
+  val === undefined || val === null ? "" : String(val);
+
+function areRawSupabasePermitFieldsEqual(a: CsvPermitRecord, b: CsvPermitRecord): boolean {
+  return (
+    normOptStr(a.id) === normOptStr(b.id) &&
+    normOptStr(a.formId) === normOptStr(b.formId) &&
+    normOptStr(a.vrm) === normOptStr(b.vrm) &&
+    normOptStr(a.driverName) === normOptStr(b.driverName) &&
+    normOptStr(a.dateRequired) === normOptStr(b.dateRequired) &&
+    normOptStr(a.dateExpiry) === normOptStr(b.dateExpiry) &&
+    normOptStr(a.voucherCode) === normOptStr(b.voucherCode) &&
+    normOptStr(a.replacementCode) === normOptStr(b.replacementCode) &&
+    normOptStr(a.originalVoucherCode) === normOptStr(b.originalVoucherCode) &&
+    normOptStr(a.preCancelVoucherCode) === normOptStr(b.preCancelVoucherCode) &&
+    normOptStr(a.replacementSentAt) === normOptStr(b.replacementSentAt) &&
+    normOptStr(a.cancellationReason) === normOptStr(b.cancellationReason) &&
+    normOptStr(a.email) === normOptStr(b.email) &&
+    normOptStr(a.phone) === normOptStr(b.phone) &&
+    normOptStr(a.ward) === normOptStr(b.ward) &&
+    normOptStr(a.hospital) === normOptStr(b.hospital) &&
+    normOptStr(a.startTime) === normOptStr(b.startTime) &&
+    normOptStr(a.completionTime) === normOptStr(b.completionTime) &&
+    normOptStr(a.createdAt) === normOptStr(b.createdAt)
+  );
+}
+
+/**
+ * Compares two raw hydrated Supabase permit snapshots (before autoCancelDuplicates derives
+ * client-only fields like status/isCancelled). Returns true only if every synced permit key
+ * and authoritative Supabase field is identical.
+ */
+export function areSupabasePermitSnapshotsEqual(
+  prevSnapshot: CsvPermitRecord[] | null | undefined,
+  nextSnapshot: CsvPermitRecord[] | null | undefined
+): boolean {
+  if (!prevSnapshot || !nextSnapshot) return false;
+  if (prevSnapshot.length !== nextSnapshot.length) return false;
+
+  const prevByKey = new Map<string, CsvPermitRecord>();
+  for (let i = 0; i < prevSnapshot.length; i++) {
+    const rec = prevSnapshot[i];
+    const key = getNormalizedPermitKey(rec) || `__idx_${i}`;
+    prevByKey.set(key, rec);
+  }
+  if (prevByKey.size !== prevSnapshot.length) {
+    for (let i = 0; i < prevSnapshot.length; i++) {
+      if (!areRawSupabasePermitFieldsEqual(prevSnapshot[i], nextSnapshot[i])) return false;
+    }
+    return true;
+  }
+
+  for (let i = 0; i < nextSnapshot.length; i++) {
+    const target = nextSnapshot[i];
+    const key = getNormalizedPermitKey(target) || `__idx_${i}`;
+    const prev = prevByKey.get(key);
+    if (!prev || !areRawSupabasePermitFieldsEqual(prev, target)) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+/**
+ * Compares two reconciled permit arrays (after autoCancelDuplicates) so unchanged refreshes
+ * do not trigger redundant React state updates or synchronous multi-MB localStorage writes.
+ */
+export function areReconciledPermitsEquivalent(
+  currentDb: CsvPermitRecord[] | null | undefined,
+  nextDb: CsvPermitRecord[] | null | undefined
+): boolean {
+  if (!currentDb || !nextDb) return false;
+  if (currentDb.length !== nextDb.length) return false;
+
+  const currentByKey = new Map<string, CsvPermitRecord>();
+  for (let i = 0; i < currentDb.length; i++) {
+    const rec = currentDb[i];
+    const key = getNormalizedPermitKey(rec) || `__idx_${i}`;
+    currentByKey.set(key, rec);
+  }
+  const useIndexFallback = currentByKey.size !== currentDb.length;
+
+  for (let i = 0; i < nextDb.length; i++) {
+    const b = nextDb[i];
+    const a = useIndexFallback ? currentDb[i] : currentByKey.get(getNormalizedPermitKey(b) || `__idx_${i}`);
+    if (!a) return false;
+    if (
+      !areRawSupabasePermitFieldsEqual(a, b) ||
+      Boolean(a.isCancelled) !== Boolean(b.isCancelled) ||
+      normOptStr(a.status) !== normOptStr(b.status) ||
+      normOptStr(a.prePaidCode) !== normOptStr(b.prePaidCode) ||
+      normOptStr(a.voucherCodesText) !== normOptStr(b.voucherCodesText) ||
+      normOptStr(a.validFrom) !== normOptStr(b.validFrom) ||
+      normOptStr(a.validTo) !== normOptStr(b.validTo) ||
+      normOptStr(a.dispatchedAt) !== normOptStr(b.dispatchedAt)
+    ) {
+      return false;
+    }
+  }
+
+  return true;
 }
 
 

@@ -1573,13 +1573,65 @@ function getBackdateDispatchKeys(record: any): string[] {
   return Array.from(keys);
 }
 
+const fastStringSetCache = new WeakMap<
+  readonly string[],
+  { len: number; first: string | undefined; last: string | undefined; set: Set<string> }
+>();
+
+export function toFastStringSet(keys?: readonly string[] | Set<string> | null): Set<string> | null {
+  if (!keys) return null;
+  if (keys instanceof Set) return keys;
+  const len = keys.length;
+  if (len === 0) return null;
+  const first = keys[0];
+  const last = keys[len - 1];
+  const cached = fastStringSetCache.get(keys);
+  if (cached && cached.len === len && cached.first === first && cached.last === last) {
+    return cached.set;
+  }
+  const set = new Set<string>(keys);
+  fastStringSetCache.set(keys, { len, first, last, set });
+  return set;
+}
+
+const weakObjectIdMap = new WeakMap<object, number>();
+let nextWeakObjectId = 1;
+
+function getWeakObjectId(obj?: object | null): number {
+  if (!obj) return 0;
+  let id = weakObjectIdMap.get(obj);
+  if (!id) {
+    id = nextWeakObjectId++;
+    weakObjectIdMap.set(obj, id);
+  }
+  return id;
+}
+
+function getKeysCollectionSig(keys?: string[] | Set<string>): string {
+  if (!keys) return "0";
+  const id = getWeakObjectId(keys);
+  if (keys instanceof Set) {
+    return `s${id}:${keys.size}`;
+  }
+  const len = keys.length;
+  if (len === 0) return `a${id}:0`;
+  if (len <= 4) {
+    return `a${id}:${len}:${keys.join(",")}`;
+  }
+  return `a${id}:${len}:${keys[0]}:${keys[len - 1]}`;
+}
+
+function getBackdateOptionsCacheSig(options?: BackdateCheckOptions): string {
+  if (!options) return "u|0|0";
+  const loaded = options.dispatchHistoryLoaded === true ? "1" : options.dispatchHistoryLoaded === false ? "0" : "u";
+  return `${loaded}|${getKeysCollectionSig(options.dispatchedKeys)}|${getKeysCollectionSig(options.unsentKeys)}`;
+}
+
 export function isRecordDispatchedForBackdate(record: any, options?: BackdateCheckOptions): boolean {
   if (!record) return false;
   const recordKeys = getBackdateDispatchKeys(record);
 
-  const unsentSet = options?.unsentKeys
-    ? (options.unsentKeys instanceof Set ? options.unsentKeys : new Set(options.unsentKeys))
-    : null;
+  const unsentSet = toFastStringSet(options?.unsentKeys);
   if (unsentSet && unsentSet.size > 0 && recordKeys.some((k) => unsentSet.has(k))) {
     return false;
   }
@@ -1589,9 +1641,7 @@ export function isRecordDispatchedForBackdate(record: any, options?: BackdateChe
     return false;
   }
 
-  const dispatchedSet = options?.dispatchedKeys
-    ? (options.dispatchedKeys instanceof Set ? options.dispatchedKeys : new Set(options.dispatchedKeys))
-    : null;
+  const dispatchedSet = toFastStringSet(options?.dispatchedKeys);
   if (dispatchedSet && dispatchedSet.size > 0 && recordKeys.some((k) => dispatchedSet.has(k))) {
     return true;
   }
@@ -1952,6 +2002,15 @@ export function parseDateToISO(dateStr?: string | null): string {
     let s = String(dateStr).trim();
     if (!s || s === "-" || s === "—" || s.toLowerCase() === "null" || s.toLowerCase() === "undefined") {
       return "";
+    }
+
+    // Fast path for already-normalized ISO date strings (YYYY-MM-DD)
+    if (s.length === 10 && s.charCodeAt(4) === 45 && s.charCodeAt(7) === 45) {
+      const mNum = parseInt(s.slice(5, 7), 10);
+      const dNum = parseInt(s.slice(8, 10), 10);
+      if (mNum >= 1 && mNum <= 12 && dNum >= 1 && dNum <= 31 && /^\d{4}-\d{2}-\d{2}$/.test(s)) {
+        return s;
+      }
     }
 
     s = s.split(/[\sT]+/)[0].trim();
@@ -2676,15 +2735,15 @@ export function isRecordCancelledCanonical(
     const [ry, rm, rd] = refIso.split("-").map(Number);
     return Math.round((Date.UTC(fy, fm - 1, fd) - Date.UTC(ry, rm - 1, rd)) / 86400000);
   };
+  const subDateIso = getOriginalSubmissionDateISO(record);
   const isExpiredDate =
     !isDispatchedRec &&
     options?.dispatchHistoryLoaded !== false &&
-    !getOriginalSubmissionDateISO(record) &&
+    !subDateIso &&
     Boolean(referenceDate && reqIso && /^\d{4}-\d{2}-\d{2}$/.test(referenceDate) && /^\d{4}-\d{2}-\d{2}$/.test(reqIso)) &&
     calcUtcDayDiff(reqIso, referenceDate) < -MAX_DAYS_BACKDATED;
   if (isBackdate || isExpiredDate) return true;
 
-  const subDateIso = getOriginalSubmissionDateISO(record);
   if (!isDispatchedRec && options?.dispatchHistoryLoaded !== false && subDateIso && reqIso && /^\d{4}-\d{2}-\d{2}$/.test(reqIso)) {
     const aheadDays = calcUtcDayDiff(reqIso, subDateIso);
     if (aheadDays > MAX_DAYS_AHEAD) {
@@ -3480,11 +3539,58 @@ export function compareRecordsBySubmissionOrder(a?: any, b?: any, fallbackDateSt
 }
 
 // ⭐ Memoization cache for duplicate & cancellation checks to guarantee O(1) performance
+const MAX_DUPLICATE_CACHE_ENTRIES = 50000;
 const blockedDuplicateCheckCache = new Map<string, boolean>();
-const dbVrmIndexMapCache = new WeakMap<CsvPermitRecord[], Map<string, CsvPermitRecord[]>>();
+const dbVrmIndexMapCache = new WeakMap<
+  CsvPermitRecord[],
+  { len: number; first: CsvPermitRecord | undefined; last: CsvPermitRecord | undefined; map: Map<string, CsvPermitRecord[]> }
+>();
+
+function getOrBuildDbVrmIndex(database: CsvPermitRecord[]): Map<string, CsvPermitRecord[]> {
+  const len = database.length;
+  const first = len > 0 ? database[0] : undefined;
+  const last = len > 0 ? database[len - 1] : undefined;
+  const cached = dbVrmIndexMapCache.get(database);
+  if (cached && cached.len === len && cached.first === first && cached.last === last) {
+    return cached.map;
+  }
+  const map = new Map<string, CsvPermitRecord[]>();
+  for (let i = 0; i < len; i++) {
+    const r = database[i];
+    const rVrm = (r?.vrm || "").trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+    if (rVrm && rVrm !== "PENDING" && rVrm !== "-") {
+      let list = map.get(rVrm);
+      if (!list) {
+        list = [];
+        map.set(rVrm, list);
+      }
+      list.push(r);
+    }
+  }
+  dbVrmIndexMapCache.set(database, { len, first, last, map });
+  return map;
+}
+
+function setBlockedDuplicateCache(key: string, value: boolean): void {
+  if (blockedDuplicateCheckCache.size >= MAX_DUPLICATE_CACHE_ENTRIES) {
+    blockedDuplicateCheckCache.clear();
+  }
+  blockedDuplicateCheckCache.set(key, value);
+}
 
 export function clearDuplicateCheckCache(): void {
   blockedDuplicateCheckCache.clear();
+}
+
+const ukFirstDateIsoCache = new Map<string, string>();
+const MAX_UK_DATE_CACHE_ENTRIES = 10000;
+
+function cacheUkFirstIso(key: string, val: string): string {
+  if (ukFirstDateIsoCache.size >= MAX_UK_DATE_CACHE_ENTRIES) {
+    ukFirstDateIsoCache.clear();
+  }
+  ukFirstDateIsoCache.set(key, val);
+  return val;
 }
 
 export function normalizePermitDateUKFirstToISO(dateStr?: string | null): string {
@@ -3494,10 +3600,15 @@ export function normalizePermitDateUKFirstToISO(dateStr?: string | null): string
     return "";
   }
 
+  const cached = ukFirstDateIsoCache.get(s);
+  if (cached !== undefined) {
+    return cached;
+  }
+
   const rangeMatch = s.match(/(\d{1,2}[\/.\-]\d{1,2}[\/.\-]\d{2,4}|\d{4}[\/.\-]\d{1,2}[\/.\-]\d{1,2})\s*(?:to|and|through|\s-\s|-)\s*(\d{1,2}[\/.\-]\d{1,2}[\/.\-]\d{2,4}|\d{4}[\/.\-]\d{1,2}[\/.\-]\d{1,2})/i);
   if (rangeMatch && !/^\d{4}[\/.\-]\d{1,2}[\/.\-]\d{1,2}$/.test(s)) {
     const startIso = normalizePermitDateUKFirstToISO(rangeMatch[1]);
-    if (startIso) return startIso;
+    if (startIso) return cacheUkFirstIso(s, startIso);
   }
 
   const firstToken = s.split(/[\sT]+/)[0].trim();
@@ -3510,10 +3621,10 @@ export function normalizePermitDateUKFirstToISO(dateStr?: string | null): string
     if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
       const check = new Date(Date.UTC(y, m - 1, d));
       if (check.getUTCFullYear() === y && check.getUTCMonth() === m - 1 && check.getUTCDate() === d) {
-        return `${String(y).padStart(4, "0")}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+        return cacheUkFirstIso(s, `${String(y).padStart(4, "0")}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`);
       }
     }
-    return "";
+    return cacheUkFirstIso(s, "");
   }
 
   const dmyMatch = firstToken.match(/^(\d{1,2})[\/\-\.](\d{1,2})[\/\-\.](\d{2,4})$/);
@@ -3534,21 +3645,21 @@ export function normalizePermitDateUKFirstToISO(dateStr?: string | null): string
     if (m >= 1 && m <= 12 && d >= 1 && d <= 31 && y >= 1900 && y <= 2100) {
       const check = new Date(Date.UTC(y, m - 1, d));
       if (check.getUTCFullYear() === y && check.getUTCMonth() === m - 1 && check.getUTCDate() === d) {
-        return `${String(y).padStart(4, "0")}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+        return cacheUkFirstIso(s, `${String(y).padStart(4, "0")}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`);
       }
     }
-    return "";
+    return cacheUkFirstIso(s, "");
   }
 
   const numVal = Number(s);
   if (!isNaN(numVal) && numVal > 30000 && numVal < 60000) {
     const d = new Date((numVal - 25569) * 86400 * 1000);
     if (!isNaN(d.getTime())) {
-      return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}-${String(d.getUTCDate()).padStart(2, "0")}`;
+      return cacheUkFirstIso(s, `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}-${String(d.getUTCDate()).padStart(2, "0")}`);
     }
   }
 
-  return "";
+  return cacheUkFirstIso(s, "");
 }
 
 export function getNormalizedPermitValidFromISO(
@@ -3623,48 +3734,39 @@ export function checkIsBlockedDuplicate(
     return false;
   }
 
+  // Normalize options once so top-level Array callers and recursive Set callers share identical O(1) cache keys
+  const normalizedOptions: BackdateCheckOptions | undefined = options
+    ? {
+        dispatchedKeys: toFastStringSet(options.dispatchedKeys) ?? undefined,
+        unsentKeys: toFastStringSet(options.unsentKeys) ?? undefined,
+        dispatchHistoryLoaded: options.dispatchHistoryLoaded,
+      }
+    : undefined;
+
   const reqIsoX = parseDateToISO(record.dateRequired || record.validFrom || "") || 
                   parseDateToISO(record.startTime || record.createdAt || "") || 
                   refDateISO || getTodayISO();
-  const dispatchedCountOpt = options?.dispatchedKeys
-    ? (options.dispatchedKeys instanceof Set ? options.dispatchedKeys.size : options.dispatchedKeys.length)
-    : 0;
-  const unsentCountOpt = options?.unsentKeys
-    ? (options.unsentKeys instanceof Set ? options.unsentKeys.size : options.unsentKeys.length)
-    : 0;
-  const cacheKey = `${String(record.formId ?? record.id ?? cleanVrm)}_${reqIsoX}_${cleanVrm}_${database.length}_${options?.dispatchHistoryLoaded ?? "u"}_${dispatchedCountOpt}_${unsentCountOpt}`;
-  const bypassBlockedCache = Boolean(options?.dispatchedKeys || options?.unsentKeys || options?.dispatchHistoryLoaded !== undefined);
-  if (!bypassBlockedCache && blockedDuplicateCheckCache.has(cacheKey)) {
+  const dbId = getWeakObjectId(database);
+  const optsSig = getBackdateOptionsCacheSig(normalizedOptions);
+  const validToSig = record.validTo || record.dateExpiry || "";
+  const reasonSig = record.cancellationReason || "";
+  const statusSig = record.status || "";
+  const cacheKey = `${dbId}_${String(record.formId ?? record.id ?? cleanVrm)}_${reqIsoX}_${validToSig}_${cleanVrm}_${reasonSig}_${statusSig}_${database.length}_${optsSig}`;
+  if (blockedDuplicateCheckCache.has(cacheKey)) {
     return blockedDuplicateCheckCache.get(cacheKey)!;
   }
 
   // Fast O(1) retrieval from pre-indexed VRM map
-  let vrmIndexMap = dbVrmIndexMapCache.get(database);
-  if (!vrmIndexMap) {
-    vrmIndexMap = new Map<string, CsvPermitRecord[]>();
-    for (let i = 0; i < database.length; i++) {
-      const r = database[i];
-      const rVrm = (r?.vrm || "").trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
-      if (rVrm && rVrm !== "PENDING" && rVrm !== "-") {
-        let list = vrmIndexMap.get(rVrm);
-        if (!list) {
-          list = [];
-          vrmIndexMap.set(rVrm, list);
-        }
-        list.push(r);
-      }
-    }
-    dbVrmIndexMapCache.set(database, vrmIndexMap);
-  }
+  const vrmIndexMap = getOrBuildDbVrmIndex(database);
 
   const vrmRecords = vrmIndexMap.get(cleanVrm);
   if (!vrmRecords || vrmRecords.length === 0) {
-    blockedDuplicateCheckCache.set(cacheKey, false);
+    setBlockedDuplicateCache(cacheKey, false);
     return false;
   }
   const containsCurrent = vrmRecords.some(r => isSamePermitRecord(r, record));
   if (containsCurrent && vrmRecords.length <= 1) {
-    blockedDuplicateCheckCache.set(cacheKey, false);
+    setBlockedDuplicateCache(cacheKey, false);
     return false;
   }
 
@@ -3678,7 +3780,7 @@ export function checkIsBlockedDuplicate(
   }
 
   if (strictlyEarlierRecords.length === 0) {
-    blockedDuplicateCheckCache.set(cacheKey, false);
+    setBlockedDuplicateCache(cacheKey, false);
     return false;
   }
 
@@ -3708,17 +3810,17 @@ export function checkIsBlockedDuplicate(
       earlier?.cancellationReason === "MANUAL" ||
       earlier?.cancellationReason === "EXPIRED" ||
       earlier?.cancellationReason === "FUTURE" ||
-      isPermitFuture(earlier, options) ||
+      isPermitFuture(earlier, normalizedOptions) ||
       Boolean(earlier?.cancellationReason);
 
     // Check if earlier record is genuinely invalid (cancelled, silent blocked on security blocklist, or outside 7-day window)
-    const isEarlierDispatched = isRecordDispatchedForBackdate(earlier, options);
+    const isEarlierDispatched = isRecordDispatchedForBackdate(earlier, normalizedOptions);
     const earlierIsInvalid = 
       isEarlierCancelled ||
       isVrmSilentBlockedSync(earlier?.vrm) ||
       (typeof earlier?.status === "string" && earlier.status.trim().toUpperCase() === "BLOCKED") ||
-      (!isEarlierDispatched && options?.dispatchHistoryLoaded !== false && isDateRequiredOutsideValidWindow(earlierDateRequired, earlierRefDate)) ||
-      isPermitExpiredBackdate(earlier, earlierRefDate, options);
+      (!isEarlierDispatched && normalizedOptions?.dispatchHistoryLoaded !== false && isDateRequiredOutsideValidWindow(earlierDateRequired, earlierRefDate)) ||
+      isPermitExpiredBackdate(earlier, earlierRefDate, normalizedOptions);
 
     if (earlierIsInvalid) {
       continue;
@@ -3732,7 +3834,7 @@ export function checkIsBlockedDuplicate(
     const earlierId = String(earlier.formId ?? earlier.id ?? "");
     if (earlierId && !currentVisited.has(earlierId)) {
       currentVisited.add(earlierId);
-      if (checkIsBlockedDuplicate(earlier, database, earlierRefDate, currentVisited, options)) {
+      if (checkIsBlockedDuplicate(earlier, database, earlierRefDate, currentVisited, normalizedOptions)) {
         // Earlier record is itself a duplicate of an even earlier record, so it will be cancelled and does not block this permit
         continue;
       }
@@ -3749,7 +3851,7 @@ export function checkIsBlockedDuplicate(
     const windowB = getPermitWindowISORange(earlier, earlierReqIso);
     if (windowA && windowB) {
       if (doPermitWindowsOverlap(windowA, windowB)) {
-        blockedDuplicateCheckCache.set(cacheKey, true);
+        setBlockedDuplicateCache(cacheKey, true);
         return true;
       }
       // Rule 10: A record whose requested date range starts after the previous record's end date
@@ -3761,12 +3863,12 @@ export function checkIsBlockedDuplicate(
     const diffDays = Math.round((reqTimeMsX - earlierReqTimeMs) / (1000 * 60 * 60 * 24));
 
     if (Math.abs(diffDays) < 7) {
-      blockedDuplicateCheckCache.set(cacheKey, true);
+      setBlockedDuplicateCache(cacheKey, true);
       return true;
     }
   }
 
-  blockedDuplicateCheckCache.set(cacheKey, false);
+  setBlockedDuplicateCache(cacheKey, false);
   return false;
 }
 
@@ -4321,17 +4423,14 @@ function isPermitDispatchedForLookup(
   customIsDispatched?: (rec: CsvPermitRecord) => boolean
 ): boolean {
   if (customIsDispatched) return customIsDispatched(candidate);
-  if (!dispatchedKeys) return false;
-  const keysList = Array.isArray(dispatchedKeys) ? dispatchedKeys : Array.from(dispatchedKeys);
-  return keysList.some(k => {
-    const sK = String(k);
-    return (
-      sK === String(candidate.formId) ||
-      sK === String(candidate.id) ||
-      (candidate.formId ? sK === `form_${candidate.formId}` : false) ||
-      (candidate.id ? sK === `id_${candidate.id}` : false)
-    );
-  });
+  const keySet = toFastStringSet(dispatchedKeys);
+  if (!keySet || keySet.size === 0) return false;
+  const formIdStr = candidate.formId !== undefined && candidate.formId !== null ? String(candidate.formId) : "";
+  const idStr = candidate.id !== undefined && candidate.id !== null ? String(candidate.id) : "";
+  return (
+    (formIdStr !== "" && (keySet.has(formIdStr) || keySet.has(`form_${formIdStr}`))) ||
+    (idStr !== "" && (keySet.has(idStr) || keySet.has(`id_${idStr}`)))
+  );
 }
 
 function getVrmLookupCandidates(
@@ -4345,7 +4444,7 @@ function getVrmLookupCandidates(
     return vrmIndex.get(cleanVrm) || [];
   }
   if (Array.isArray(vrmIndex)) {
-    return vrmIndex.filter(r => (r?.vrm || "").toUpperCase().replace(/[^A-Z0-9]/g, "") === cleanVrm);
+    return getOrBuildDbVrmIndex(vrmIndex).get(cleanVrm) || [];
   }
   return [];
 }

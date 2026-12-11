@@ -159,9 +159,17 @@ function PermitCardInner({
   previewOnly = false,
   isOffscreen = false
 }: PermitCardProps, ref: React.ForwardedRef<PermitCardHandle>) {
+  const dispatchedKeysSet = useMemo(
+    () => new Set(dispatchedKeys || []),
+    [dispatchedKeys]
+  );
+  const unsentKeysSet = useMemo(
+    () => new Set(unsentKeys || []),
+    [unsentKeys]
+  );
   const backdateCheckOptions = useMemo(
-    () => ({ dispatchedKeys, unsentKeys, dispatchHistoryLoaded }),
-    [dispatchedKeys, unsentKeys, dispatchHistoryLoaded]
+    () => ({ dispatchedKeys: dispatchedKeysSet, unsentKeys: unsentKeysSet, dispatchHistoryLoaded }),
+    [dispatchedKeysSet, unsentKeysSet, dispatchHistoryLoaded]
   );
   const [qrUrl, setQrUrl] = useState<string>("");
   const [qrUrlSmall, setQrUrlSmall] = useState<string>("");
@@ -450,6 +458,23 @@ function PermitCardInner({
     return cancelledMap;
   }, [isOffscreen, database, matchingPermits, data.todayDate, backdateCheckOptions]);
 
+  const vrmIndexMap = useMemo(() => {
+    const map = new Map<string, CsvPermitRecord[]>();
+    const source = (database && database.length > 0) ? database : matchingPermits;
+    for (let i = 0; i < source.length; i++) {
+      const r = source[i];
+      const cleanVrm = (r?.vrm || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+      if (!cleanVrm) continue;
+      let list = map.get(cleanVrm);
+      if (!list) {
+        list = [];
+        map.set(cleanVrm, list);
+      }
+      list.push(r);
+    }
+    return map;
+  }, [database, matchingPermits]);
+
   const matchingStats = useMemo(() => {
     // Metrics are per permit, never per dispatch-key alias.
     const unique = new Map<string, CsvPermitRecord>();
@@ -458,19 +483,18 @@ function PermitCardInner({
       if (!unique.has(key)) unique.set(key, p);
     });
     const records = Array.from(unique.values());
-    const lookupDb = (database && database.length > 0) ? database : matchingPermits;
     const sent = records.filter(isRecordDispatched).length;
     const cancelledOrSuperseded = records.filter(p => {
       if (isRecordDispatched(p)) return false;
       const recCancelled = recordCancellationStatus.has(p)
         ? recordCancellationStatus.get(p)!
         : (p.isCancelled === true || (typeof p.status === "string" && p.status.trim().toLowerCase().includes("cancel")));
-      return recCancelled || isReappliedReplacementSentUnsend(p, lookupDb, dispatchedKeys, unsentKeys, isRecordDispatched, emailTracking);
+      return recCancelled || isReappliedReplacementSentUnsend(p, vrmIndexMap, dispatchedKeysSet, unsentKeysSet, isRecordDispatched, emailTracking);
     }).length;
     const total = records.length;
     const pending = Math.max(0, total - sent - cancelledOrSuperseded);
     return { sent, pending, total };
-  }, [matchingPermits, database, dispatchedKeys, unsentKeys, isRecordDispatched, recordCancellationStatus, emailTracking]);
+  }, [matchingPermits, vrmIndexMap, dispatchedKeysSet, unsentKeysSet, isRecordDispatched, recordCancellationStatus, emailTracking]);
 
   const allPendingRecords = useMemo(() => {
     if (isOffscreen || !showPendingModal) return [];
@@ -964,13 +988,12 @@ function PermitCardInner({
     );
     const vrm = rec?.vrm || data.vrm || "";
 
-    const lookupDb = (database && database.length > 0) ? database : matchingPermits;
     const isCancelledRow = isCancelledRec || Boolean(record.isCancelled || (record.status && String(record.status).trim().toUpperCase() === "CANCELLED"));
     const noEmailResolution = getCancelledNoEmailResolution(
       record,
-      lookupDb,
-      dispatchedKeys,
-      unsentKeys,
+      vrmIndexMap,
+      dispatchedKeysSet,
+      unsentKeysSet,
       (r) => checkIsRecordDispatched(r, r === record ? vrm : r.vrm, r.driverName, r.dateRequired, dispatchedKeys, unsentKeys),
       isCancelledRow,
       emailTracking
@@ -2327,10 +2350,9 @@ function PermitCardInner({
   };
 
   const bulkEmail = async (records?: CsvPermitRecord[]) => {
-    const lookupDb = (database && database.length > 0) ? database : matchingPermits;
     const isExcludedReapplied = (r: CsvPermitRecord) => {
       const recCancelled = recordCancellationStatus.has(r) ? recordCancellationStatus.get(r)! : false;
-      return Boolean(getCancelledNoEmailResolution(r, lookupDb, dispatchedKeys, unsentKeys, isRecordDispatched, recCancelled, emailTracking));
+      return Boolean(getCancelledNoEmailResolution(r, vrmIndexMap, dispatchedKeysSet, unsentKeysSet, isRecordDispatched, recCancelled, emailTracking));
     };
 
     const targets = (records && records.length > 0

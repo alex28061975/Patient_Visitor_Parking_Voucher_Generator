@@ -23,13 +23,15 @@ import {
   isPlaceholderVrm,
   getNormalizedPermitKey,
   resolveEditRecordStatus,
+  areSupabasePermitSnapshotsEqual,
+  areReconciledPermitsEquivalent,
   type ClipboardWriteSession
 } from "./utils/dispatchUtils";
 
 // CSV Database Imports
 import { INITIAL_DEMO_CSV } from "./data/defaultCsv";
 import { isVrmSilentBlockedSync, isVrmBlocked, hydrateBlocklistFromServer } from "./lib/blocklist";
-import { CsvPermitRecord, parsePermitCsv, parseDateToISO, addDays, formatPhoneNumber, ParsedVoucherData, addDaysSafe, parseDateRange, getDatesInRange, cleanVoucherCodeValue, exportToExcel, isVoucherCodeMatch, sortRecordsByFormIdDesc, getMatchingPermits, isDateRequiredOutsideValidWindow, isPermitExpiredBackdate, getTodayISO, checkIsBlockedDuplicate, parseFullDateTimeMs, normalizeVouchersList, isRecordCancelled, getRequestedPermitDateISO, isVoucherExactPeriodEligible, isVoucherAvailableStatus, isVoucherVrmCompatible, clearDuplicateCheckCache, extractRecordSubmissionTimeMs, extractRecordNumericFormId, isPermitFuture, isRecordDispatchedForBackdate, getOriginalSubmissionDateISO, type BackdateCheckOptions } from "./utils/csvParser";
+import { CsvPermitRecord, parsePermitCsv, parseDateToISO, addDays, formatPhoneNumber, ParsedVoucherData, addDaysSafe, parseDateRange, getDatesInRange, cleanVoucherCodeValue, exportToExcel, isVoucherCodeMatch, sortRecordsByFormIdDesc, getMatchingPermits, isDateRequiredOutsideValidWindow, isPermitExpiredBackdate, getTodayISO, checkIsBlockedDuplicate, parseFullDateTimeMs, normalizeVouchersList, isRecordCancelled, getRequestedPermitDateISO, isVoucherExactPeriodEligible, isVoucherAvailableStatus, isVoucherVrmCompatible, clearDuplicateCheckCache, extractRecordSubmissionTimeMs, extractRecordNumericFormId, isPermitFuture, isRecordDispatchedForBackdate, getOriginalSubmissionDateISO, toFastStringSet, type BackdateCheckOptions } from "./utils/csvParser";
 // ⭐ FIX: Import canonical voucher validation helper
 import { isVoucherForPermitDateRange, validateManualVoucherChange, getVoucherValidFromISO, getVoucherValidToISO, normalizeDateToISO, addDaysISO } from "./utils/voucherValidation";
 import { reconcileVoucherUpload } from "./utils/voucherReconcile";
@@ -628,6 +630,14 @@ export const autoCancelDuplicates = (records: CsvPermitRecord[], options?: Backd
     return lastOutputRef;
   }
 
+  const normalizedOptions: BackdateCheckOptions | undefined = options
+    ? {
+        dispatchedKeys: toFastStringSet(options.dispatchedKeys) ?? undefined,
+        unsentKeys: toFastStringSet(options.unsentKeys) ?? undefined,
+        dispatchHistoryLoaded: options.dispatchHistoryLoaded,
+      }
+    : undefined;
+
   const results: CsvPermitRecord[] = new Array(records.length);
   const vrmMap = new Map<string, { record: CsvPermitRecord; index: number }[]>();
 
@@ -650,7 +660,7 @@ export const autoCancelDuplicates = (records: CsvPermitRecord[], options?: Backd
       return;
     }
 
-    const isDispatchedRec = isRecordDispatchedForBackdate(record, options);
+    const isDispatchedRec = isRecordDispatchedForBackdate(record, normalizedOptions);
     const existingReason = String(record.cancellationReason || "").trim().toUpperCase();
     const hasProtectedReason =
       existingReason === "MANUAL" ||
@@ -663,11 +673,11 @@ export const autoCancelDuplicates = (records: CsvPermitRecord[], options?: Backd
     // unless already dispatched or holding another cancellation reason
     const rawRefDate = record.todayDate || record.processingDate || record.submissionDate;
     const refDate = rawRefDate ? (parseDateToISO(String(rawRefDate)) || "") : "";
-    const isBackdateExpired = !isDispatchedRec && !hasProtectedReason && isPermitExpiredBackdate(record, refDate, options);
-    const isFutureOutsideWindow = !isDispatchedRec && !hasProtectedReason && isPermitFuture(record, options);
+    const isBackdateExpired = !isDispatchedRec && !hasProtectedReason && isPermitExpiredBackdate(record, refDate, normalizedOptions);
+    const isFutureOutsideWindow = !isDispatchedRec && !hasProtectedReason && isPermitFuture(record, normalizedOptions);
     const dateRequired = record.dateRequired || record.validFrom || "";
     const reqIsoVal = parseDateToISO(dateRequired);
-    const isExpiredDate = !isDispatchedRec && !hasProtectedReason && options?.dispatchHistoryLoaded !== false && !getOriginalSubmissionDateISO(record) && refDate && reqIsoVal && Math.floor((new Date(reqIsoVal + "T00:00:00").getTime() - new Date(refDate + "T00:00:00").getTime()) / 86400000) <= -7;
+    const isExpiredDate = !isDispatchedRec && !hasProtectedReason && normalizedOptions?.dispatchHistoryLoaded !== false && !getOriginalSubmissionDateISO(record) && refDate && reqIsoVal && Math.floor((new Date(reqIsoVal + "T00:00:00").getTime() - new Date(refDate + "T00:00:00").getTime()) / 86400000) <= -7;
     const isExpired = isBackdateExpired || isFutureOutsideWindow || Boolean(isExpiredDate);
 
     if (isExpired) {
@@ -708,17 +718,17 @@ export const autoCancelDuplicates = (records: CsvPermitRecord[], options?: Backd
     if (r.cancellationReason === "BLOCKLIST") return true;
     if (isVrmSilentBlockedSync(r.vrm) || String(r.status || "").trim().toUpperCase() === "BLOCKED") return true;
 
-    const isDispatchedRec = isRecordDispatchedForBackdate(r, options);
+    const isDispatchedRec = isRecordDispatchedForBackdate(r, normalizedOptions);
     if (isDispatchedRec) return false;
-    if (r.cancellationReason === "FUTURE" || isPermitFuture(r, options)) return true;
+    if (r.cancellationReason === "FUTURE" || isPermitFuture(r, normalizedOptions)) return true;
     if (r.cancellationReason === "EXPIRED") return true;
 
     const rawRefDate = r.todayDate || r.processingDate || r.submissionDate;
     const refDate = rawRefDate ? (parseDateToISO(String(rawRefDate)) || "") : "";
-    if (isPermitExpiredBackdate(r, refDate, options)) return true;
+    if (isPermitExpiredBackdate(r, refDate, normalizedOptions)) return true;
     const dateRequired = r.dateRequired || r.validFrom || "";
     const reqIsoVal = parseDateToISO(dateRequired);
-    if (options?.dispatchHistoryLoaded !== false && !getOriginalSubmissionDateISO(r) && refDate && reqIsoVal && Math.floor((new Date(reqIsoVal + "T00:00:00").getTime() - new Date(refDate + "T00:00:00").getTime()) / 86400000) <= -7) return true;
+    if (normalizedOptions?.dispatchHistoryLoaded !== false && !getOriginalSubmissionDateISO(r) && refDate && reqIsoVal && Math.floor((new Date(reqIsoVal + "T00:00:00").getTime() - new Date(refDate + "T00:00:00").getTime()) / 86400000) <= -7) return true;
 
     return false;
   };
@@ -744,7 +754,7 @@ export const autoCancelDuplicates = (records: CsvPermitRecord[], options?: Backd
           ...entry.record,
           isCancelled: true,
           status: "CANCELLED",
-          cancellationReason: entry.record.cancellationReason || ((isPermitFuture(entry.record, options) || isPermitExpiredBackdate(entry.record, undefined, options)) ? "EXPIRED" : "MANUAL"),
+          cancellationReason: entry.record.cancellationReason || ((isPermitFuture(entry.record, normalizedOptions) || isPermitExpiredBackdate(entry.record, undefined, normalizedOptions)) ? "EXPIRED" : "MANUAL"),
           voucherCode: "CANCELLED",
           prePaidCode: "CANCELLED",
           preCancelVoucherCode,
@@ -845,7 +855,7 @@ export const autoCancelDuplicates = (records: CsvPermitRecord[], options?: Backd
           ...entry.record,
           isCancelled: true,
           status: "CANCELLED",
-          cancellationReason: entry.record.cancellationReason || ((isPermitFuture(entry.record, options) || isPermitExpiredBackdate(entry.record, undefined, options)) ? "EXPIRED" : "MANUAL"),
+          cancellationReason: entry.record.cancellationReason || ((isPermitFuture(entry.record, normalizedOptions) || isPermitExpiredBackdate(entry.record, undefined, normalizedOptions)) ? "EXPIRED" : "MANUAL"),
           voucherCode: "CANCELLED",
           prePaidCode: "CANCELLED",
           preCancelVoucherCode,
@@ -895,8 +905,8 @@ export function enrichRecordsWithVouchers(
   backdateOptions?: BackdateCheckOptions
 ): CsvPermitRecord[] {
   const effectiveBackdateOptions: BackdateCheckOptions = {
-    dispatchedKeys: backdateOptions?.dispatchedKeys ?? dispatchedKeys,
-    unsentKeys: backdateOptions?.unsentKeys ?? unsentKeys,
+    dispatchedKeys: toFastStringSet(backdateOptions?.dispatchedKeys ?? dispatchedKeys) ?? undefined,
+    unsentKeys: toFastStringSet(backdateOptions?.unsentKeys ?? unsentKeys) ?? undefined,
     dispatchHistoryLoaded: backdateOptions?.dispatchHistoryLoaded,
   };
   const assignedGlobally = new Set<string>();
@@ -954,19 +964,50 @@ export function enrichRecordsWithVouchers(
     return false;
   };
 
+  // Precompute cancellation/dispatch/date status ONCE per record so Loop 1, Pass 0, and Pass 1
+  // never re-run duplicate/window checks multiple times per permit.
+  const precomputedByIndex = new Array<{
+    recDateISO: string;
+    reqDateD: string;
+    isSilentBlocked: boolean;
+    isDispatched: boolean;
+    isCancelled: boolean;
+  }>(recordsList.length);
+
   recordsList.forEach((rec, idx) => {
     const recId = String(rec.formId || rec.id || idx);
     const recDateISO = getRequestedPermitDateISO(rec, fallbackDateStr);
-    const isCancelledRec = rec.isCancelled === true ||
+    const reqDateD = normalizeDateToISO(rec.dateRequired || rec.validFrom || recDateISO);
+    const refDateForCheck = reqDateD || recDateISO || fallbackDateStr;
+    const isSilentBlocked = isVrmSilentBlockedSync(rec.vrm);
+    const isExplicitCancelled =
+      rec.isCancelled === true ||
       String(rec.status || "").trim().toUpperCase() === "CANCELLED" ||
       rec.voucherCode === "CANCELLED" ||
       rec.prePaidCode === "CANCELLED" ||
-      rec.voucherCodesText === "CANCELLED" ||
-      isRecordCancelled(rec, recDateISO || fallbackDateStr, recordsList, effectiveBackdateOptions) ||
-      isPermitExpiredBackdate(rec, recDateISO || fallbackDateStr, effectiveBackdateOptions) ||
+      rec.voucherCodesText === "CANCELLED";
+    const isDispatched =
+      rec.status === "SENT" ||
+      rec.status === "sent" ||
+      rec.isDispatched === true ||
+      rec.emailSent === true ||
+      isRecordDispatchedForBackdate(rec, effectiveBackdateOptions);
+    const isCancelledRec =
+      isSilentBlocked ||
+      isExplicitCancelled ||
+      isRecordCancelled(rec, refDateForCheck, recordsList, effectiveBackdateOptions) ||
+      isPermitExpiredBackdate(rec, refDateForCheck, effectiveBackdateOptions) ||
       isPermitFuture(rec, effectiveBackdateOptions);
-    const wasSent = rec.status === 'SENT' || rec.status === 'sent' || rec.isDispatched === true || rec.emailSent === true || isRecordDispatchedForBackdate(rec, effectiveBackdateOptions);
-    const shouldReserveOriginal = !isCancelledRec || wasSent;
+
+    precomputedByIndex[idx] = {
+      recDateISO,
+      reqDateD,
+      isSilentBlocked,
+      isDispatched,
+      isCancelled: isCancelledRec,
+    };
+
+    const shouldReserveOriginal = !isCancelledRec || isDispatched;
 
     if (shouldReserveOriginal && rec.originalVoucherCode && rec.originalVoucherCode !== "-" && rec.originalVoucherCode !== "CANCELLED") {
       registerCodeGlobally(rec.originalVoucherCode, recId);
@@ -977,19 +1018,20 @@ export function enrichRecordsWithVouchers(
   });
 
   const mapRecordFallback = (record: CsvPermitRecord, index: number, defaultVal: string) => {
+    const pre = precomputedByIndex[index];
     const cleanVrm = record.vrm ? record.vrm.toUpperCase().replace(/[^A-Z0-9]/g, "") : "";
-    const recDateISO = getRequestedPermitDateISO(record, fallbackDateStr);
+    const recDateISO = pre.recDateISO;
     const keyWithDate = recDateISO ? `${cleanVrm}_${recDateISO}` : cleanVrm;
     const hasOriginalVoucher = false;
 
-    if (isRecordCancelled(record, recDateISO || fallbackDateStr, recordsList, effectiveBackdateOptions) || isPermitExpiredBackdate(record, recDateISO || fallbackDateStr, effectiveBackdateOptions) || isPermitFuture(record, effectiveBackdateOptions)) {
+    if (pre.isCancelled) {
       const isDispatchedRec = isRecordDispatchedForBackdate(record, effectiveBackdateOptions);
       const isBackdate = !isDispatchedRec && isPermitExpiredBackdate(record, recDateISO || fallbackDateStr, effectiveBackdateOptions);
       const isFutureOutside = !isDispatchedRec && isPermitFuture(record, effectiveBackdateOptions);
       const reqIso = parseDateToISO(record.dateRequired || record.validFrom || "");
       const isExpired7Days = Boolean(!isDispatchedRec && effectiveBackdateOptions.dispatchHistoryLoaded !== false && !getOriginalSubmissionDateISO(record) && fallbackDateStr && reqIso && Math.floor((new Date(reqIso + "T00:00:00").getTime() - new Date(parseDateToISO(fallbackDateStr) + "T00:00:00").getTime()) / 86400000) <= -7);
       const determinedReason = record.cancellationReason ||
-        (isVrmSilentBlockedSync(record.vrm) ? "BLOCKLIST" :
+        (pre.isSilentBlocked ? "BLOCKLIST" :
         (isBackdate || isFutureOutside || isExpired7Days) ? "EXPIRED" :
         checkIsBlockedDuplicate(record, recordsList, recDateISO || fallbackDateStr, undefined, effectiveBackdateOptions) ? "DUPLICATE_VRM" :
         "MANUAL");
@@ -1098,13 +1140,14 @@ export function enrichRecordsWithVouchers(
   // Pass 0: Register all existing valid codes from database / custom overrides
   chronologicalIndices.forEach((index) => {
     const record = recordsList[index];
+    const pre = precomputedByIndex[index];
     const cleanVrm = record.vrm ? record.vrm.toUpperCase().replace(/[^A-Z0-9]/g, "") : "";
     const customerKey = getCustomerKey(record);
     if (!assignedPerCustomer.has(customerKey)) {
       assignedPerCustomer.set(customerKey, new Set());
     }
     const custAssignedSet = assignedPerCustomer.get(customerKey)!;
-    const reqIso = normalizeDateToISO(record.dateRequired || record.validFrom || getRequestedPermitDateISO(record, fallbackDateStr));
+    const reqIso = pre.reqDateD;
     const reqIsoTo = normalizeDateToISO(
       record.validTo || 
       record.dateExpiry || 
@@ -1112,13 +1155,7 @@ export function enrichRecordsWithVouchers(
     );
 
     // Cancelled or blocked permits MUST NOT claim or consume vouchers
-    if (
-      isVrmSilentBlockedSync(record.vrm) ||
-      record.isCancelled === true ||
-      isRecordCancelled(record, reqIso || fallbackDateStr, recordsList, effectiveBackdateOptions) ||
-      isPermitExpiredBackdate(record, reqIso || fallbackDateStr, effectiveBackdateOptions) ||
-      isPermitFuture(record, effectiveBackdateOptions)
-    ) {
+    if (pre.isCancelled) {
       return;
     }
 
@@ -1180,8 +1217,9 @@ export function enrichRecordsWithVouchers(
   // Eligible if and only if voucher.validFrom === D AND voucher.validTo === addDays(D, 6).
   chronologicalIndices.forEach((index) => {
     const record = recordsList[index];
+    const pre = precomputedByIndex[index];
     const cleanVrm = record.vrm ? record.vrm.toUpperCase().replace(/[^A-Z0-9]/g, "") : "";
-    const reqDateD = normalizeDateToISO(record.dateRequired || record.validFrom || getRequestedPermitDateISO(record, fallbackDateStr));
+    const reqDateD = pre.reqDateD;
     const reqDateToD = normalizeDateToISO(
       record.validTo || 
       record.dateExpiry || 
@@ -1189,7 +1227,7 @@ export function enrichRecordsWithVouchers(
     );
 
     // Any VRM on the actual security blocklist is always blocked
-    if (isVrmSilentBlockedSync(record.vrm)) {
+    if (pre.isSilentBlocked) {
       enrichedByIndex.set(index, {
         ...record,
         voucherCode: "CANCELLED",
@@ -1199,14 +1237,14 @@ export function enrichRecordsWithVouchers(
       return;
     }
 
-    if (record.isCancelled === true || String(record.status || "").trim().toUpperCase() === "CANCELLED" || isRecordCancelled(record, reqDateD || fallbackDateStr, recordsList, effectiveBackdateOptions) || isPermitExpiredBackdate(record, reqDateD || fallbackDateStr, effectiveBackdateOptions) || isPermitFuture(record, effectiveBackdateOptions)) {
+    if (pre.isCancelled) {
       const isDispatchedRec = isRecordDispatchedForBackdate(record, effectiveBackdateOptions);
       const isBackdate = !isDispatchedRec && isPermitExpiredBackdate(record, reqDateD || fallbackDateStr, effectiveBackdateOptions);
       const isFutureOutside = !isDispatchedRec && isPermitFuture(record, effectiveBackdateOptions);
       const reqIso = normalizeDateToISO(record.dateRequired || record.validFrom || "");
       const isExpired7Days = Boolean(!isDispatchedRec && effectiveBackdateOptions.dispatchHistoryLoaded !== false && !getOriginalSubmissionDateISO(record) && fallbackDateStr && reqIso && Math.floor((new Date(reqIso + "T00:00:00").getTime() - new Date(normalizeDateToISO(fallbackDateStr) + "T00:00:00").getTime()) / 86400000) <= -7);
       const determinedReason = record.cancellationReason ||
-        (isVrmSilentBlockedSync(record.vrm) ? "BLOCKLIST" :
+        (pre.isSilentBlocked ? "BLOCKLIST" :
         (isBackdate || isFutureOutside || isExpired7Days) ? "EXPIRED" :
         checkIsBlockedDuplicate(record, recordsList, reqDateD || fallbackDateStr, undefined, effectiveBackdateOptions) ? "DUPLICATE_VRM" :
         "MANUAL");
@@ -1834,6 +1872,9 @@ export default function App() {
   const refreshRequestIdRef = useRef<number>(0);
   const refreshDatabaseRef = useRef<any>(null);
   const lastOfflineDbRawRef = useRef<string | null>(null);
+  const lastRefreshCompletedAtRef = useRef<number>(0);
+  const lastSyncedPermitsRef = useRef<CsvPermitRecord[] | null>(null);
+  const lastSyncedActionTsRef = useRef<number>(0);
 
   // Helper to clear replacement state and promote replacement code to primary code on successful dispatch
   const handleReplacementSuccessCleanup = (targetRecord: CsvPermitRecord) => {
@@ -2357,7 +2398,7 @@ export default function App() {
   };
 
   // 🔥 FIX: refreshDatabase - loads dispatched keys from Supabase without stale state closures
-  const refreshDatabase = useCallback(async (overrideFilter?: '7days' | '30days' | 'all', silent: boolean = false): Promise<boolean> => {
+  const refreshDatabase = useCallback(async (overrideFilter?: '7days' | '30days' | 'all', silent: boolean = false, queueIfBusy: boolean = true): Promise<boolean> => {
     // If in Offline Local Storage mode, do NOT perform network calls
     if (storageModeRef.current === "offline") {
       const localDbStr = safeLocalStorage.getItem("concessions_permit_db");
@@ -2446,7 +2487,9 @@ export default function App() {
     if (!isSupabaseConfigured() || !authSessionRef.current) return false;
 
     if (refreshInFlightRef.current) {
-      refreshPendingRef.current = true;
+      if (queueIfBusy) {
+        refreshPendingRef.current = true;
+      }
       return true;
     }
     refreshInFlightRef.current = true;
@@ -2551,35 +2594,11 @@ export default function App() {
 
       if (hydratedDbPermits) {
         const currentDb = databaseRef.current;
-        const isIdentical = currentDb.length === hydratedDbPermits.length && currentDb.every((rec, idx) => {
-          const target = hydratedDbPermits[idx];
-          return target &&
-            rec.id === target.id &&
-            rec.formId === target.formId &&
-            rec.vrm === target.vrm &&
-            rec.driverName === target.driverName &&
-            rec.dateRequired === target.dateRequired &&
-            rec.voucherCode === target.voucherCode &&
-            rec.voucherCodesText === target.voucherCodesText &&
-            rec.prePaidCode === target.prePaidCode &&
-            rec.replacementCode === target.replacementCode &&
-            rec.originalVoucherCode === target.originalVoucherCode &&
-            rec.status === target.status &&
-            rec.isCancelled === target.isCancelled &&
-            rec.cancellationReason === target.cancellationReason &&
-            rec.validFrom === target.validFrom &&
-            rec.validTo === target.validTo &&
-            rec.dateExpiry === target.dateExpiry &&
-            rec.email === target.email &&
-            rec.phone === target.phone &&
-            rec.ward === target.ward &&
-            rec.department === target.department &&
-            rec.hospital === target.hospital &&
-            rec.site === target.site &&
-            rec.startTime === target.startTime &&
-            rec.completionTime === target.completionTime &&
-            rec.replacementSentAt === target.replacementSentAt;
-        });
+        const hasLocalMutationSinceLastSync = lastUserActionTimestampRef.current > lastSyncedActionTsRef.current;
+        const isIdentical =
+          !hasLocalMutationSinceLastSync &&
+          currentDb.length > 0 &&
+          areSupabasePermitSnapshotsEqual(lastSyncedPermitsRef.current, hydratedDbPermits);
 
         if (!isIdentical || dispatchStateChanged) {
           let mergedPermits: CsvPermitRecord[];
@@ -2630,10 +2649,14 @@ export default function App() {
             unsentKeys: unsentKeysRef.current,
             dispatchHistoryLoaded: nextDispatchHistoryLoaded
           });
-          databaseRef.current = reconciled;
-          setDatabase(reconciled);
-          safeLocalStorage.setItem("concessions_permit_db", JSON.stringify(reconciled));
+          if (!areReconciledPermitsEquivalent(currentDb, reconciled)) {
+            databaseRef.current = reconciled;
+            setDatabase(reconciled);
+            safeLocalStorage.setItem("concessions_permit_db", JSON.stringify(reconciled));
+          }
         }
+        lastSyncedPermitsRef.current = hydratedDbPermits;
+        lastSyncedActionTsRef.current = lastUserActionTimestampRef.current;
 
         // ⭐ CRITICAL: Always synchronize active permit formData with authoritative database state
         const currentPermits = databaseRef.current;
@@ -2742,6 +2765,7 @@ export default function App() {
       return false;
     } finally {
       refreshInFlightRef.current = false;
+      lastRefreshCompletedAtRef.current = Date.now();
       if (!silent && !isUnmountedRef.current) {
         setIsLoadingHistory(false);
       }
@@ -2752,9 +2776,9 @@ export default function App() {
         }
         pendingRefreshTimerRef.current = setTimeout(() => {
           if (!isUnmountedRef.current && (!isSupabaseConfigured() || Boolean(authSessionRef.current))) {
-            refreshDatabaseRef.current?.(overrideFilter, silent);
+            refreshDatabaseRef.current?.(overrideFilter, true, false);
           }
-        }, 50);
+        }, 400);
       }
     }
   }, []);
@@ -3131,19 +3155,30 @@ export default function App() {
           if (Date.now() - lastUserActionTimestampRef.current < 2500) {
             return;
           }
-          refreshDatabase(undefined, true);
+          refreshDatabase(undefined, true, true);
         });
 
-        // Instant cross-device refresh whenever the user returns to this tab/window
+        // Debounced cross-device refresh when returning to this tab/window (collapses visibilitychange + focus)
         let lastFocusRefreshAt = 0;
+        let focusRefreshTimer: ReturnType<typeof setTimeout> | null = null;
         const triggerFocusRefresh = () => {
           if (isCancelled || storageModeRef.current !== "cloud" || !authSessionRef.current) return;
           if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
-          const now = Date.now();
-          if (now - lastUserActionTimestampRef.current < 2500) return;
-          if (now - lastFocusRefreshAt < 3000) return;
-          lastFocusRefreshAt = now;
-          refreshDatabase(undefined, true);
+          if (focusRefreshTimer) {
+            clearTimeout(focusRefreshTimer);
+          }
+          focusRefreshTimer = setTimeout(() => {
+            focusRefreshTimer = null;
+            if (isCancelled || storageModeRef.current !== "cloud" || !authSessionRef.current) return;
+            if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+            if (refreshInFlightRef.current) return;
+            const now = Date.now();
+            if (now - lastUserActionTimestampRef.current < 2500) return;
+            if (now - lastFocusRefreshAt < 5000) return;
+            if (now - lastRefreshCompletedAtRef.current < 5000) return;
+            lastFocusRefreshAt = now;
+            refreshDatabase(undefined, true, false);
+          }, 350);
         };
         if (typeof document !== "undefined") {
           document.addEventListener("visibilitychange", triggerFocusRefresh);
@@ -3152,6 +3187,10 @@ export default function App() {
           window.addEventListener("focus", triggerFocusRefresh);
         }
         removeFocusListeners = () => {
+          if (focusRefreshTimer) {
+            clearTimeout(focusRefreshTimer);
+            focusRefreshTimer = null;
+          }
           if (typeof document !== "undefined") {
             document.removeEventListener("visibilitychange", triggerFocusRefresh);
           }
@@ -3160,12 +3199,13 @@ export default function App() {
           }
         };
 
-        // Safety reconciliation poll (30 seconds when visible) in case Realtime replication is unavailable or idle.
+        // Calm safety reconciliation poll (60 seconds when visible) in case Realtime replication is unavailable or idle.
         pollInterval = setInterval(() => {
-          if (!isCancelled && storageModeRef.current === "cloud" && document.visibilityState === 'visible') {
-            refreshDatabase(undefined, true);
-          }
-        }, 30000);
+          if (isCancelled || storageModeRef.current !== "cloud" || document.visibilityState !== "visible") return;
+          if (refreshInFlightRef.current) return;
+          if (Date.now() - lastRefreshCompletedAtRef.current < 20000) return;
+          refreshDatabase(undefined, true, false);
+        }, 60000);
       } else {
         updateDispatchHistoryLoaded(false);
         const failedBackdateOpts: BackdateCheckOptions = {
@@ -3242,6 +3282,9 @@ export default function App() {
     };
   }, [storageMode, isAuthenticated]);
 
+  const dispatchedKeysSet = React.useMemo(() => new Set(dispatchedKeys), [dispatchedKeys]);
+  const unsentKeysSet = React.useMemo(() => new Set(unsentKeys), [unsentKeys]);
+
   const enrichedDatabase = React.useMemo(() => {
     return enrichRecordsWithVouchers(
       database,
@@ -3250,9 +3293,9 @@ export default function App() {
       formData.todayDate || getTodayISO(),
       dispatchedKeys,
       unsentKeys,
-      { dispatchedKeys, unsentKeys, dispatchHistoryLoaded }
+      { dispatchedKeys: dispatchedKeysSet, unsentKeys: unsentKeysSet, dispatchHistoryLoaded }
     );
-  }, [database, vouchersDatabase, customVouchers, formData.todayDate, dispatchedKeys, unsentKeys, dispatchHistoryLoaded]);
+  }, [database, vouchersDatabase, customVouchers, formData.todayDate, dispatchedKeys, unsentKeys, dispatchedKeysSet, unsentKeysSet, dispatchHistoryLoaded]);
 
   const isManualSelectionRef = useRef(false);
   const isUserNavigationRef = useRef(false);
@@ -4439,9 +4482,9 @@ export default function App() {
 
   const dispatchedCount = useMemo(() => {
     return enrichedDatabase.filter(record => 
-      checkIsRecordDispatched(record, record.vrm, record.driverName, record.dateRequired, dispatchedKeys, unsentKeys)
+      checkIsRecordDispatched(record, record.vrm, record.driverName, record.dateRequired, dispatchedKeysSet, unsentKeysSet)
     ).length;
-  }, [enrichedDatabase, dispatchedKeys, unsentKeys]);
+  }, [enrichedDatabase, dispatchedKeysSet, unsentKeysSet]);
 
   const handleSignOut = useCallback(async () => {
     if (pendingRefreshTimerRef.current) {
@@ -4450,6 +4493,9 @@ export default function App() {
     }
     refreshPendingRef.current = false;
     refreshInFlightRef.current = false;
+    lastRefreshCompletedAtRef.current = 0;
+    lastSyncedPermitsRef.current = null;
+    lastSyncedActionTsRef.current = 0;
     initialSupabaseSyncDone.current = false;
     authSessionRef.current = null;
     setAuthSession(null);

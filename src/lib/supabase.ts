@@ -164,6 +164,176 @@ export const isSupabaseConfigured = (): boolean => {
   return Boolean(url && key && url.startsWith('http') && url.includes('.supabase.co'));
 };
 
+export function isJwtIssuedAtFutureError(err: any): boolean {
+  if (!err) return false;
+  const code = String(err.code || '').trim().toUpperCase();
+  const msg = String(err.message || err.details || '').toLowerCase();
+  return (
+    (code === 'PGRST303' && msg.includes('future')) ||
+    msg.includes('jwt issued at future')
+  );
+}
+
+export function isJwtExpiredError(err: any): boolean {
+  if (!err) return false;
+  const code = String(err.code || '').trim().toUpperCase();
+  const msg = String(err.message || err.details || '').toLowerCase();
+  return (
+    (code === 'PGRST303' && msg.includes('expired')) ||
+    msg.includes('jwt expired')
+  );
+}
+
+function decodeJwtIatSeconds(authHeader?: string | null): number | null {
+  if (!authHeader) return null;
+  const match = authHeader.trim().match(/^Bearer\s+([^.\s]+\.[^.\s]+\.[^.\s]+)$/i);
+  if (!match) return null;
+  try {
+    const payloadB64Url = match[1].split('.')[1];
+    const base64 = payloadB64Url.replace(/-/g, '+').replace(/_/g, '/');
+    const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4);
+    const jsonStr =
+      typeof atob === 'function'
+        ? atob(padded)
+        : typeof Buffer !== 'undefined'
+          ? Buffer.from(padded, 'base64').toString('utf8')
+          : '';
+    if (!jsonStr) return null;
+    const payload = JSON.parse(jsonStr);
+    return typeof payload?.iat === 'number' && Number.isFinite(payload.iat) ? payload.iat : null;
+  } catch {
+    return null;
+  }
+}
+
+function getHeaderValue(input: RequestInfo | URL, init: RequestInit | undefined, name: string): string | null {
+  if (init?.headers) {
+    const h = new Headers(init.headers);
+    const v = h.get(name);
+    if (v !== null) return v;
+  }
+  if (typeof Request !== 'undefined' && input instanceof Request) {
+    return input.headers.get(name);
+  }
+  return null;
+}
+
+function getRequestUrlString(input: RequestInfo | URL): string {
+  if (typeof input === 'string') return input;
+  if (input instanceof URL) return input.toString();
+  if (typeof Request !== 'undefined' && input instanceof Request) return input.url;
+  return String(input);
+}
+
+function computeFutureJwtDelayMs(
+  authHeader: string | null,
+  serverDateHeader: string | null,
+  attempt: number,
+  fallbackDelays: readonly number[]
+): number {
+  const fallback = fallbackDelays[Math.min(attempt, fallbackDelays.length - 1)] ?? 1500;
+  const iatSec = decodeJwtIatSeconds(authHeader);
+  if (iatSec === null) return fallback;
+
+  const parsedServerMs = serverDateHeader ? Date.parse(serverDateHeader) : NaN;
+  const refNowMs = Number.isFinite(parsedServerMs) ? parsedServerMs : Date.now();
+  const skewMs = iatSec * 1000 - refNowMs;
+  if (skewMs > 0 && skewMs <= 15000) {
+    return Math.min(6000, Math.max(1000, Math.ceil(skewMs) + 400));
+  }
+  return fallback;
+}
+
+export interface ResilientFetchOptions {
+  baseFetch?: typeof fetch;
+  refreshAccessToken?: () => Promise<string | null>;
+  sleep?: (ms: number) => Promise<void>;
+  futureRetryDelaysMs?: readonly number[];
+}
+
+/**
+ * Wraps fetch for Supabase PostgREST calls so transient PGRST303 errors caused by
+ * brief GoTrue <-> PostgREST clock skew ("JWT issued at future") or waking-from-sleep
+ * expired tokens ("JWT expired") recover transparently without surfacing sync failures.
+ */
+export function createSupabaseResilientFetch(options: ResilientFetchOptions = {}): typeof fetch {
+  const {
+    baseFetch,
+    refreshAccessToken,
+    sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
+    futureRetryDelaysMs = [1200, 2000, 3000],
+  } = options;
+
+  const execFetch = (reqInput: RequestInfo | URL, reqInit?: RequestInit): Promise<Response> =>
+    baseFetch ? baseFetch(reqInput, reqInit) : globalThis.fetch(reqInput, reqInit);
+
+  return async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const urlStr = getRequestUrlString(input);
+    // Never intercept auth endpoints themselves (avoids refresh loops)
+    if (urlStr.includes('/auth/v1/')) {
+      return execFetch(input, init);
+    }
+
+    const maxFutureRetries = futureRetryDelaysMs.length;
+    let futureAttempt = 0;
+    let refreshedExpiredOnce = false;
+    let currentInit: RequestInit | undefined = init;
+    let currentInput: RequestInfo | URL = input;
+
+    while (true) {
+      const attemptInput =
+        typeof Request !== 'undefined' && currentInput instanceof Request
+          ? currentInput.clone()
+          : currentInput;
+
+      const response = await execFetch(attemptInput, currentInit);
+      if (response.status !== 401) {
+        return response;
+      }
+
+      let errorBody: any = null;
+      try {
+        errorBody = await response.clone().json();
+      } catch {
+        return response;
+      }
+
+      if (isJwtIssuedAtFutureError(errorBody) && futureAttempt < maxFutureRetries) {
+        const authHeader = getHeaderValue(currentInput, currentInit, 'authorization');
+        const serverDate = response.headers?.get?.('date') ?? null;
+        const delayMs = computeFutureJwtDelayMs(authHeader, serverDate, futureAttempt, futureRetryDelaysMs);
+        futureAttempt += 1;
+        await sleep(delayMs);
+        continue;
+      }
+
+      if (isJwtExpiredError(errorBody) && !refreshedExpiredOnce && refreshAccessToken) {
+        refreshedExpiredOnce = true;
+        try {
+          const freshToken = await refreshAccessToken();
+          if (freshToken) {
+            const nextHeaders = new Headers(
+              typeof Request !== 'undefined' && currentInput instanceof Request
+                ? currentInput.headers
+                : undefined
+            );
+            if (currentInit?.headers) {
+              new Headers(currentInit.headers).forEach((val, key) => nextHeaders.set(key, val));
+            }
+            nextHeaders.set('Authorization', `Bearer ${freshToken}`);
+            currentInit = { ...(currentInit || {}), headers: nextHeaders };
+            continue;
+          }
+        } catch {
+          // Fall through and return original 401 response
+        }
+      }
+
+      return response;
+    }
+  };
+}
+
 let supabaseClient: SupabaseClient | null = null;
 let overrideSupabaseClient: SupabaseClient | null = null;
 
@@ -177,7 +347,18 @@ export const getSupabaseClient = (): SupabaseClient | null => {
   if (!supabaseClient) {
     const url = getSupabaseUrl();
     const key = getSupabaseAnonKey();
+    const resilientFetch = createSupabaseResilientFetch({
+      refreshAccessToken: async () => {
+        if (!supabaseClient) return null;
+        const { data, error } = await supabaseClient.auth.refreshSession();
+        if (error) return null;
+        return data?.session?.access_token ?? null;
+      },
+    });
     supabaseClient = createClient(url!, key!, {
+      global: {
+        fetch: resilientFetch,
+      },
       auth: {
         persistSession: true,
         autoRefreshToken: true,
