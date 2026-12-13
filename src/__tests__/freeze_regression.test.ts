@@ -85,11 +85,12 @@ describe("Browser Freeze & Main-Thread Performance Regressions", () => {
       }
     }
 
-    // Include symmetric 7-day inclusive boundary cases (11/12/2026 submission):
-    // 05/12/2026 (6 days back / 7 days inclusive) -> valid
-    // 17/12/2026 (6 days ahead / 7 days inclusive) -> valid
-    // 04/12/2026 (7 days back / 8 days inclusive) -> EXPIRED
-    // 18/12/2026 (7 days ahead / 8 days inclusive) -> EXPIRED
+    // Verify asymmetric valid window boundaries (11/12/2026 submission):
+    // 05/12/2026 (-6 days) -> valid
+    // 13/12/2026 (+2 days) -> valid
+    // 04/12/2026 (-7 days) -> EXPIRED
+    // 14/12/2026 (+3 days) -> FUTURE
+    // 18/12/2026 (+7 days) -> FUTURE
     const boundaryPermits: CsvPermitRecord[] = [
       {
         id: "90001",
@@ -115,8 +116,8 @@ describe("Browser Freeze & Main-Thread Performance Regressions", () => {
         phone: "",
         hospital: "Royal Hospital",
         ward: "Ward C",
-        dateRequired: "2026-12-17",
-        dateExpiry: "2026-12-23",
+        dateRequired: "2026-12-13",
+        dateExpiry: "2026-12-19",
         startTime: "2026-12-11 09:00:00",
         completionTime: "2026-12-11 09:01:00",
         voucherCode: "",
@@ -139,9 +140,24 @@ describe("Browser Freeze & Main-Thread Performance Regressions", () => {
       {
         id: "90004",
         formId: "90004",
-        vrm: "BN26EX2",
-        driverName: "Boundary Expired Ahead",
+        vrm: "BN26FU1",
+        driverName: "Boundary Future 3 Days",
         email: "b4@example.com",
+        phone: "",
+        hospital: "Royal Hospital",
+        ward: "Ward C",
+        dateRequired: "2026-12-14",
+        dateExpiry: "2026-12-20",
+        startTime: "2026-12-11 09:00:00",
+        completionTime: "2026-12-11 09:01:00",
+        voucherCode: "",
+      },
+      {
+        id: "90005",
+        formId: "90005",
+        vrm: "BN26FU2",
+        driverName: "Boundary Future 7 Days",
+        email: "b5@example.com",
         phone: "",
         hospital: "Royal Hospital",
         ward: "Ward C",
@@ -183,18 +199,21 @@ describe("Browser Freeze & Main-Thread Performance Regressions", () => {
     assert.ok(duplicateCount > 0, "Expected overlapping duplicate permits to be detected");
     assert.ok(dispatchedCount > 1000, "Expected dispatched permits to be counted");
 
-    // Verify 7-day symmetric window preservation
+    // Verify asymmetric window (-6..+2 valid, <-6 = EXPIRED, >+2 = FUTURE)
     const byId = new Map(enriched.map((r) => [String(r.id), r]));
-    assert.equal(Boolean(byId.get("90001")?.isCancelled), false, "6 days back (7 days inclusive) must stay valid");
-    assert.equal(Boolean(byId.get("90002")?.isCancelled), false, "6 days ahead (7 days inclusive) must stay valid");
-    assert.equal(byId.get("90003")?.isCancelled, true, "7 days back (8 days inclusive) must be EXPIRED");
+    assert.equal(Boolean(byId.get("90001")?.isCancelled), false, "6 days back must stay valid");
+    assert.equal(Boolean(byId.get("90002")?.isCancelled), false, "2 days ahead must stay valid");
+    assert.equal(byId.get("90003")?.isCancelled, true, "7 days back must be EXPIRED");
     assert.equal(byId.get("90003")?.cancellationReason, "EXPIRED");
-    assert.equal(byId.get("90004")?.isCancelled, true, "7 days ahead (8 days inclusive) must be EXPIRED");
-    assert.equal(byId.get("90004")?.cancellationReason, "EXPIRED");
+    assert.equal(byId.get("90004")?.isCancelled, true, "3 days ahead must be FUTURE");
+    assert.equal(byId.get("90004")?.cancellationReason, "FUTURE");
+    assert.equal(byId.get("90005")?.isCancelled, true, "7 days ahead must be FUTURE");
+    assert.equal(byId.get("90005")?.cancellationReason, "FUTURE");
     assert.equal(isPermitExpiredBackdate(boundaryPermits[0], undefined, options), false);
     assert.equal(isPermitExpiredBackdate(boundaryPermits[2], undefined, options), true);
     assert.equal(isPermitFuture(boundaryPermits[1], options), false);
     assert.equal(isPermitFuture(boundaryPermits[3], options), true);
+    assert.equal(isPermitFuture(boundaryPermits[4], options), true);
   });
 
   it("evaluates getCancelledNoEmailResolution fast with 3,000+ dispatchedKeys and respects replacement timestamps", () => {

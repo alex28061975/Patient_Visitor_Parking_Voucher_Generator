@@ -31,7 +31,7 @@ import {
 // CSV Database Imports
 import { INITIAL_DEMO_CSV } from "./data/defaultCsv";
 import { isVrmSilentBlockedSync, isVrmBlocked, hydrateBlocklistFromServer } from "./lib/blocklist";
-import { CsvPermitRecord, parsePermitCsv, parseDateToISO, addDays, formatPhoneNumber, ParsedVoucherData, addDaysSafe, parseDateRange, getDatesInRange, cleanVoucherCodeValue, exportToExcel, isVoucherCodeMatch, sortRecordsByFormIdDesc, getMatchingPermits, isDateRequiredOutsideValidWindow, isPermitExpiredBackdate, getTodayISO, checkIsBlockedDuplicate, parseFullDateTimeMs, normalizeVouchersList, isRecordCancelled, getRequestedPermitDateISO, isVoucherExactPeriodEligible, isVoucherAvailableStatus, isVoucherVrmCompatible, clearDuplicateCheckCache, extractRecordSubmissionTimeMs, extractRecordNumericFormId, isPermitFuture, isRecordDispatchedForBackdate, getOriginalSubmissionDateISO, toFastStringSet, type BackdateCheckOptions } from "./utils/csvParser";
+import { CsvPermitRecord, parsePermitCsv, parseDateToISO, addDays, formatPhoneNumber, ParsedVoucherData, addDaysSafe, parseDateRange, getDatesInRange, cleanVoucherCodeValue, exportToExcel, isVoucherCodeMatch, sortRecordsByFormIdDesc, getMatchingPermits, isDateRequiredOutsideValidWindow, isPermitExpiredBackdate, MAX_DAYS_BACKDATED, getTodayISO, checkIsBlockedDuplicate, parseFullDateTimeMs, normalizeVouchersList, isRecordCancelled, getRequestedPermitDateISO, isVoucherExactPeriodEligible, isVoucherAvailableStatus, isVoucherVrmCompatible, clearDuplicateCheckCache, extractRecordSubmissionTimeMs, extractRecordNumericFormId, isPermitFuture, isRecordDispatchedForBackdate, getOriginalSubmissionDateISO, toFastStringSet, type BackdateCheckOptions } from "./utils/csvParser";
 // ⭐ FIX: Import canonical voucher validation helper
 import { isVoucherForPermitDateRange, validateManualVoucherChange, getVoucherValidFromISO, getVoucherValidToISO, normalizeDateToISO, addDaysISO } from "./utils/voucherValidation";
 import { reconcileVoucherUpload } from "./utils/voucherReconcile";
@@ -655,6 +655,12 @@ export const autoCancelDuplicates = (records: CsvPermitRecord[], options?: Backd
   const results: CsvPermitRecord[] = new Array(records.length);
   const vrmMap = new Map<string, { record: CsvPermitRecord; index: number }[]>();
 
+  const calcUtcDayDiff = (fromIso: string, refIso: string): number => {
+    const [fy, fm, fd] = fromIso.split("-").map(Number);
+    const [ry, rm, rd] = refIso.split("-").map(Number);
+    return Math.round((Date.UTC(fy, fm - 1, fd) - Date.UTC(ry, rm - 1, rd)) / 86400000);
+  };
+
   // ⭐ Group by VRM ONLY.
   // CRITICAL: Do NOT blindly skip records where status === "CANCELLED" or isCancelled === true.
   // An earlier valid record might have been incorrectly marked CANCELLED by previous duplicate logic.
@@ -689,7 +695,7 @@ export const autoCancelDuplicates = (records: CsvPermitRecord[], options?: Backd
     const isBackdateExpired = !isDispatchedRec && !hasProtectedReason && isPermitExpiredBackdate(record, refDate, normalizedOptions);
     const dateRequired = record.dateRequired || record.validFrom || "";
     const reqIsoVal = parseDateToISO(dateRequired);
-    const isExpiredDate = !isDispatchedRec && !hasProtectedReason && normalizedOptions?.dispatchHistoryLoaded !== false && !getOriginalSubmissionDateISO(record) && refDate && reqIsoVal && Math.floor((new Date(reqIsoVal + "T00:00:00").getTime() - new Date(refDate + "T00:00:00").getTime()) / 86400000) <= -7;
+    const isExpiredDate = !isDispatchedRec && !hasProtectedReason && normalizedOptions?.dispatchHistoryLoaded !== false && !getOriginalSubmissionDateISO(record) && /^\d{4}-\d{2}-\d{2}$/.test(refDate) && /^\d{4}-\d{2}-\d{2}$/.test(reqIsoVal) && calcUtcDayDiff(reqIsoVal, refDate) < -MAX_DAYS_BACKDATED;
     const isExpired = isBackdateExpired || Boolean(isExpiredDate);
 
     if (isExpired) {
@@ -740,7 +746,7 @@ export const autoCancelDuplicates = (records: CsvPermitRecord[], options?: Backd
     if (isPermitExpiredBackdate(r, refDate, normalizedOptions)) return true;
     const dateRequired = r.dateRequired || r.validFrom || "";
     const reqIsoVal = parseDateToISO(dateRequired);
-    if (normalizedOptions?.dispatchHistoryLoaded !== false && !getOriginalSubmissionDateISO(r) && refDate && reqIsoVal && Math.floor((new Date(reqIsoVal + "T00:00:00").getTime() - new Date(refDate + "T00:00:00").getTime()) / 86400000) <= -7) return true;
+    if (normalizedOptions?.dispatchHistoryLoaded !== false && !getOriginalSubmissionDateISO(r) && /^\d{4}-\d{2}-\d{2}$/.test(refDate) && /^\d{4}-\d{2}-\d{2}$/.test(reqIsoVal) && calcUtcDayDiff(reqIsoVal, refDate) < -MAX_DAYS_BACKDATED) return true;
 
     return false;
   };
