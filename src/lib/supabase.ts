@@ -121,21 +121,31 @@ export interface CloudSyncErrorDetail {
   timestamp: string;
 }
 
+export const NO_EMAIL_MISSING_COLUMN_ERROR_MESSAGE =
+  "Cancel – no email can't be saved: run add_no_email_resolved_at.sql in Supabase, then reload the schema cache.";
+
+let lastCloudSyncError: CloudSyncErrorDetail | null = null;
+
+export function getLastCloudSyncError(): CloudSyncErrorDetail | null {
+  return lastCloudSyncError;
+}
+
 export function reportCloudSyncError(operation: string, err: any, isConflict: boolean = false): void {
   const message =
     typeof err === 'string'
       ? err
       : err?.message || err?.details || 'Database synchronization error';
   const code = err?.code ? String(err.code) : undefined;
+  const detail: CloudSyncErrorDetail = {
+    operation,
+    message,
+    code,
+    isConflict,
+    timestamp: new Date().toISOString()
+  };
+  lastCloudSyncError = detail;
   if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
     try {
-      const detail: CloudSyncErrorDetail = {
-        operation,
-        message,
-        code,
-        isConflict,
-        timestamp: new Date().toISOString()
-      };
       window.dispatchEvent(new CustomEvent('supabase-sync-error', { detail }));
     } catch (dispatchErr) {
       console.warn('Unable to dispatch supabase-sync-error event:', dispatchErr);
@@ -144,6 +154,7 @@ export function reportCloudSyncError(operation: string, err: any, isConflict: bo
 }
 
 export function reportCloudSyncRecovered(operation: string): void {
+  lastCloudSyncError = null;
   if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
     try {
       window.dispatchEvent(new CustomEvent('supabase-sync-recovered', { detail: { operation } }));
@@ -464,6 +475,7 @@ export interface SupabasePermit {
   original_voucher_code?: string;
   pre_cancel_voucher_code?: string;
   replacement_sent_at?: string;
+  no_email_resolved_at?: string | null;
   start_time?: string;
   completion_time?: string;
   created_at?: string;
@@ -552,6 +564,7 @@ export const fetchPermitsFromSupabase = async (options?: { daysLimit?: number | 
       originalVoucherCode: item.original_voucher_code || undefined,
       preCancelVoucherCode: item.pre_cancel_voucher_code || undefined,
       replacementSentAt: item.replacement_sent_at || undefined,
+      noEmailResolvedAt: item.no_email_resolved_at || undefined,
       startTime: item.start_time || undefined,
       completionTime: item.completion_time || undefined,
       createdAt: item.created_at || undefined,
@@ -628,17 +641,21 @@ export const syncPermitsToSupabase = async (records: CsvPermitRecord[], replaceA
         original_voucher_code: r.originalVoucherCode || null,
         pre_cancel_voucher_code: r.preCancelVoucherCode || null,
         replacement_sent_at: r.replacementSentAt || null,
+        no_email_resolved_at: r.noEmailResolvedAt || null,
         start_time: r.startTime || null,
         completion_time: r.completionTime || null,
         cancellation_reason: cancellationReasonForDb(r),
       }));
 
     if (basePayload.length === 0) return true;
+    lastCloudSyncError = null;
+    const anyHasNoEmailResolvedAt = basePayload.some((item) => Boolean(item.no_email_resolved_at));
 
     const BATCH_SIZE = 400;
     let skipCancellation = false;
     let skipReplacement = false;
     let skipReplacementSentAt = false;
+    let skipNoEmailResolvedAt = false;
 
     for (let i = 0; i < basePayload.length; i += BATCH_SIZE) {
       const prepareChunk = () =>
@@ -653,13 +670,16 @@ export const syncPermitsToSupabase = async (records: CsvPermitRecord[], replaceA
           if (skipReplacementSentAt) {
             delete copy.replacement_sent_at;
           }
+          if (skipNoEmailResolvedAt) {
+            delete copy.no_email_resolved_at;
+          }
           return copy;
         });
 
       let { error } = await client.from('permits').upsert(prepareChunk(), { onConflict: 'id' });
       let retryAttempts = 0;
-      while (error && retryAttempts < 3) {
-        const msg = String(error.message || '').toLowerCase();
+      while (error && retryAttempts < 4) {
+        const msg = `${error.message || ''} ${error.details || ''} ${error.hint || ''}`.toLowerCase();
         let stripped = false;
         if (msg.includes('cancellation_reason') && !skipCancellation) {
           skipCancellation = true;
@@ -679,6 +699,21 @@ export const syncPermitsToSupabase = async (records: CsvPermitRecord[], replaceA
           stripped = true;
           console.warn(
             'Supabase permits.replacement_sent_at column not found; retrying without it (replacement timestamps still sync via dispatched_history).'
+          );
+        }
+        if (msg.includes('no_email_resolved_at') && !skipNoEmailResolvedAt) {
+          if (anyHasNoEmailResolvedAt) {
+            console.error(NO_EMAIL_MISSING_COLUMN_ERROR_MESSAGE, error);
+            reportCloudSyncError('syncPermits', {
+              code: error.code || 'PGRST204',
+              message: NO_EMAIL_MISSING_COLUMN_ERROR_MESSAGE
+            });
+            return false;
+          }
+          skipNoEmailResolvedAt = true;
+          stripped = true;
+          console.warn(
+            'Supabase permits.no_email_resolved_at column not found; retrying without it.'
           );
         }
         if (!stripped) break;
@@ -757,17 +792,23 @@ export const updatePermitInSupabase = async (record: CsvPermitRecord): Promise<b
     original_voucher_code: record.originalVoucherCode || null,
     pre_cancel_voucher_code: record.preCancelVoucherCode || null,
     replacement_sent_at: record.replacementSentAt || null,
+    no_email_resolved_at: record.noEmailResolvedAt || null,
     start_time: record.startTime || null,
     completion_time: record.completionTime || null,
     cancellation_reason: cancellationReasonForDb(record),
   };
 
+  lastCloudSyncError = null;
+  const hasNoEmailResolvedAt = Boolean(
+    record.noEmailResolvedAt && String(record.noEmailResolvedAt).trim() !== ''
+  );
+
   try {
     const payload = { ...rawPayload };
     let { error } = await client.from('permits').upsert(payload, { onConflict: 'id' });
     let retryAttempts = 0;
-    while (error && retryAttempts < 3) {
-      const msg = String(error.message || '').toLowerCase();
+    while (error && retryAttempts < 4) {
+      const msg = `${error.message || ''} ${error.details || ''} ${error.hint || ''}`.toLowerCase();
       let stripped = false;
       if (msg.includes('cancellation_reason') && 'cancellation_reason' in payload) {
         delete payload.cancellation_reason;
@@ -791,6 +832,21 @@ export const updatePermitInSupabase = async (record: CsvPermitRecord): Promise<b
         stripped = true;
         console.warn(
           `Supabase permits.replacement_sent_at column not found while updating permit ${permitId}; retrying without it (replacement timestamp still syncs via dispatched_history).`
+        );
+      }
+      if (msg.includes('no_email_resolved_at') && 'no_email_resolved_at' in payload) {
+        if (hasNoEmailResolvedAt) {
+          console.error(NO_EMAIL_MISSING_COLUMN_ERROR_MESSAGE, error);
+          reportCloudSyncError('updatePermit', {
+            code: error.code || 'PGRST204',
+            message: NO_EMAIL_MISSING_COLUMN_ERROR_MESSAGE
+          });
+          return false;
+        }
+        delete payload.no_email_resolved_at;
+        stripped = true;
+        console.warn(
+          `Supabase permits.no_email_resolved_at column not found while updating permit ${permitId}; retrying without it.`
         );
       }
       if (!stripped) break;

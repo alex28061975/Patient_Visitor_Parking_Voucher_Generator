@@ -486,6 +486,7 @@ function PermitCardInner({
     const sent = records.filter(isRecordDispatched).length;
     const cancelledOrSuperseded = records.filter(p => {
       if (isRecordDispatched(p)) return false;
+      if (p.noEmailResolvedAt && String(p.noEmailResolvedAt).trim() !== "") return true;
       const recCancelled = recordCancellationStatus.has(p)
         ? recordCancellationStatus.get(p)!
         : (p.isCancelled === true || (typeof p.status === "string" && p.status.trim().toLowerCase().includes("cancel")));
@@ -501,6 +502,7 @@ function PermitCardInner({
     const records = (database && database.length > 0) ? database : matchingPermits;
 
     return records.filter(p => {
+      if (p.noEmailResolvedAt && String(p.noEmailResolvedAt).trim() !== "") return false;
       const recCancelled = recordCancellationStatus.has(p) 
         ? recordCancellationStatus.get(p)! 
         : (p.isCancelled === true || (typeof p.status === "string" && p.status.trim().toLowerCase().includes("cancel")));
@@ -524,6 +526,7 @@ function PermitCardInner({
     const records = Array.from(unique.values());
     let sent = 0;
     let cancelled = 0;
+    let resolvedNoEmail = 0;
     const total = records.length;
     if (total === 0) return { sent: 0, pending: 0, expired: 0, cancelled: 0, processed: 0, total: 0, progressPct: 0, pendingPct: 0 };
 
@@ -536,11 +539,13 @@ function PermitCardInner({
         cancelled++;
       } else if (isRecordDispatched(p)) {
         sent++;
+      } else if (p.noEmailResolvedAt && String(p.noEmailResolvedAt).trim() !== "") {
+        resolvedNoEmail++;
       }
     });
 
     const processed = sent + cancelled;
-    const pending = Math.max(0, total - processed);
+    const pending = Math.max(0, total - processed - resolvedNoEmail);
 
     let progressPct = 0;
     if (total > 0) {
@@ -2351,6 +2356,7 @@ function PermitCardInner({
 
   const bulkEmail = async (records?: CsvPermitRecord[]) => {
     const isExcludedReapplied = (r: CsvPermitRecord) => {
+      if (r.noEmailResolvedAt && String(r.noEmailResolvedAt).trim() !== "") return true;
       const recCancelled = recordCancellationStatus.has(r) ? recordCancellationStatus.get(r)! : false;
       return Boolean(getCancelledNoEmailResolution(r, vrmIndexMap, dispatchedKeysSet, unsentKeysSet, isRecordDispatched, recCancelled, emailTracking));
     };

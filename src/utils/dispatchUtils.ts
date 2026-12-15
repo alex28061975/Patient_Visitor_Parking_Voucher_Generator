@@ -705,6 +705,7 @@ function areRawSupabasePermitFieldsEqual(a: CsvPermitRecord, b: CsvPermitRecord)
     normOptStr(a.originalVoucherCode) === normOptStr(b.originalVoucherCode) &&
     normOptStr(a.preCancelVoucherCode) === normOptStr(b.preCancelVoucherCode) &&
     normOptStr(a.replacementSentAt) === normOptStr(b.replacementSentAt) &&
+    normOptStr(a.noEmailResolvedAt) === normOptStr(b.noEmailResolvedAt) &&
     normOptStr(a.cancellationReason) === normOptStr(b.cancellationReason) &&
     normOptStr(a.email) === normOptStr(b.email) &&
     normOptStr(a.phone) === normOptStr(b.phone) &&

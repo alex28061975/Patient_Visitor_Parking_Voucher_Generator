@@ -38,6 +38,7 @@ export interface PermitData {
   isDispatched?: boolean;
   dispatchedAt?: string;
   replacementSentAt?: string;
+  noEmailResolvedAt?: string;
   hasOriginalVoucher?: boolean;
   originalVoucherCode?: string;
   processingDate?: string;

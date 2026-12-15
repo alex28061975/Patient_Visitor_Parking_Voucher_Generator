@@ -25,11 +25,13 @@ CREATE TABLE IF NOT EXISTS public.permits (
   original_voucher_code TEXT,
   pre_cancel_voucher_code TEXT,
   replacement_sent_at TEXT,
+  no_email_resolved_at TIMESTAMPTZ,
   start_time TEXT,
   completion_time TEXT,
   created_at TIMESTAMPTZ DEFAULT NOW()
 );
 ALTER TABLE public.permits ADD COLUMN IF NOT EXISTS replacement_sent_at TEXT;
+ALTER TABLE public.permits ADD COLUMN IF NOT EXISTS no_email_resolved_at TIMESTAMPTZ;
 
 -- 2. Create Vouchers Table
 CREATE TABLE IF NOT EXISTS public.vouchers (

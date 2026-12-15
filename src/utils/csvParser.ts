@@ -229,6 +229,7 @@ export interface CsvPermitRecord {
   isDispatched?: boolean;
   dispatchedAt?: string;
   replacementSentAt?: string;
+  noEmailResolvedAt?: string;
   emailSent?: boolean;
   status?: string;
   todayDate?: string;

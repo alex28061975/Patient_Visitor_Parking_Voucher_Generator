@@ -46,6 +46,7 @@ import {
   fetchPermitsFromSupabase, 
   syncPermitsToSupabase, 
   updatePermitInSupabase,
+  getLastCloudSyncError,
   fetchVouchersFromSupabase, 
   syncVouchersToSupabase, 
   fetchDispatchedFromSupabase, 
@@ -797,7 +798,8 @@ export const autoCancelDuplicates = (records: CsvPermitRecord[], options?: Backd
           voucherCodesText: entry.record.voucherCodesText === "CANCELLED" ? (preservedVoucher || "") : (entry.record.voucherCodesText || preservedVoucher || ""),
           originalVoucherCode,
           preCancelVoucherCode,
-          cancellationReason: undefined
+          cancellationReason: undefined,
+          noEmailResolvedAt: undefined
         };
       } else {
         results[entry.index] = entry.record;
@@ -893,7 +895,8 @@ export const autoCancelDuplicates = (records: CsvPermitRecord[], options?: Backd
         voucherCodesText: entry.record.voucherCodesText === "CANCELLED" ? (preservedVoucher || "") : (entry.record.voucherCodesText || preservedVoucher || ""),
         originalVoucherCode,
         preCancelVoucherCode: entry.record.preCancelVoucherCode,
-        cancellationReason: undefined
+        cancellationReason: undefined,
+        noEmailResolvedAt: undefined
       };
 
       results[entry.index] = activeRecord;
@@ -2638,6 +2641,9 @@ export default function App() {
               const resolvedReplacementSentAt = (nextDispatchHistoryLoaded && !hasRecentLocalAction)
                 ? dbRec.replacementSentAt
                 : pickLatestIsoTimestamp(dbRec.replacementSentAt, localMatch?.replacementSentAt);
+              const resolvedNoEmailResolvedAt = (hasRecentLocalAction && localMatch)
+                ? localMatch.noEmailResolvedAt
+                : dbRec.noEmailResolvedAt;
               const preservedDispatchedAt = dbRec.dispatchedAt || localMatch?.dispatchedAt;
               const localRepClean = cleanVoucherCodeValue(String(localMatch?.replacementCode || "")).toUpperCase();
               const dbVoucherClean = cleanVoucherCodeValue(String(dbRec.voucherCode || "")).toUpperCase();
@@ -2666,6 +2672,7 @@ export default function App() {
                   replacementCode: localMatch.replacementCode,
                   originalVoucherCode: localMatch.originalVoucherCode,
                   replacementSentAt: resolvedReplacementSentAt,
+                  noEmailResolvedAt: resolvedNoEmailResolvedAt,
                   dispatchedAt: preservedDispatchedAt,
                   isResend: true,
                   emailType: "RESEND_CONCESSION",
@@ -2675,6 +2682,7 @@ export default function App() {
                 mergedMap.set(key || String(dbRec.id), {
                   ...dbRec,
                   ...(resolvedReplacementSentAt ? { replacementSentAt: resolvedReplacementSentAt } : {}),
+                  ...(resolvedNoEmailResolvedAt ? { noEmailResolvedAt: resolvedNoEmailResolvedAt } : { noEmailResolvedAt: undefined }),
                   ...(preservedDispatchedAt ? { dispatchedAt: preservedDispatchedAt } : {})
                 });
               }
@@ -3859,6 +3867,15 @@ export default function App() {
     };
 
     const previousRecord = currentDb.find(item => isRecordMatch(item, updatedRecord)) || null;
+    const isCancelledNoEmailToggle = Boolean(
+      previousRecord &&
+      !editingRecord &&
+      (previousRecord.noEmailResolvedAt || "") !== (updatedRecord.noEmailResolvedAt || "") &&
+      !updatedRecord.replacementCode &&
+      previousRecord.voucherCode === updatedRecord.voucherCode &&
+      previousRecord.dateRequired === updatedRecord.dateRequired &&
+      previousRecord.vrm === updatedRecord.vrm
+    );
 
     if (previousRecord) {
       const oldDate = normalizeDateToISO(previousRecord.dateRequired || previousRecord.validFrom);
@@ -3899,24 +3916,26 @@ export default function App() {
     databaseRef.current = reconciled;
     setTotalRecordsCount(prev => Math.max(prev, reconciled.length));
 
-    const oldCode = previousRecord?.originalVoucherCode || previousRecord?.voucherCode || previousRecord?.prePaidCode || "";
-    const newCode = updatedRecord.replacementCode || updatedRecord.voucherCode || "";
-    const oldRep = previousRecord?.replacementCode || "";
-    const codesToMarkUsed = [oldCode, newCode, oldRep].filter(c => c && c !== "-" && c !== "CANCELLED");
-    if (codesToMarkUsed.length > 0) {
-      setVouchersDatabase(prev => {
-        const next = prev.map(v => {
-          if (!v || !v.code) return v;
-          const clean = cleanVoucherCodeValue(v.code).toUpperCase();
-          if (codesToMarkUsed.some(c => clean === cleanVoucherCodeValue(c).toUpperCase() || v.code.toUpperCase() === c.toUpperCase())) {
-            return { ...v, isUsed: true, status: "used" };
-          }
-          return v;
+    if (!isCancelledNoEmailToggle) {
+      const oldCode = previousRecord?.originalVoucherCode || previousRecord?.voucherCode || previousRecord?.prePaidCode || "";
+      const newCode = updatedRecord.replacementCode || updatedRecord.voucherCode || "";
+      const oldRep = previousRecord?.replacementCode || "";
+      const codesToMarkUsed = [oldCode, newCode, oldRep].filter(c => c && c !== "-" && c !== "CANCELLED");
+      if (codesToMarkUsed.length > 0) {
+        setVouchersDatabase(prev => {
+          const next = prev.map(v => {
+            if (!v || !v.code) return v;
+            const clean = cleanVoucherCodeValue(v.code).toUpperCase();
+            if (codesToMarkUsed.some(c => clean === cleanVoucherCodeValue(c).toUpperCase() || v.code.toUpperCase() === c.toUpperCase())) {
+              return { ...v, isUsed: true, status: "used" };
+            }
+            return v;
+          });
+          vouchersDatabaseRef.current = next;
+          safeLocalStorage.setItem("concessions_vouchers_db", JSON.stringify(next));
+          return next;
         });
-        vouchersDatabaseRef.current = next;
-        safeLocalStorage.setItem("concessions_vouchers_db", JSON.stringify(next));
-        return next;
-      });
+      }
     }
 
     safeLocalStorage.setItem("concessions_permit_db", JSON.stringify(reconciled));
@@ -3924,7 +3943,7 @@ export default function App() {
     safeLocalStorage.setItem("concessions_permit_db_last_modified", String(nowTimestamp));
 
     // Persist custom voucher override if edited or replacement assigned
-    if (updatedRecord.replacementCode !== undefined || updatedRecord.voucherCode !== undefined) {
+    if (!isCancelledNoEmailToggle && (updatedRecord.replacementCode !== undefined || updatedRecord.voucherCode !== undefined)) {
       const cleanVrm = updatedRecord.vrm ? updatedRecord.vrm.toUpperCase().replace(/\s+/g, "") : "";
       const dateISO = normalizeDateToISO(updatedRecord.dateRequired || updatedRecord.validFrom);
       const codeVal = updatedRecord.replacementCode || updatedRecord.voucherCode || "-";
@@ -3945,7 +3964,7 @@ export default function App() {
       try {
         const cloudSuccess = await updatePermitInSupabase(updatedRecord);
         if (!cloudSuccess) {
-          throw new Error("Failed to save permit changes to Supabase.");
+          throw new Error(getLastCloudSyncError()?.message || "Failed to save permit changes to Supabase.");
         }
         setCloudSyncError(null);
       } catch (err: any) {
@@ -3973,70 +3992,79 @@ export default function App() {
       }
     }
 
-    // Sync status with dispatch state
-    const pk = getRecordPrimaryKey(updatedRecord);
-    const keys = Array.from(new Set([pk, ...getRecordKeys(updatedRecord)].filter(Boolean)));
-    if (updatedRecord.status === "SENT") {
-      setDispatchedKeys(prev => Array.from(new Set([...prev, ...keys])));
-      setUnsentKeys(prev => {
-        const next = prev.filter(k => !keys.includes(k));
-        if (next.length === prev.length) return prev;
-        unsentKeysRef.current = next;
-        return next;
-      });
-    } else if (updatedRecord.status === "UNSENT") {
-      setUnsentKeys(prev => {
-        const next = Array.from(new Set([...prev, ...keys]));
-        if (next.length === prev.length) return prev;
-        unsentKeysRef.current = next;
-        return next;
-      });
-      setDispatchedKeys(prev => {
-        const next = prev.filter(k => !keys.includes(k));
-        if (next.length === prev.length) return prev;
-        dispatchedKeysRef.current = next;
-        return next;
-      });
-    } else if (updatedRecord.status === "PENDING") {
-      setUnsentKeys(prev => {
-        const next = prev.filter(k => !keys.includes(k));
-        if (next.length === prev.length) return prev;
-        unsentKeysRef.current = next;
-        return next;
-      });
-      setDispatchedKeys(prev => {
-        const next = prev.filter(k => !keys.includes(k));
-        if (next.length === prev.length) return prev;
-        dispatchedKeysRef.current = next;
-        return next;
-      });
-    }
+    if (!isCancelledNoEmailToggle) {
+      // Sync status with dispatch state
+      const pk = getRecordPrimaryKey(updatedRecord);
+      const keys = Array.from(new Set([pk, ...getRecordKeys(updatedRecord)].filter(Boolean)));
+      if (updatedRecord.status === "SENT") {
+        setDispatchedKeys(prev => Array.from(new Set([...prev, ...keys])));
+        setUnsentKeys(prev => {
+          const next = prev.filter(k => !keys.includes(k));
+          if (next.length === prev.length) return prev;
+          unsentKeysRef.current = next;
+          return next;
+        });
+      } else if (updatedRecord.status === "UNSENT") {
+        setUnsentKeys(prev => {
+          const next = Array.from(new Set([...prev, ...keys]));
+          if (next.length === prev.length) return prev;
+          unsentKeysRef.current = next;
+          return next;
+        });
+        setDispatchedKeys(prev => {
+          const next = prev.filter(k => !keys.includes(k));
+          if (next.length === prev.length) return prev;
+          dispatchedKeysRef.current = next;
+          return next;
+        });
+      } else if (updatedRecord.status === "PENDING") {
+        setUnsentKeys(prev => {
+          const next = prev.filter(k => !keys.includes(k));
+          if (next.length === prev.length) return prev;
+          unsentKeysRef.current = next;
+          return next;
+        });
+        setDispatchedKeys(prev => {
+          const next = prev.filter(k => !keys.includes(k));
+          if (next.length === prev.length) return prev;
+          dispatchedKeysRef.current = next;
+          return next;
+        });
+      }
 
-    // Update active permit formData if this edited record is currently loaded
-    if (isRecordMatch(updatedRecord, formDataRef.current)) {
-      const hasReplacement = Boolean(updatedRecord.replacementCode);
-      setFormData(prev => ({
-        ...prev,
-        site: updatedRecord.hospital || prev.site,
-        name: updatedRecord.driverName ? toTitleCase(updatedRecord.driverName) : (prev.name || ""),
-        vrm: updatedRecord.vrm ? updatedRecord.vrm.toUpperCase() : (prev.vrm || ""),
-        ward: updatedRecord.ward ? toTitleCase(updatedRecord.ward) : (prev.ward || ""),
-        validFrom: updatedRecord.validFrom || updatedRecord.dateRequired || prev.validFrom,
-        validTo: updatedRecord.validTo || updatedRecord.dateExpiry || prev.validTo,
-        phone: formatPhoneNumber(updatedRecord.phone || ""),
-        email: (updatedRecord.email || "").toLowerCase(),
-        voucherCodesText: hasReplacement ? (updatedRecord.replacementCode || prev.voucherCodesText) : (updatedRecord.voucherCode || prev.voucherCodesText),
-        status: updatedRecord.status,
-        replacementCode: hasReplacement ? updatedRecord.replacementCode : undefined,
-        isResend: hasReplacement,
-        emailType: hasReplacement ? "RESEND_CONCESSION" : "SEND_CONCESSION",
-        emailTemplate: hasReplacement ? "replacement" : "new"
-      }));
-    }
+      // Update active permit formData if this edited record is currently loaded
+      if (isRecordMatch(updatedRecord, formDataRef.current)) {
+        const hasReplacement = Boolean(updatedRecord.replacementCode);
+        setFormData(prev => ({
+          ...prev,
+          site: updatedRecord.hospital || prev.site,
+          name: updatedRecord.driverName ? toTitleCase(updatedRecord.driverName) : (prev.name || ""),
+          vrm: updatedRecord.vrm ? updatedRecord.vrm.toUpperCase() : (prev.vrm || ""),
+          ward: updatedRecord.ward ? toTitleCase(updatedRecord.ward) : (prev.ward || ""),
+          validFrom: updatedRecord.validFrom || updatedRecord.dateRequired || prev.validFrom,
+          validTo: updatedRecord.validTo || updatedRecord.dateExpiry || prev.validTo,
+          phone: formatPhoneNumber(updatedRecord.phone || ""),
+          email: (updatedRecord.email || "").toLowerCase(),
+          voucherCodesText: hasReplacement ? (updatedRecord.replacementCode || prev.voucherCodesText) : (updatedRecord.voucherCode || prev.voucherCodesText),
+          status: updatedRecord.status,
+          replacementCode: hasReplacement ? updatedRecord.replacementCode : undefined,
+          isResend: hasReplacement,
+          emailType: hasReplacement ? "RESEND_CONCESSION" : "SEND_CONCESSION",
+          emailTemplate: hasReplacement ? "replacement" : "new"
+        }));
+      }
 
-    showToast("Permit record updated successfully.", "success");
-    setIsEditModalOpen(false);
-    setEditingRecord(null);
+      showToast("Permit record updated successfully.", "success");
+      setIsEditModalOpen(false);
+      setEditingRecord(null);
+    } else {
+      showToast(
+        updatedRecord.noEmailResolvedAt
+          ? "Marked cancelled – no email."
+          : "Returned cancelled permit to pending.",
+        "success"
+      );
+    }
     return true;
   }, [editingRecord, editingResolvedVoucherCode, refreshDatabase, showToast]);
 
