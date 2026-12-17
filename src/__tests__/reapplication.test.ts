@@ -4665,6 +4665,183 @@ describe('Re-application and Replacement Flow Tests', () => {
     await act(async () => cardRoot.unmount());
     container.remove();
   });
+
+  it('original dispatched AFTER re-application (#3130 sent 23:00 vs #3132 submitted 22:31) returns original_sent_after_request without Send replacement, whereas sent BEFORE (20:00) or missing dispatchedAt keeps Send replacement', async () => {
+    const { createRequire } = await import('node:module');
+    const require = createRequire(import.meta.url);
+    const { JSDOM } = require('jsdom');
+    const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
+      url: 'http://localhost/'
+    });
+    const win = dom.window;
+    globalThis.window = win as any;
+    globalThis.document = win.document;
+    Object.defineProperty(globalThis, 'navigator', { value: win.navigator, configurable: true });
+    globalThis.localStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {}, clear: () => {} } as any;
+    globalThis.matchMedia = win.matchMedia || (() => ({ matches: false, media: '', onchange: null, addListener: () => {}, removeListener: () => {}, addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => false }) as any);
+    globalThis.ResizeObserver = win.ResizeObserver || class { observe() {} unobserve() {} disconnect() {} };
+    globalThis.MutationObserver = win.MutationObserver || class { observe() {} disconnect() {} takeRecords() { return []; } };
+    globalThis.MouseEvent = win.MouseEvent;
+    globalThis.KeyboardEvent = win.KeyboardEvent;
+    globalThis.getComputedStyle = win.getComputedStyle;
+    globalThis.requestAnimationFrame = win.requestAnimationFrame || ((cb: FrameRequestCallback) => setTimeout(cb, 0));
+
+    const React = await import('react');
+    const ReactDOMClient = await import('react-dom/client');
+    const { act } = await import('react');
+    const { DispatchCentre } = await import('../components/DispatchCentre');
+    const { getRecordPrimaryKey, getRecordKeys } = await import('../utils/dispatchUtils');
+
+    const orig3130SentAfter = makePermit({
+      id: '3130',
+      formId: '3130',
+      vrm: 'LATE3130',
+      driverName: 'Late Sent Orig',
+      email: 'late@example.com',
+      startTime: '16/12/2026 19:48:00',
+      validFrom: '16/12/2026',
+      validTo: '22/12/2026',
+      dateRequired: '16/12/2026',
+      dateExpiry: '22/12/2026',
+      voucherCode: 'VCH_3130',
+      status: 'SENT',
+      isDispatched: true,
+      dispatchedAt: '16/12/2026 23:00:00'
+    });
+    const dup3132AfterRequest = makePermit({
+      id: '3132',
+      formId: '3132',
+      vrm: 'LATE3130',
+      driverName: 'Late Sent Dup',
+      email: 'late@example.com',
+      startTime: '16/12/2026 22:31:00',
+      validFrom: '16/12/2026',
+      validTo: '22/12/2026',
+      dateRequired: '16/12/2026',
+      dateExpiry: '22/12/2026',
+      voucherCode: 'CANCELLED',
+      status: 'CANCELLED',
+      isCancelled: true,
+      cancellationReason: 'DUPLICATE_VRM'
+    });
+
+    const origBefore = makePermit({
+      id: '3150',
+      formId: '3150',
+      vrm: 'EARLY3150',
+      driverName: 'Early Sent Orig',
+      email: 'early@example.com',
+      startTime: '16/12/2026 19:48:00',
+      validFrom: '16/12/2026',
+      validTo: '22/12/2026',
+      dateRequired: '16/12/2026',
+      dateExpiry: '22/12/2026',
+      voucherCode: 'VCH_3150',
+      status: 'SENT',
+      isDispatched: true,
+      dispatchedAt: '16/12/2026 20:00:00'
+    });
+    const dupAfterEarlyOrig = makePermit({
+      id: '3152',
+      formId: '3152',
+      vrm: 'EARLY3150',
+      driverName: 'Early Sent Dup',
+      email: 'early@example.com',
+      startTime: '16/12/2026 22:31:00',
+      validFrom: '16/12/2026',
+      validTo: '22/12/2026',
+      dateRequired: '16/12/2026',
+      dateExpiry: '22/12/2026',
+      voucherCode: 'CANCELLED',
+      status: 'CANCELLED',
+      isCancelled: true,
+      cancellationReason: 'DUPLICATE_VRM'
+    });
+
+    const origMissingDispAt = {
+      ...origBefore,
+      id: '3160',
+      formId: '3160',
+      vrm: 'MISS3160',
+      driverName: 'Missing DispAt Orig',
+      dispatchedAt: undefined
+    };
+    const dupMissingDispAt = {
+      ...dupAfterEarlyOrig,
+      id: '3162',
+      formId: '3162',
+      vrm: 'MISS3160',
+      driverName: 'Missing DispAt Dup'
+    };
+
+    const db = [orig3130SentAfter, dup3132AfterRequest, origBefore, dupAfterEarlyOrig, origMissingDispAt, dupMissingDispAt];
+    const dispKeys = [orig3130SentAfter, origBefore, origMissingDispAt].flatMap(rec => [
+      getRecordPrimaryKey(rec),
+      ...getRecordKeys(rec)
+    ]).filter(Boolean) as string[];
+
+    // 1. Original sent AFTER request (23:00 > 22:31) -> findOriginalSentPermit returns null, getCancelledNoEmailResolution returns original_sent_after_request
+    assert.equal(findOriginalSentPermit(dup3132AfterRequest, db, dispKeys, []), null);
+    const lateRes = getCancelledNoEmailResolution(dup3132AfterRequest, db, dispKeys, []);
+    assert.equal(lateRes?.reason, 'original_sent_after_request');
+    assert.equal(lateRes?.relatedPermit, orig3130SentAfter);
+    assert.equal(lateRes?.tooltip, 'Original #3130 was sent after this request, so no email is needed');
+
+    // 2. Original sent BEFORE request (20:00 < 22:31) -> Send replacement as before
+    assert.deepEqual(findOriginalSentPermit(dupAfterEarlyOrig, db, dispKeys, []), origBefore);
+    assert.equal(getCancelledNoEmailResolution(dupAfterEarlyOrig, db, dispKeys, []), null);
+
+    // 3. Original dispatch time missing -> keeps current behaviour (Send replacement)
+    assert.deepEqual(findOriginalSentPermit(dupMissingDispAt, db, dispKeys, []), origMissingDispAt);
+    assert.equal(getCancelledNoEmailResolution(dupMissingDispAt, db, dispKeys, []), null);
+
+    // 4. UI verification in DispatchCentre: #3132 shows CANCELLED + disabled red Unsend with exact tooltip (same as newer_permit_sent), while #3152 keeps Send replacement
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = ReactDOMClient.createRoot(container);
+    let notices: string[] = [];
+
+    await act(async () => {
+      root.render(
+        React.createElement(DispatchCentre, {
+          database: db,
+          vouchersDatabase: [],
+          dispatchedKeys: dispKeys,
+          unsentKeys: [],
+          dateRangeFilter: 'all',
+          processingDate: '16/12/2026',
+          onSelectRecord: () => {},
+          onSendRecord: () => {},
+          onReappliedNoticesChange: (n: string[]) => { notices = n; }
+        })
+      );
+    });
+
+    const rows = Array.from(container.querySelectorAll('tbody tr'));
+    const lateDupRow = rows.find(tr => tr.textContent?.includes('Late Sent Dup'))!;
+    const earlyDupRow = rows.find(tr => tr.textContent?.includes('Early Sent Dup'))!;
+
+    assert.equal(lateDupRow.querySelectorAll('td')[11].textContent?.trim(), 'CANCELLED', '#3132 keeps CANCELLED chip (not REPLACED)');
+    const lateButtons = Array.from(lateDupRow.querySelectorAll('td')[12].querySelectorAll('button'));
+    const lateUnsendBtn = lateButtons[1] as HTMLButtonElement;
+    const lateChevronBtn = lateButtons[2] as HTMLButtonElement;
+    assert.equal(lateUnsendBtn.textContent?.trim(), 'Unsend');
+    assert.equal(lateUnsendBtn.disabled, true);
+    assert.equal(lateUnsendBtn.title, 'Original #3130 was sent after this request, so no email is needed');
+    assert.ok(lateUnsendBtn.className.includes('bg-[#dc2626]'), 'Uses disabled full-opacity red Unsend button matching newer_permit_sent');
+    assert.equal(lateUnsendBtn.className.includes('disabled:opacity-50'), false);
+    assert.equal(lateChevronBtn.disabled, true);
+
+    const earlyActionBtn = earlyDupRow.querySelectorAll('td')[12].querySelectorAll('button')[1] as HTMLButtonElement;
+    assert.equal(earlyActionBtn.textContent?.trim(), 'Send replacement');
+    assert.equal(earlyActionBtn.disabled, false);
+
+    assert.equal(notices.some(n => n.includes('#3130')), false, '#3130/#3132 must NOT appear in Re-applied notices');
+    assert.equal(notices.some(n => n.includes('#3150')), true, '#3150/#3152 keeps Re-applied notice');
+
+    await act(async () => root.unmount());
+    container.remove();
+  });
 });
 
 

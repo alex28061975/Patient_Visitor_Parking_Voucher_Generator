@@ -4523,11 +4523,32 @@ export function findResolvingSentPermit(
   return findResolvingPermitInCandidates(record, candidates, targetWindow, dispatchedKeys, customIsDispatched);
 }
 
-export function findOriginalSentPermit(
+function getOriginalDispatchTimestampMs(record?: CsvPermitRecord | null): number | null {
+  if (!record) return null;
+  const r = record as any;
+  const candidates = [r.dispatchedAt, r.dispatched_at];
+  for (const cand of candidates) {
+    const ms = normalizeReapplicationTimestampMs(cand);
+    if (ms !== null) return ms;
+  }
+  return null;
+}
+
+function isOriginalDispatchedAtOrAfterReapplication(
+  origRecord?: CsvPermitRecord | null,
+  reapplicationRecord?: CsvPermitRecord | null
+): boolean {
+  if (!origRecord || !reapplicationRecord) return false;
+  const origDispMs = getOriginalDispatchTimestampMs(origRecord);
+  const reappSubMs = getReapplicationSubmissionTimestampMs(reapplicationRecord);
+  if (origDispMs === null || reappSubMs === null) return false;
+  return !(origDispMs < reappSubMs);
+}
+
+function findOriginalSentCandidate(
   record?: CsvPermitRecord | null,
   vrmIndex?: Map<string, CsvPermitRecord[]> | CsvPermitRecord[] | null,
   dispatchedKeys?: string[] | Set<string>,
-  unsentKeys?: string[] | Set<string>,
   customIsDispatched?: (rec: CsvPermitRecord) => boolean
 ): CsvPermitRecord | null {
   if (!record) return null;
@@ -4574,6 +4595,23 @@ export function findOriginalSentPermit(
 
   // FIX 2: If a newer non-cancelled, dispatched permit with an overlapping validity window exists, do not flag as needing replacement.
   if (findResolvingPermitInCandidates(record, candidates, targetWindow, dispatchedKeys, customIsDispatched)) {
+    return null;
+  }
+
+  return bestOriginal;
+}
+
+export function findOriginalSentPermit(
+  record?: CsvPermitRecord | null,
+  vrmIndex?: Map<string, CsvPermitRecord[]> | CsvPermitRecord[] | null,
+  dispatchedKeys?: string[] | Set<string>,
+  _unsentKeys?: string[] | Set<string>,
+  customIsDispatched?: (rec: CsvPermitRecord) => boolean
+): CsvPermitRecord | null {
+  const bestOriginal = findOriginalSentCandidate(record, vrmIndex, dispatchedKeys, customIsDispatched);
+  if (!bestOriginal) return null;
+
+  if (!hasReplacementBeenSent(bestOriginal, record) && isOriginalDispatchedAtOrAfterReapplication(bestOriginal, record)) {
     return null;
   }
 
@@ -4654,7 +4692,7 @@ export function findEarlierUnsentPermit(
 }
 
 export interface CancelledNoEmailResolution {
-  reason: "replacement_sent" | "newer_permit_sent";
+  reason: "replacement_sent" | "newer_permit_sent" | "original_sent_after_request";
   relatedPermit: CsvPermitRecord;
   tooltip: string;
   toastMessage: string;
@@ -4711,15 +4749,25 @@ export function getCancelledNoEmailResolution(
     }
   }
 
-  const orig = findOriginalSentPermit(record, vrmIndex, dispatchedKeys, unsentKeys, customIsDispatched);
-  if (orig && hasReplacementBeenSent(orig, record, emailTracking)) {
+  const orig = findOriginalSentCandidate(record, vrmIndex, dispatchedKeys, customIsDispatched);
+  if (orig) {
     const origId = orig.formId || orig.id || "";
-    return {
-      reason: "replacement_sent",
-      relatedPermit: orig,
-      tooltip: `Replacement sent on #${origId}. Click to undo it.`,
-      toastMessage: "Replacement already sent, no cancellation email needed."
-    };
+    if (hasReplacementBeenSent(orig, record, emailTracking)) {
+      return {
+        reason: "replacement_sent",
+        relatedPermit: orig,
+        tooltip: `Replacement sent on #${origId}. Click to undo it.`,
+        toastMessage: "Replacement already sent, no cancellation email needed."
+      };
+    }
+    if (isOriginalDispatchedAtOrAfterReapplication(orig, record)) {
+      return {
+        reason: "original_sent_after_request",
+        relatedPermit: orig,
+        tooltip: `Original #${origId} was sent after this request, so no email is needed`,
+        toastMessage: `Original #${origId} was sent after this request, no email needed.`
+      };
+    }
   }
 
   return null;
