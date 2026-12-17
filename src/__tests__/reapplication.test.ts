@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { findOriginalSentPermit, findEarlierUnsentPermit, findResolvingSentPermit, getCancelledNoEmailResolution, hasReplacementBeenSent, isSubmittedBeforeReplacementCutoff } from '../utils/csvParser';
+import { findOriginalSentPermit, findAutoNoEmailDuplicatesForSentPermit, findEarlierUnsentPermit, findResolvingSentPermit, getCancelledNoEmailResolution, hasReplacementBeenSent, isSubmittedBeforeReplacementCutoff } from '../utils/csvParser';
 import { resolveCancellationDetails, getCancellationEmailContent, getReplacementEmailContent } from '../utils/emailTemplateUtils';
 import type { CsvPermitRecord } from '../utils/csvParser';
 
@@ -4838,6 +4838,372 @@ describe('Re-application and Replacement Flow Tests', () => {
 
     assert.equal(notices.some(n => n.includes('#3130')), false, '#3130/#3132 must NOT appear in Re-applied notices');
     assert.equal(notices.some(n => n.includes('#3150')), true, '#3150/#3152 keeps Re-applied notice');
+
+    await act(async () => root.unmount());
+    container.remove();
+  });
+
+  it('auto-applies Cancel – no email to earlier unsent DUPLICATE_VRM rows when normal permit send succeeds, flags multiple duplicates, skips post-send duplicates, supports Unsend restore, and rolls back on save failure', async () => {
+    const { createRequire } = await import('node:module');
+    const require = createRequire(import.meta.url);
+    const { JSDOM } = require('jsdom');
+    const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
+      url: 'http://localhost/'
+    });
+    const win = dom.window;
+    globalThis.window = win as any;
+    globalThis.document = win.document;
+    Object.defineProperty(win.navigator, 'clipboard', {
+      value: {
+        write: async () => {},
+        writeText: async () => {}
+      },
+      configurable: true
+    });
+    Object.defineProperty(globalThis, 'navigator', { value: win.navigator, configurable: true });
+    (globalThis as any).ClipboardItem = class {
+      constructor(public items: Record<string, Blob>) {}
+    };
+    globalThis.localStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {}, clear: () => {} } as any;
+    globalThis.matchMedia = win.matchMedia || (() => ({ matches: false, media: '', onchange: null, addListener: () => {}, removeListener: () => {}, addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => false }) as any);
+    globalThis.ResizeObserver = win.ResizeObserver || class { observe() {} unobserve() {} disconnect() {} };
+    globalThis.MutationObserver = win.MutationObserver || class { observe() {} disconnect() {} takeRecords() { return []; } };
+    globalThis.MouseEvent = win.MouseEvent;
+    globalThis.KeyboardEvent = win.KeyboardEvent;
+    globalThis.getComputedStyle = win.getComputedStyle;
+    globalThis.requestAnimationFrame = win.requestAnimationFrame || ((cb: FrameRequestCallback) => setTimeout(cb, 0));
+
+    const React = await import('react');
+    const ReactDOMClient = await import('react-dom/client');
+    const { act } = await import('react');
+    const { DispatchCentre } = await import('../components/DispatchCentre');
+    const { getRecordPrimaryKey, getRecordKeys } = await import('../utils/dispatchUtils');
+
+    // Pure helper unit assertions
+    const helperOrig = makePermit({
+      id: '3200',
+      formId: '3200',
+      vrm: 'AUTO3200',
+      driverName: 'Helper Orig',
+      startTime: '16/12/2026 09:00:00',
+      validFrom: '16/12/2026',
+      validTo: '22/12/2026',
+      dateRequired: '16/12/2026',
+      dateExpiry: '22/12/2026',
+      voucherCode: 'VCH_3200',
+      status: 'PENDING'
+    });
+    const helperDupBefore = makePermit({
+      id: '3201',
+      formId: '3201',
+      vrm: 'AUTO3200',
+      driverName: 'Helper Dup Before',
+      startTime: '16/12/2026 10:00:00',
+      validFrom: '16/12/2026',
+      validTo: '22/12/2026',
+      dateRequired: '16/12/2026',
+      dateExpiry: '22/12/2026',
+      voucherCode: 'CANCELLED',
+      status: 'CANCELLED',
+      isCancelled: true,
+      cancellationReason: 'DUPLICATE_VRM'
+    });
+    const helperDupAfterSend = makePermit({
+      id: '3202',
+      formId: '3202',
+      vrm: 'AUTO3200',
+      driverName: 'Helper Dup After',
+      startTime: '16/12/2026 13:00:00',
+      validFrom: '16/12/2026',
+      validTo: '22/12/2026',
+      dateRequired: '16/12/2026',
+      dateExpiry: '22/12/2026',
+      voucherCode: 'CANCELLED',
+      status: 'CANCELLED',
+      isCancelled: true,
+      cancellationReason: 'DUPLICATE_VRM'
+    });
+    const helperDupExtending = makePermit({
+      id: '3203',
+      formId: '3203',
+      vrm: 'AUTO3200',
+      driverName: 'Helper Dup Extending',
+      startTime: '16/12/2026 10:30:00',
+      validFrom: '18/12/2026',
+      validTo: '24/12/2026',
+      dateRequired: '18/12/2026',
+      dateExpiry: '24/12/2026',
+      voucherCode: 'CANCELLED',
+      status: 'CANCELLED',
+      isCancelled: true,
+      cancellationReason: 'DUPLICATE_VRM'
+    });
+    const sendTs = new Date(2026, 11, 16, 11, 0, 0).getTime();
+    const helperMatches = findAutoNoEmailDuplicatesForSentPermit(
+      helperOrig,
+      [helperOrig, helperDupBefore, helperDupAfterSend, helperDupExtending],
+      [],
+      [],
+      () => false,
+      sendTs,
+      false
+    );
+    assert.deepEqual(helperMatches.map(r => r.id), ['3201'], 'Only non-extending duplicate submitted before send should match');
+
+    // Replacement / cancellation / already-dispatched / original-sent-before-dup must all return []
+    assert.equal(
+      findAutoNoEmailDuplicatesForSentPermit({ ...helperOrig, replacementCode: 'VCH_REP' }, [helperOrig, helperDupBefore], [], [], () => false, sendTs, false).length,
+      0
+    );
+    assert.equal(
+      findAutoNoEmailDuplicatesForSentPermit({ ...helperOrig, isCancelled: true, status: 'CANCELLED' }, [helperOrig, helperDupBefore], [], [], () => false, sendTs, false).length,
+      0
+    );
+    assert.equal(
+      findAutoNoEmailDuplicatesForSentPermit(helperOrig, [helperOrig, helperDupBefore], [], [], () => false, sendTs, true).length,
+      0
+    );
+    assert.equal(
+      findAutoNoEmailDuplicatesForSentPermit({ ...helperOrig, dispatchedAt: '16/12/2026 09:30:00' }, [helperOrig, helperDupBefore], [], [], () => false, sendTs, false).length,
+      0
+    );
+
+    // 1. UI + flow test: send original with TWO overlapping unsent duplicates -> both get noEmailResolvedAt and render REPLACED / → #<id>, and Unsend restores Send replacement
+    const origTwo = makePermit({
+      id: '3300',
+      formId: '3300',
+      vrm: 'DUAL3300',
+      driverName: 'Orig Dual',
+      email: 'dual@example.com',
+      startTime: '16/12/2026 08:00:00',
+      validFrom: '16/12/2026',
+      validTo: '22/12/2026',
+      dateRequired: '16/12/2026',
+      dateExpiry: '22/12/2026',
+      voucherCode: 'VCH_3300',
+      status: 'PENDING'
+    });
+    const dupOne = makePermit({
+      id: '3301',
+      formId: '3301',
+      vrm: 'DUAL3300',
+      driverName: 'Dup One Dual',
+      email: 'dual@example.com',
+      startTime: '16/12/2026 09:00:00',
+      validFrom: '16/12/2026',
+      validTo: '22/12/2026',
+      dateRequired: '16/12/2026',
+      dateExpiry: '22/12/2026',
+      voucherCode: 'CANCELLED',
+      status: 'CANCELLED',
+      isCancelled: true,
+      cancellationReason: 'DUPLICATE_VRM'
+    });
+    const dupTwo = makePermit({
+      id: '3302',
+      formId: '3302',
+      vrm: 'DUAL3300',
+      driverName: 'Dup Two Dual',
+      email: 'dual@example.com',
+      startTime: '16/12/2026 09:30:00',
+      validFrom: '17/12/2026',
+      validTo: '22/12/2026',
+      dateRequired: '17/12/2026',
+      dateExpiry: '22/12/2026',
+      voucherCode: 'CANCELLED',
+      status: 'CANCELLED',
+      isCancelled: true,
+      cancellationReason: 'DUPLICATE_VRM'
+    });
+
+    // Duplicate submitted AFTER an already-sent original (#3400 sent at 10:00, #3401 submitted at 11:00) -> still shows Send replacement
+    const origAlreadySent = makePermit({
+      id: '3400',
+      formId: '3400',
+      vrm: 'POST3400',
+      driverName: 'Orig Post',
+      email: 'post@example.com',
+      startTime: '16/12/2026 08:00:00',
+      validFrom: '16/12/2026',
+      validTo: '22/12/2026',
+      dateRequired: '16/12/2026',
+      dateExpiry: '22/12/2026',
+      voucherCode: 'VCH_3400',
+      status: 'SENT',
+      isDispatched: true,
+      dispatchedAt: '16/12/2026 10:00:00'
+    });
+    const dupAfterOrigSent = makePermit({
+      id: '3401',
+      formId: '3401',
+      vrm: 'POST3400',
+      driverName: 'Dup After Sent',
+      email: 'post@example.com',
+      startTime: '16/12/2026 11:00:00',
+      validFrom: '16/12/2026',
+      validTo: '22/12/2026',
+      dateRequired: '16/12/2026',
+      dateExpiry: '22/12/2026',
+      voucherCode: 'CANCELLED',
+      status: 'CANCELLED',
+      isCancelled: true,
+      cancellationReason: 'DUPLICATE_VRM'
+    });
+
+    let dbState: CsvPermitRecord[] = [origTwo, dupOne, dupTwo, origAlreadySent, dupAfterOrigSent];
+    let dispKeys: string[] = [
+      getRecordPrimaryKey(origAlreadySent),
+      ...getRecordKeys(origAlreadySent)
+    ].filter(Boolean) as string[];
+    const emailTrackingState: Record<string, any> = {};
+    const saveCalls: CsvPermitRecord[] = [];
+    let shouldFailSave = false;
+    let shouldFailSend = false;
+    const toasts: Array<{ msg: string; type: string }> = [];
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = ReactDOMClient.createRoot(container);
+
+    const renderUi = async () => {
+      await act(async () => {
+        root.render(
+          React.createElement(DispatchCentre, {
+            database: dbState,
+            vouchersDatabase: [
+              { code: 'VCH_NEW_3300', validFrom: '16/12/2026', validTo: '22/12/2026', status: 'active' },
+              { code: 'VCH_NEW_3400', validFrom: '16/12/2026', validTo: '22/12/2026', status: 'active' }
+            ] as any,
+            dispatchedKeys: dispKeys,
+            unsentKeys: [],
+            emailTracking: emailTrackingState,
+            dateRangeFilter: 'all',
+            processingDate: '16/12/2026',
+            onSelectRecord: () => {},
+            onSendRecord: async (rec: CsvPermitRecord) => {
+              if (shouldFailSend) return false;
+              const keys = [getRecordPrimaryKey(rec), ...getRecordKeys(rec)].filter(Boolean) as string[];
+              dispKeys = Array.from(new Set([...dispKeys, ...keys]));
+              dbState = dbState.map(r => (r.id === rec.id ? { ...r, status: 'SENT', isDispatched: true } : r));
+              await renderUi();
+              return true;
+            },
+            onSaveRecord: async (updated: CsvPermitRecord) => {
+              saveCalls.push(updated);
+              if (shouldFailSave) {
+                const errMsg = 'Failed to save permit changes to Supabase.';
+                toasts.push({ msg: `❌ Failed to persist changes to Supabase: ${errMsg}. Changes rolled back.`, type: 'error' });
+                throw new Error(errMsg);
+              }
+              dbState = dbState.map(r => (r.id === updated.id ? { ...r, ...updated } : r));
+              await renderUi();
+              return true;
+            }
+          })
+        );
+      });
+    };
+
+    await renderUi();
+
+    const getRow = (driver: string) =>
+      Array.from(container.querySelectorAll('tbody tr')).find(tr => tr.textContent?.includes(driver))!;
+
+    // Initially dupAfterOrigSent shows Send replacement, while dupOne/dupTwo are blocked by unsent #3300
+    assert.equal(getRow('Dup After Sent').querySelectorAll('td')[12].querySelectorAll('button')[1].textContent?.trim(), 'Send replacement');
+    assert.equal(getRow('Dup One Dual').querySelectorAll('td')[12].querySelectorAll('button')[1].textContent?.trim(), 'Send #3300 first');
+
+    const clickAndFlush = async (btn: HTMLButtonElement) => {
+      await act(async () => {
+        btn.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+        await new Promise((r) => setTimeout(r, 20));
+      });
+    };
+
+    // Failed send must NOT auto-apply Cancel – no email
+    shouldFailSend = true;
+    const origSendBtn = getRow('Orig Dual').querySelectorAll('td')[12].querySelectorAll('button')[1] as HTMLButtonElement;
+    await clickAndFlush(origSendBtn);
+    assert.equal(saveCalls.length, 0, 'Failed send must not trigger Cancel – no email');
+    shouldFailSend = false;
+
+    // Click Send on #3300 -> succeeds and automatically flags BOTH #3301 and #3302
+    await clickAndFlush(origSendBtn);
+
+    assert.equal(saveCalls.length, 2, 'Both overlapping unsent duplicates must receive Cancel – no email');
+    const saved3301 = dbState.find(r => r.id === '3301')!;
+    const saved3302 = dbState.find(r => r.id === '3302')!;
+    assert.ok(saved3301.noEmailResolvedAt, '#3301 must have noEmailResolvedAt set');
+    assert.ok(saved3302.noEmailResolvedAt, '#3302 must have noEmailResolvedAt set');
+    assert.equal(saved3301.replacementSentAt, undefined, 'replacementSentAt must not be touched');
+    assert.equal(saved3301.dispatchedAt, undefined, 'dispatchedAt must not be set on duplicate');
+    assert.equal(dispKeys.includes('3301'), false, 'dispatched_history/dispatchedKeys must not include #3301');
+    assert.equal(dispKeys.includes('3302'), false, 'dispatched_history/dispatchedKeys must not include #3302');
+    assert.deepEqual(emailTrackingState, {}, 'emailTracking must not be touched');
+
+    // Both duplicates render as REPLACED + → #3300 + enabled Unsend
+    for (const name of ['Dup One Dual', 'Dup Two Dual']) {
+      const row = getRow(name);
+      const cells = row.querySelectorAll('td');
+      assert.equal(cells[5].textContent?.trim(), '→ #3300', `${name} must display → #3300`);
+      assert.equal(cells[11].textContent?.trim(), 'REPLACED', `${name} must display REPLACED chip`);
+      const unsendBtn = cells[12].querySelectorAll('button')[1] as HTMLButtonElement;
+      assert.equal(unsendBtn.textContent?.trim(), 'Unsend');
+      assert.equal(unsendBtn.disabled, false);
+    }
+
+    // Duplicate submitted after original was already sent stays untouched and still shows Send replacement
+    assert.equal(dbState.find(r => r.id === '3401')?.noEmailResolvedAt, undefined);
+    assert.equal(getRow('Dup After Sent').querySelectorAll('td')[12].querySelectorAll('button')[1].textContent?.trim(), 'Send replacement');
+
+    // Clicking Unsend on #3301 clears ONLY noEmailResolvedAt and restores Send replacement
+    const unsend3301Btn = getRow('Dup One Dual').querySelectorAll('td')[12].querySelectorAll('button')[1] as HTMLButtonElement;
+    await clickAndFlush(unsend3301Btn);
+    assert.equal(dbState.find(r => r.id === '3301')?.noEmailResolvedAt, undefined, 'Unsend must clear noEmailResolvedAt');
+    assert.equal(dbState.find(r => r.id === '3301')?.cancellationReason, 'DUPLICATE_VRM');
+    assert.equal(getRow('Dup One Dual').querySelectorAll('td')[12].querySelectorAll('button')[1].textContent?.trim(), 'Send replacement');
+    assert.equal(getRow('Dup Two Dual').querySelectorAll('td')[11].textContent?.trim(), 'REPLACED', '#3302 remains REPLACED');
+
+    // Also test failure during auto-save: error toast fires and duplicate remains unchanged without noEmailResolvedAt
+    const failOrig = makePermit({
+      id: '3500',
+      formId: '3500',
+      vrm: 'FAIL3500',
+      driverName: 'Orig Fail',
+      email: 'fail@example.com',
+      startTime: '16/12/2026 08:00:00',
+      validFrom: '16/12/2026',
+      validTo: '22/12/2026',
+      dateRequired: '16/12/2026',
+      dateExpiry: '22/12/2026',
+      voucherCode: 'VCH_3500',
+      status: 'PENDING'
+    });
+    const failDup = makePermit({
+      id: '3501',
+      formId: '3501',
+      vrm: 'FAIL3500',
+      driverName: 'Dup Fail',
+      email: 'fail@example.com',
+      startTime: '16/12/2026 09:00:00',
+      validFrom: '16/12/2026',
+      validTo: '22/12/2026',
+      dateRequired: '16/12/2026',
+      dateExpiry: '22/12/2026',
+      voucherCode: 'CANCELLED',
+      status: 'CANCELLED',
+      isCancelled: true,
+      cancellationReason: 'DUPLICATE_VRM'
+    });
+    dbState = [...dbState, failOrig, failDup];
+    shouldFailSave = true;
+    await renderUi();
+
+    const failOrigSendBtn = getRow('Orig Fail').querySelectorAll('td')[12].querySelectorAll('button')[1] as HTMLButtonElement;
+    await clickAndFlush(failOrigSendBtn);
+    assert.equal(dbState.find(r => r.id === '3501')?.noEmailResolvedAt, undefined, 'Failed save must leave duplicate without noEmailResolvedAt');
+    assert.ok(toasts.some(t => t.type === 'error' && t.msg.includes('Failed to persist changes to Supabase')), 'Existing error toast must be shown on save failure');
+    assert.equal(getRow('Dup Fail').querySelectorAll('td')[11].textContent?.trim(), 'CANCELLED');
 
     await act(async () => root.unmount());
     container.remove();

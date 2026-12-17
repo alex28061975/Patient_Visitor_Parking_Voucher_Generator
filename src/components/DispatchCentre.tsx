@@ -65,6 +65,8 @@ import {
   safeParseDMYToISO,
   parseFullDateTimeMs,
   findOriginalSentPermit,
+  findOriginalSentCandidate,
+  findAutoNoEmailDuplicatesForSentPermit,
   findEarlierUnsentPermit,
   hasReplacementBeenSent,
   isSubmittedBeforeReplacementCutoff,
@@ -1315,14 +1317,13 @@ function DispatchCentreComponent({
     const resolvedAt = record.noEmailResolvedAt || (record as any).no_email_resolved_at;
     if (!resolvedAt || String(resolvedAt).trim() === "") return null;
     if (String(record.cancellationReason || "").trim().toUpperCase() !== "DUPLICATE_VRM") return null;
-    return findOriginalSentPermit(
+    return findOriginalSentCandidate(
       record,
       vrmIndexMap,
       dispatchedKeysSet,
-      unsentKeysSet,
       customIsDispatchedLookup
     );
-  }, [vrmIndexMap, dispatchedKeysSet, unsentKeysSet, customIsDispatchedLookup]);
+  }, [vrmIndexMap, dispatchedKeysSet, customIsDispatchedLookup]);
 
   const isReplacedRow = useCallback((record: CsvPermitRecord, idx?: number): boolean => {
     if (!record) return false;
@@ -2089,7 +2090,31 @@ function DispatchCentreComponent({
         }
       }
       else if (sent) await onUnsendRecord?.(record);
-      else if (onSendRecord) await onSendRecord(record, clipboardSession);
+      else if (onSendRecord) {
+        const wasAlreadyDispatchedBeforeSend = checkIsRecordDispatched(
+          record,
+          record.vrm,
+          record.driverName,
+          record.dateRequired,
+          dispatchedKeysSet,
+          unsentKeysSet
+        );
+        const sendRes: any = await onSendRecord(record, clipboardSession);
+        if (sendRes !== false && !isCancelledForAction && !isBlockedRow && onSaveRecord) {
+          const autoDuplicates = findAutoNoEmailDuplicatesForSentPermit(
+            record,
+            vrmIndexMap,
+            dispatchedKeysSet,
+            unsentKeysSet,
+            customIsDispatchedLookup,
+            Date.now(),
+            wasAlreadyDispatchedBeforeSend
+          );
+          for (const dup of autoDuplicates) {
+            await handleCancelNoEmail(dup);
+          }
+        }
+      }
       else clipboardSession?.rejectBlob(new Error("No send handler available"));
     } catch (err: any) {
       clipboardSession?.rejectBlob(err);

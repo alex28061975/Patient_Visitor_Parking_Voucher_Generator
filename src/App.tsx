@@ -1404,6 +1404,7 @@ interface HiddenPermitCardEngineProps {
   unmarkAsDispatched: (vrm?: string, email?: string, record?: CsvPermitRecord) => Promise<boolean>;
   onSelectRecord: (record: CsvPermitRecord) => void;
   onChange: (updates: Partial<PermitData>) => void;
+  onSaveRecord?: (record: CsvPermitRecord) => Promise<boolean | void>;
 }
 
 const areHiddenPermitCardEnginePropsEqual = (
@@ -1419,6 +1420,7 @@ const areHiddenPermitCardEnginePropsEqual = (
   if (prevProps.unmarkAsDispatched !== nextProps.unmarkAsDispatched) return false;
   if (prevProps.onSelectRecord !== nextProps.onSelectRecord) return false;
   if (prevProps.onChange !== nextProps.onChange) return false;
+  if (prevProps.onSaveRecord !== nextProps.onSaveRecord) return false;
 
   if (!areStringSetsEqual(prevProps.dispatchedKeys, nextProps.dispatchedKeys)) return false;
   if (!areStringSetsEqual(prevProps.unsentKeys, nextProps.unsentKeys)) return false;
@@ -1470,6 +1472,7 @@ const HiddenPermitCardEngine = React.memo(({
   unmarkAsDispatched,
   onSelectRecord,
   onChange,
+  onSaveRecord,
 }: HiddenPermitCardEngineProps) => {
   return (
     <div id="print-card-wrapper" className="permit-card-engine" aria-hidden="true">
@@ -1488,6 +1491,7 @@ const HiddenPermitCardEngine = React.memo(({
         unmarkAsDispatched={unmarkAsDispatched}
         onSelectRecord={onSelectRecord}
         onChange={onChange}
+        onSaveRecord={onSaveRecord}
       />
     </div>
   );
@@ -4522,12 +4526,12 @@ export default function App() {
 
     handleSelectRecord(record);
     if (permitCardRef.current?.sendOne) {
-      await permitCardRef.current.sendOne(record, { clipboardSession });
+      return await permitCardRef.current.sendOne(record, { clipboardSession, skipAutoNoEmail: true });
     } else if (permitCardRef.current?.send) {
-      await permitCardRef.current.send(record, { clipboardSession });
+      return await permitCardRef.current.send(record, { clipboardSession, skipAutoNoEmail: true });
     } else {
       clipboardSession?.rejectBlob(new Error("PermitCard unavailable"));
-      await markAsDispatched(record.vrm, record.email, record);
+      return await markAsDispatched(record.vrm, record.email, record);
     }
   }, [handleResendRecord, handleSelectRecord, markAsDispatched]);
 
@@ -4814,6 +4818,7 @@ export default function App() {
             unmarkAsDispatched={unmarkAsDispatched}
             onSelectRecord={handleSelectRecord}
             onChange={handleUpdate}
+            onSaveRecord={handleSaveRecord}
           />
         </main>
       )}

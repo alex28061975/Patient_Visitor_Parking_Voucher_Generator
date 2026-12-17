@@ -26,6 +26,7 @@ import {
   isVoucherInValidityPeriod,
   cleanVoucherCodeValue,
   getCancelledNoEmailResolution,
+  findAutoNoEmailDuplicatesForSentPermit,
   findEarlierUnsentPermit,
   isReappliedReplacementSentUnsend,
   isRecordDispatchedForBackdate
@@ -70,8 +71,8 @@ import {
 } from "lucide-react";
 
 export interface PermitCardHandle {
-  send: (record?: CsvPermitRecord, options?: { skipDispatch?: boolean; isReplacement?: boolean; clipboardSession?: ClipboardWriteSession }) => Promise<boolean | void>;
-  sendOne: (record?: CsvPermitRecord, options?: { skipDispatch?: boolean; isReplacement?: boolean; clipboardSession?: ClipboardWriteSession }) => Promise<boolean | void>;
+  send: (record?: CsvPermitRecord, options?: { skipDispatch?: boolean; isReplacement?: boolean; clipboardSession?: ClipboardWriteSession; skipAutoNoEmail?: boolean }) => Promise<boolean | void>;
+  sendOne: (record?: CsvPermitRecord, options?: { skipDispatch?: boolean; isReplacement?: boolean; clipboardSession?: ClipboardWriteSession; skipAutoNoEmail?: boolean }) => Promise<boolean | void>;
   bulkEmail: (records?: CsvPermitRecord[]) => Promise<boolean | void>;
   unsend: (record?: CsvPermitRecord) => Promise<boolean | void>;
   print: () => void;
@@ -90,6 +91,7 @@ interface PermitCardProps {
   unmarkAsDispatched?: (vrm?: string, email?: string, record?: CsvPermitRecord) => Promise<boolean | void> | boolean | void;
   onSelectRecord?: (record: CsvPermitRecord) => void;
   onChange?: (updates: Partial<PermitData>) => void;
+  onSaveRecord?: (record: CsvPermitRecord) => Promise<boolean | void> | boolean | void;
   previewOnly?: boolean;
   isOffscreen?: boolean;
 }
@@ -157,6 +159,7 @@ function PermitCardInner({
   unmarkAsDispatched,
   onSelectRecord, 
   onChange,
+  onSaveRecord,
   previewOnly = false,
   isOffscreen = false
 }: PermitCardProps, ref: React.ForwardedRef<PermitCardHandle>) {
@@ -927,7 +930,7 @@ function PermitCardInner({
     return true;
   };
 
-  const handleSendClick = async (targetRecordArg?: CsvPermitRecord | any, options?: { skipDispatch?: boolean; isReplacement?: boolean; clipboardSession?: ClipboardWriteSession }) => {
+  const handleSendClick = async (targetRecordArg?: CsvPermitRecord | any, options?: { skipDispatch?: boolean; isReplacement?: boolean; clipboardSession?: ClipboardWriteSession; skipAutoNoEmail?: boolean }) => {
     const isRealRecord = (r: any): r is CsvPermitRecord => {
       return Boolean(r && typeof r === 'object' && !('nativeEvent' in r) && !('isTrusted' in r) && !('preventDefault' in r) && (r.vrm || r.formId || r.id || r.driverName || r.email));
     };
@@ -2037,7 +2040,7 @@ function PermitCardInner({
   // - Red text for non-refundable
   // - Blue clickable email link
   // ============================================
-  const handleSendWithOutlook = async (targetRecordArg?: CsvPermitRecord | any, options?: { skipDispatch?: boolean; isReplacement?: boolean; clipboardSession?: ClipboardWriteSession }) => {
+  const handleSendWithOutlook = async (targetRecordArg?: CsvPermitRecord | any, options?: { skipDispatch?: boolean; isReplacement?: boolean; clipboardSession?: ClipboardWriteSession; skipAutoNoEmail?: boolean }) => {
     setOutlookQrDataUrl("");
     setOutlookCopyStatus("idle");
     let qrImageCopied = false;
@@ -2173,6 +2176,19 @@ function PermitCardInner({
       dateRequired: targetDateRequired,
     };
 
+    const wasTargetAlreadyDispatched = Boolean(
+      (targetRecord ? checkIsRecordDispatched(targetRecord, targetVrm, targetDriverName, targetDateRequired, dispatchedKeys, unsentKeys) : isCurrentDispatched) ||
+      checkIsRecordDispatched(targetRec, targetVrm, targetDriverName, targetDateRequired, dispatchedKeys, unsentKeys) ||
+      targetRec.isDispatched === true ||
+      targetRec.status === "SENT" ||
+      (targetRecord && (targetRecord.isDispatched === true || targetRecord.status === "SENT"))
+    );
+    const isTargetReplacement = Boolean(
+      options?.isReplacement ||
+      targetRec.replacementCode ||
+      (!targetRecord && data.replacementCode)
+    );
+
     if (targetIsCancelled) {
       const details = resolveCancellationDetails(targetRec, database || [], targetRefSubDate, backdateCheckOptions);
       const cancelContent = getCancellationEmailContent({
@@ -2193,21 +2209,8 @@ function PermitCardInner({
       mailBody = cancelContent.plainText;
       htmlText = cancelContent.htmlText;
     } else {
-      const isTargetDispatched = Boolean(
-        (targetRecord ? checkIsRecordDispatched(targetRecord, targetVrm, targetDriverName, targetDateRequired, dispatchedKeys, unsentKeys) : isCurrentDispatched) ||
-        checkIsRecordDispatched(targetRec, targetVrm, targetDriverName, targetDateRequired, dispatchedKeys, unsentKeys) ||
-        targetRec.isDispatched === true ||
-        targetRec.status === "SENT" ||
-        (targetRecord && (targetRecord.isDispatched === true || targetRecord.status === "SENT"))
-      );
-
       // Replacement email is permitted only when an explicit replacement
       // code was assigned through Choose a code or EDIT.
-      const isTargetReplacement = Boolean(
-        options?.isReplacement ||
-        targetRec.replacementCode ||
-        (!targetRecord && data.replacementCode)
-      );
       const effectiveTemplate = isTargetReplacement ? "replacement" : "new";
       const content = (effectiveTemplate === "replacement") ? getReplacementEmailContent(params) : getSendEmailContent(params);
       subject = content.subject;
@@ -2364,10 +2367,32 @@ function PermitCardInner({
       }
     }
 
+    if (!options?.skipAutoNoEmail && !options?.skipDispatch && !targetIsCancelled && !isTargetReplacement && onSaveRecord) {
+      const autoDuplicates = findAutoNoEmailDuplicatesForSentPermit(
+        targetRec,
+        vrmIndexMap,
+        dispatchedKeysSet,
+        unsentKeysSet,
+        isRecordDispatched,
+        Date.now(),
+        wasTargetAlreadyDispatched
+      );
+      for (const dup of autoDuplicates) {
+        try {
+          await onSaveRecord({
+            ...dup,
+            noEmailResolvedAt: new Date().toISOString()
+          });
+        } catch (err) {
+          console.error("Failed to auto-apply Cancel – no email to duplicate:", err);
+        }
+      }
+    }
+
     return true;
   };
 
-  const sendOne = async (record?: CsvPermitRecord, options?: { skipDispatch?: boolean; isReplacement?: boolean; clipboardSession?: ClipboardWriteSession }) => {
+  const sendOne = async (record?: CsvPermitRecord, options?: { skipDispatch?: boolean; isReplacement?: boolean; clipboardSession?: ClipboardWriteSession; skipAutoNoEmail?: boolean }) => {
     if (record) {
       onSelectRecord?.(record);
       await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
@@ -2452,7 +2477,7 @@ function PermitCardInner({
   }, [isOffscreen, matchingPermits, activeIndex, qrUrlSmall, isCurrentDispatched, onSelectRecord, handleSendWithOutlook]);
 
   useImperativeHandle(ref, () => ({
-    send: (record?: CsvPermitRecord, options?: { skipDispatch?: boolean; isReplacement?: boolean; clipboardSession?: ClipboardWriteSession }) => handleSendClick(record, options),
+    send: (record?: CsvPermitRecord, options?: { skipDispatch?: boolean; isReplacement?: boolean; clipboardSession?: ClipboardWriteSession; skipAutoNoEmail?: boolean }) => handleSendClick(record, options),
     sendOne,
     bulkEmail,
     unsend: async (record?: CsvPermitRecord) => {

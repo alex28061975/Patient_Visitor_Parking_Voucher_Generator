@@ -4545,7 +4545,7 @@ function isOriginalDispatchedAtOrAfterReapplication(
   return !(origDispMs < reappSubMs);
 }
 
-function findOriginalSentCandidate(
+export function findOriginalSentCandidate(
   record?: CsvPermitRecord | null,
   vrmIndex?: Map<string, CsvPermitRecord[]> | CsvPermitRecord[] | null,
   dispatchedKeys?: string[] | Set<string>,
@@ -4616,6 +4616,116 @@ export function findOriginalSentPermit(
   }
 
   return bestOriginal;
+}
+
+export function findAutoNoEmailDuplicatesForSentPermit(
+  sentRecord?: CsvPermitRecord | null,
+  vrmIndex?: Map<string, CsvPermitRecord[]> | CsvPermitRecord[] | null,
+  dispatchedKeys?: string[] | Set<string>,
+  unsentKeys?: string[] | Set<string>,
+  customIsDispatched?: (rec: CsvPermitRecord) => boolean,
+  sendTimestampMs: number = Date.now(),
+  wasAlreadyDispatchedBeforeSend: boolean = false
+): CsvPermitRecord[] {
+  if (!sentRecord || wasAlreadyDispatchedBeforeSend) return [];
+  if (isVrmSilentBlockedSync(sentRecord.vrm) || String(sentRecord.status || "").trim().toUpperCase() === "BLOCKED") {
+    return [];
+  }
+  if (
+    (sentRecord.replacementCode && sentRecord.replacementCode !== "-" && sentRecord.replacementCode !== "CANCELLED") ||
+    sentRecord.isResend ||
+    sentRecord.emailTemplate === "replacement" ||
+    hasReplacementBeenSent(sentRecord)
+  ) {
+    return [];
+  }
+
+  const candidates = getVrmLookupCandidates(sentRecord, vrmIndex);
+  if (candidates.length === 0) return [];
+
+  if (
+    isCandidateExplicitlyCancelled(sentRecord, dispatchedKeys) ||
+    isRecordCancelled(sentRecord, undefined, candidates, dispatchedKeys ? { dispatchedKeys, unsentKeys } : undefined)
+  ) {
+    return [];
+  }
+
+  const sentWindow = getPermitWindowISORange(sentRecord);
+  if (!sentWindow) return [];
+
+  const origPriorDispMs = getOriginalDispatchTimestampMs(sentRecord);
+  const unsentKeySet = !customIsDispatched ? toFastStringSet(unsentKeys) : null;
+  const isCandidateDispatched = (cand: CsvPermitRecord): boolean => {
+    if (unsentKeySet && unsentKeySet.size > 0) {
+      const formIdStr = cand.formId !== undefined && cand.formId !== null ? String(cand.formId) : "";
+      const idStr = cand.id !== undefined && cand.id !== null ? String(cand.id) : "";
+      if (
+        (formIdStr !== "" && (unsentKeySet.has(formIdStr) || unsentKeySet.has(`form_${formIdStr}`))) ||
+        (idStr !== "" && (unsentKeySet.has(idStr) || unsentKeySet.has(`id_${idStr}`)))
+      ) {
+        return false;
+      }
+    }
+    if (customIsDispatched) return customIsDispatched(cand);
+    return (
+      isPermitDispatchedForLookup(cand, dispatchedKeys) ||
+      cand.isDispatched === true ||
+      String(cand.status || "").trim().toUpperCase() === "SENT"
+    );
+  };
+
+  const matched: CsvPermitRecord[] = [];
+
+  for (const dup of candidates) {
+    if (!dup || isSamePermitRecord(dup, sentRecord)) continue;
+    if (isVrmSilentBlockedSync(dup.vrm) || String(dup.status || "").trim().toUpperCase() === "BLOCKED") continue;
+
+    const dupCancelReason = String(dup.cancellationReason || "").trim().toUpperCase();
+    if (dupCancelReason !== "DUPLICATE_VRM") continue;
+
+    const dupStatusUpper = String(dup.status || "").trim().toUpperCase();
+    const dupIsCancelled = Boolean(
+      dup.isCancelled === true ||
+      dupStatusUpper === "CANCELLED" ||
+      dupStatusUpper.includes("CANCEL") ||
+      String(dup.voucherCode || "").trim().toUpperCase() === "CANCELLED" ||
+      String(dup.voucherCodesText || "").trim().toUpperCase() === "CANCELLED" ||
+      String(dup.prePaidCode || "").trim().toUpperCase() === "CANCELLED" ||
+      isRecordCancelled(dup, undefined, candidates, dispatchedKeys ? { dispatchedKeys, unsentKeys } : undefined)
+    );
+    if (!dupIsCancelled) continue;
+
+    if (isCandidateDispatched(dup)) continue;
+
+    const existingNoEmail = dup.noEmailResolvedAt || (dup as any).no_email_resolved_at;
+    if (existingNoEmail && String(existingNoEmail).trim() !== "") continue;
+
+    if (!isCandidateStrictlyEarlierThanRecord(sentRecord, dup)) continue;
+
+    const dupValidFromISO = getNormalizedPermitValidFromISO(dup);
+    if (!dupValidFromISO) continue;
+
+    const dupWindow = getPermitWindowISORange(dup);
+    if (!dupWindow || !doPermitWindowsOverlap(dupWindow, sentWindow)) continue;
+    if (!(dupValidFromISO < sentWindow.toISO)) continue;
+    if (!(dupWindow.toISO <= sentWindow.toISO)) continue;
+
+    const dupSubMs = getReapplicationSubmissionTimestampMs(dup);
+    if (dupSubMs !== null) {
+      if (!(dupSubMs < sendTimestampMs)) continue;
+      if (origPriorDispMs !== null && origPriorDispMs < dupSubMs) continue;
+    }
+
+    if (findResolvingPermitInCandidates(dup, candidates, dupWindow, dispatchedKeys, customIsDispatched)) {
+      continue;
+    }
+
+    if (!matched.some((existing) => isSamePermitRecord(existing, dup))) {
+      matched.push(dup);
+    }
+  }
+
+  return matched;
 }
 
 export function findEarlierUnsentPermit(
