@@ -4556,10 +4556,12 @@ export function findOriginalSentPermit(
     // Must be strictly earlier (agrees with isCandidateStrictlyAfterRecord so one permit can never be both original and resolver)
     if (!isCandidateStrictlyEarlierThanRecord(candidate, record)) continue;
 
-    // Re-application validity window must overlap the original's, AND re-application's normalized Valid From must be strictly BEFORE the original's Valid To.
+    // Re-application validity window must overlap the original's, re-application's normalized Valid From must be strictly BEFORE the original's Valid To,
+    // and re-application's Valid To must NOT extend past the original's Valid To (candWindow.toISO).
     const candWindow = getPermitWindowISORange(candidate);
     if (!candWindow || !doPermitWindowsOverlap(targetWindow, candWindow)) continue;
     if (!(targetValidFromISO < candWindow.toISO)) continue;
+    if (!(targetWindow.toISO <= candWindow.toISO)) continue;
 
     const timeCand = getRealSubmissionTimestampMs(candidate) || extractRecordNumericFormId(candidate) || 0;
     if (timeCand >= bestTime) {
