@@ -65,6 +65,7 @@ import {
   safeParseDMYToISO,
   parseFullDateTimeMs,
   findOriginalSentPermit,
+  findEarlierUnsentPermit,
   hasReplacementBeenSent,
   isSubmittedBeforeReplacementCutoff,
   getCancelledNoEmailResolution
@@ -1994,6 +1995,23 @@ function DispatchCentreComponent({
         setTimeout(() => setAssignmentError(null), 6000);
         return;
       }
+      const earlierUnsentPermit = findEarlierUnsentPermit(
+        record,
+        vrmIndexMap,
+        dispatchedKeysSet,
+        unsentKeysSet,
+        (rec) => checkIsRecordDispatched(rec, rec.vrm, rec.driverName, rec.dateRequired, dispatchedKeysSet, unsentKeysSet)
+      );
+      if (earlierUnsentPermit) {
+        const earlierId = String(earlierUnsentPermit.formId || earlierUnsentPermit.id || "").trim();
+        const blockMessage = earlierId
+          ? `Send permit #${earlierId} first before sending this duplicate cancellation email.`
+          : "Send the earlier overlapping permit first before sending this duplicate cancellation email.";
+        existingClipboardSession?.rejectBlob(new Error(blockMessage));
+        setAssignmentError(blockMessage);
+        setTimeout(() => setAssignmentError(null), 6000);
+        return;
+      }
     }
 
     // Initiate clipboard write synchronously on the click tick before any awaits
@@ -2758,6 +2776,19 @@ function DispatchCentreComponent({
                       emailTracking
                     )
                   : null;
+                const earlierUnsentPermit = (!isBlocked && !isDispatched && isCancelledRow && !hasManualNoEmailResolved && !noEmailResolution)
+                  ? findEarlierUnsentPermit(
+                      record,
+                      vrmIndexMap,
+                      dispatchedKeysSet,
+                      unsentKeysSet,
+                      customIsDispatchedLookup
+                    )
+                  : null;
+                const earlierUnsentId = earlierUnsentPermit
+                  ? String(earlierUnsentPermit.formId || earlierUnsentPermit.id || "").trim()
+                  : "";
+                const showSendOrderBlockedAction = Boolean(earlierUnsentPermit && earlierUnsentId);
                 const isReplacedReapplicationRow = isReplacedRow(record, index);
                 const showSendReplacementAction = Boolean(
                   !isBlocked &&
@@ -2767,7 +2798,8 @@ function DispatchCentreComponent({
                   !hasManualNoEmailResolved &&
                   !isManualNoEmailReplaced &&
                   !noEmailResolution &&
-                  !isReplacedReapplicationRow
+                  !isReplacedReapplicationRow &&
+                  !showSendOrderBlockedAction
                 );
                 const showUnsendReplacementSent = Boolean(noEmailResolution && !showSendReplacementAction);
                 const replacedOriginalId = isReplacedReapplicationRow
@@ -3136,25 +3168,38 @@ function DispatchCentreComponent({
                           const fallbackActionLabel = isDispatched ? "Unsend" : "Send cancellation";
 
                           const isReplacementAction = showSendReplacementAction || replacementPending;
+                          const sendOrderBlockedTooltip = showSendOrderBlockedAction
+                            ? `Send permit #${earlierUnsentId} first before sending this duplicate cancellation email.`
+                            : undefined;
                           const splitActionStyle = isBlocked
                             ? {
-                                shared: "bg-slate-400 dark:bg-slate-700 text-white cursor-not-allowed opacity-60",
+                                main: "bg-slate-400 dark:bg-slate-700 text-white cursor-not-allowed opacity-60",
+                                chevron: "bg-slate-400 dark:bg-slate-700 text-white cursor-not-allowed opacity-60",
                                 divider: "border-l border-slate-500/50",
                               }
-                            : isReplacementAction
+                            : showSendOrderBlockedAction
                               ? {
-                                  shared: "cursor-pointer bg-amber-600 hover:bg-amber-700 text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-amber-200",
-                                  divider: "border-l border-amber-700",
+                                  main: "bg-slate-400 dark:bg-slate-700 text-white cursor-not-allowed opacity-60",
+                                  chevron: "cursor-pointer bg-slate-500 hover:bg-slate-600 dark:bg-slate-600 dark:hover:bg-slate-500 text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-slate-300",
+                                  divider: "border-l border-slate-500/70",
                                 }
-                              : (showUnsendReplacementSent || isManualNoEmailReplaced || isDispatched)
+                              : isReplacementAction
                                 ? {
-                                    shared: "cursor-pointer bg-[#dc2626] hover:bg-[#b91c1c] text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-red-200",
-                                    divider: "border-l border-[#b91c1c]",
+                                    main: "cursor-pointer bg-amber-600 hover:bg-amber-700 text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-amber-200",
+                                    chevron: "cursor-pointer bg-amber-600 hover:bg-amber-700 text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-amber-200",
+                                    divider: "border-l border-amber-700",
                                   }
-                                : {
-                                    shared: "cursor-pointer bg-[#1d75f2] hover:bg-[#1565d8] text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-200",
-                                    divider: "border-l border-[#1565d8]",
-                                  };
+                                : (showUnsendReplacementSent || isManualNoEmailReplaced || isDispatched)
+                                  ? {
+                                      main: "cursor-pointer bg-[#dc2626] hover:bg-[#b91c1c] text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-red-200",
+                                      chevron: "cursor-pointer bg-[#dc2626] hover:bg-[#b91c1c] text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-red-200",
+                                      divider: "border-l border-[#b91c1c]",
+                                    }
+                                  : {
+                                      main: "cursor-pointer bg-[#1d75f2] hover:bg-[#1565d8] text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-200",
+                                      chevron: "cursor-pointer bg-[#1d75f2] hover:bg-[#1565d8] text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-200",
+                                      divider: "border-l border-[#1565d8]",
+                                    };
 
                           const disabledRedUnsendTooltip = noEmailResolution?.tooltip;
 
@@ -3178,9 +3223,9 @@ function DispatchCentreComponent({
                                 <div className="inline-flex items-stretch justify-center rounded-md overflow-hidden shadow-xs">
                                   <button 
                                     type="button" 
-                                    disabled={isActionBusy || isBlocked || showUnsendReplacementSent} 
+                                    disabled={isActionBusy || isBlocked || showUnsendReplacementSent || showSendOrderBlockedAction} 
                                     onClick={() => {
-                                      if (isBlocked || showUnsendReplacementSent) return;
+                                      if (isBlocked || showUnsendReplacementSent || showSendOrderBlockedAction) return;
                                       if (isManualNoEmailReplaced) {
                                         handleUndoNoEmail(record);
                                         return;
@@ -3200,11 +3245,13 @@ function DispatchCentreComponent({
                                           ? "Unsend – restores this row to how it was before Cancel – no email"
                                           : showUnsendReplacementSent
                                             ? disabledRedUnsendTooltip
-                                            : showSendReplacementAction && origSentPermit
-                                              ? `Send replacement email for original permit #${origSentPermit.formId || origSentPermit.id}`
-                                              : undefined
+                                            : showSendOrderBlockedAction
+                                              ? sendOrderBlockedTooltip
+                                              : showSendReplacementAction && origSentPermit
+                                                ? `Send replacement email for original permit #${origSentPermit.formId || origSentPermit.id}`
+                                                : undefined
                                     }
-                                    className={`flex items-center gap-1 px-2 py-0.5 text-[10px] font-medium transition-colors ${showUnsendReplacementSent ? "" : "disabled:opacity-50 "}whitespace-nowrap ${splitActionStyle.shared}`}
+                                    className={`flex items-center gap-1 px-2 py-0.5 text-[10px] font-medium transition-colors ${(showUnsendReplacementSent || showSendOrderBlockedAction) ? "" : "disabled:opacity-50 "}whitespace-nowrap ${splitActionStyle.main}`}
                                   >
                                     {isActionBusy ? (
                                       <RefreshCw className="w-2.5 h-2.5 animate-spin" />
@@ -3215,7 +3262,7 @@ function DispatchCentreComponent({
                                         <Mail className="w-2.5 h-2.5" />
                                       )
                                     )}
-                                    <span>{showSendReplacementAction ? "Send replacement" : baseActionLabel}</span>
+                                    <span>{showSendOrderBlockedAction ? `Send #${earlierUnsentId} first` : showSendReplacementAction ? "Send replacement" : baseActionLabel}</span>
                                   </button>
                                   <button 
                                     type="button" 
@@ -3238,7 +3285,7 @@ function DispatchCentreComponent({
                                       }
                                       onSelectRecord(record);
                                     }} 
-                                    className={`flex items-center justify-center px-1.5 py-0.5 text-[10px] transition-colors ${showUnsendReplacementSent ? "" : "disabled:opacity-50 "}${splitActionStyle.shared} ${splitActionStyle.divider}`}
+                                    className={`flex items-center justify-center px-1.5 py-0.5 text-[10px] transition-colors ${showUnsendReplacementSent ? "" : "disabled:opacity-50 "}${splitActionStyle.chevron} ${splitActionStyle.divider}`}
                                     title={isBlocked ? "Disabled" : showUnsendReplacementSent ? disabledRedUnsendTooltip : canOpenActionDropdown ? "More actions" : "Select Record"}
                                   >
                                     <ChevronDown className="w-2.5 h-2.5" />
@@ -3260,14 +3307,19 @@ function DispatchCentreComponent({
                                   <button
                                     type="button"
                                     role="menuitem"
-                                    disabled={isActionBusy}
+                                    disabled={isActionBusy || showSendOrderBlockedAction}
+                                    title={showSendOrderBlockedAction ? sendOrderBlockedTooltip : undefined}
                                     onClick={(e) => {
                                       e.stopPropagation();
                                       setOpenActionDropdownKey(null);
                                       setActionDropdownAnchorRect(null);
                                       handleAction(record, isDispatched, replacementPending, isCancelled);
                                     }}
-                                    className="w-full flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#0d2847] cursor-pointer transition-colors"
+                                    className={`w-full flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-medium transition-colors ${
+                                      showSendOrderBlockedAction
+                                        ? "text-slate-400 dark:text-slate-500 cursor-not-allowed opacity-60"
+                                        : "text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#0d2847] cursor-pointer"
+                                    }`}
                                   >
                                     <Mail className="w-3 h-3 text-slate-500 dark:text-slate-400" />
                                     <span>{fallbackActionLabel}</span>

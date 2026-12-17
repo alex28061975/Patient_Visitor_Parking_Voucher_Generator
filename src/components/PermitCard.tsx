@@ -26,6 +26,7 @@ import {
   isVoucherInValidityPeriod,
   cleanVoucherCodeValue,
   getCancelledNoEmailResolution,
+  findEarlierUnsentPermit,
   isReappliedReplacementSentUnsend,
   isRecordDispatchedForBackdate
 } from "../utils/csvParser";
@@ -1007,6 +1008,26 @@ function PermitCardInner({
       showToast(noEmailResolution.toastMessage);
       options?.clipboardSession?.rejectBlob(new Error(noEmailResolution.toastMessage));
       return false;
+    }
+
+    const recIsDispatched = checkIsRecordDispatched(record, vrm, record.driverName, record.dateRequired, dispatchedKeys, unsentKeys);
+    if (!recIsDispatched && isCancelledRow) {
+      const earlierUnsentPermit = findEarlierUnsentPermit(
+        record,
+        vrmIndexMap,
+        dispatchedKeysSet,
+        unsentKeysSet,
+        (r) => checkIsRecordDispatched(r, r === record ? vrm : r.vrm, r.driverName, r.dateRequired, dispatchedKeys, unsentKeys)
+      );
+      if (earlierUnsentPermit) {
+        const earlierId = String(earlierUnsentPermit.formId || earlierUnsentPermit.id || "").trim();
+        const blockMessage = earlierId
+          ? `Send permit #${earlierId} first before sending this duplicate cancellation email.`
+          : "Send the earlier overlapping permit first before sending this duplicate cancellation email.";
+        showToast(blockMessage);
+        options?.clipboardSession?.rejectBlob(new Error(blockMessage));
+        return false;
+      }
     }
 
     // Start clipboard session synchronously on this tick if not already started upstream
@@ -2358,7 +2379,13 @@ function PermitCardInner({
     const isExcludedReapplied = (r: CsvPermitRecord) => {
       if (r.noEmailResolvedAt && String(r.noEmailResolvedAt).trim() !== "") return true;
       const recCancelled = recordCancellationStatus.has(r) ? recordCancellationStatus.get(r)! : false;
-      return Boolean(getCancelledNoEmailResolution(r, vrmIndexMap, dispatchedKeysSet, unsentKeysSet, isRecordDispatched, recCancelled, emailTracking));
+      if (getCancelledNoEmailResolution(r, vrmIndexMap, dispatchedKeysSet, unsentKeysSet, isRecordDispatched, recCancelled, emailTracking)) {
+        return true;
+      }
+      if (recCancelled && !isRecordDispatched(r) && findEarlierUnsentPermit(r, vrmIndexMap, dispatchedKeysSet, unsentKeysSet, isRecordDispatched)) {
+        return true;
+      }
+      return false;
     };
 
     const targets = (records && records.length > 0

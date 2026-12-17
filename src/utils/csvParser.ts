@@ -4580,6 +4580,79 @@ export function findOriginalSentPermit(
   return bestOriginal;
 }
 
+export function findEarlierUnsentPermit(
+  record?: CsvPermitRecord | null,
+  vrmIndex?: Map<string, CsvPermitRecord[]> | CsvPermitRecord[] | null,
+  dispatchedKeys?: string[] | Set<string>,
+  unsentKeys?: string[] | Set<string>,
+  customIsDispatched?: (rec: CsvPermitRecord) => boolean
+): CsvPermitRecord | null {
+  if (!record) return null;
+  if (isVrmSilentBlockedSync(record.vrm) || String(record.status || "").trim().toUpperCase() === "BLOCKED") {
+    return null;
+  }
+  const cancelReason = String(record.cancellationReason || "").trim().toUpperCase();
+  if (cancelReason !== "DUPLICATE_VRM") return null;
+
+  const unsentKeySet = !customIsDispatched ? toFastStringSet(unsentKeys) : null;
+  const isCandidateDispatched = (cand: CsvPermitRecord): boolean => {
+    if (unsentKeySet && unsentKeySet.size > 0) {
+      const formIdStr = cand.formId !== undefined && cand.formId !== null ? String(cand.formId) : "";
+      const idStr = cand.id !== undefined && cand.id !== null ? String(cand.id) : "";
+      if (
+        (formIdStr !== "" && (unsentKeySet.has(formIdStr) || unsentKeySet.has(`form_${formIdStr}`))) ||
+        (idStr !== "" && (unsentKeySet.has(idStr) || unsentKeySet.has(`id_${idStr}`)))
+      ) {
+        return false;
+      }
+    }
+    return isPermitDispatchedForLookup(cand, dispatchedKeys, customIsDispatched);
+  };
+
+  if (isCandidateDispatched(record)) return null;
+
+  const targetWindow = getPermitWindowISORange(record);
+  if (!targetWindow) return null;
+
+  const candidates = getVrmLookupCandidates(record, vrmIndex);
+  if (candidates.length === 0) return null;
+
+  let earliestUnsent: CsvPermitRecord | null = null;
+  let earliestTime = Number.MAX_SAFE_INTEGER;
+  let earliestFormId = Number.MAX_SAFE_INTEGER;
+
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    if (isSamePermitRecord(candidate, record)) continue;
+    if (
+      isCandidateExplicitlyCancelled(candidate, dispatchedKeys) ||
+      isRecordCancelled(candidate, undefined, candidates, dispatchedKeys ? { dispatchedKeys } : undefined)
+    ) {
+      continue;
+    }
+
+    if (isCandidateDispatched(candidate)) continue;
+    if (!isCandidateStrictlyEarlierThanRecord(candidate, record)) continue;
+
+    const candWindow = getPermitWindowISORange(candidate);
+    if (!candWindow || !doPermitWindowsOverlap(targetWindow, candWindow)) continue;
+
+    const timeCand = getRealSubmissionTimestampMs(candidate) || Number.MAX_SAFE_INTEGER;
+    const formIdCand = extractRecordNumericFormId(candidate) || Number.MAX_SAFE_INTEGER;
+    if (
+      !earliestUnsent ||
+      timeCand < earliestTime ||
+      (timeCand === earliestTime && formIdCand < earliestFormId)
+    ) {
+      earliestTime = timeCand;
+      earliestFormId = formIdCand;
+      earliestUnsent = candidate;
+    }
+  }
+
+  return earliestUnsent;
+}
+
 export interface CancelledNoEmailResolution {
   reason: "replacement_sent" | "newer_permit_sent";
   relatedPermit: CsvPermitRecord;

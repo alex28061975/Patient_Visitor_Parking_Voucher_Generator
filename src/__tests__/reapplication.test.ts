@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { findOriginalSentPermit, findResolvingSentPermit, getCancelledNoEmailResolution, hasReplacementBeenSent, isSubmittedBeforeReplacementCutoff } from '../utils/csvParser';
+import { findOriginalSentPermit, findEarlierUnsentPermit, findResolvingSentPermit, getCancelledNoEmailResolution, hasReplacementBeenSent, isSubmittedBeforeReplacementCutoff } from '../utils/csvParser';
 import { resolveCancellationDetails, getCancellationEmailContent, getReplacementEmailContent } from '../utils/emailTemplateUtils';
 import type { CsvPermitRecord } from '../utils/csvParser';
 
@@ -4335,6 +4335,334 @@ describe('Re-application and Replacement Flow Tests', () => {
     assert.equal(notices.some(n => n.includes('#3074') || n.includes('3126')), false);
 
     await act(async () => root.unmount());
+    container.remove();
+  });
+
+  it('findEarlierUnsentPermit detects earlier overlapping non-cancelled non-blocked unsent permits and ignores dispatched, cancelled, blocked, or non-overlapping ones', () => {
+    const origUnsent = makePermit({
+      id: '910',
+      formId: '910',
+      vrm: '  ab12 xyz ',
+      validFrom: '11/12/2026',
+      validTo: '17/12/2026',
+      dateRequired: '11/12/2026',
+      dateExpiry: '17/12/2026',
+      startTime: '11/12/2026 09:00:00',
+      status: 'PENDING',
+      isCancelled: false
+    });
+    const dupSameDates = makePermit({
+      id: '911',
+      formId: '911',
+      vrm: 'AB12XYZ',
+      validFrom: '11/12/2026',
+      validTo: '17/12/2026',
+      dateRequired: '11/12/2026',
+      dateExpiry: '17/12/2026',
+      startTime: '11/12/2026 11:00:00',
+      voucherCode: 'CANCELLED',
+      status: 'CANCELLED',
+      isCancelled: true,
+      cancellationReason: 'DUPLICATE_VRM'
+    });
+    const dupExtending = makePermit({
+      id: '912',
+      formId: '912',
+      vrm: 'AB12XYZ',
+      validFrom: '16/12/2026',
+      validTo: '22/12/2026',
+      dateRequired: '16/12/2026',
+      dateExpiry: '22/12/2026',
+      startTime: '16/12/2026 10:00:00',
+      voucherCode: 'CANCELLED',
+      status: 'CANCELLED',
+      isCancelled: true,
+      cancellationReason: 'DUPLICATE_VRM'
+    });
+    const manualCancel = makePermit({
+      id: '913',
+      formId: '913',
+      vrm: 'AB12XYZ',
+      validFrom: '11/12/2026',
+      validTo: '17/12/2026',
+      startTime: '11/12/2026 11:30:00',
+      voucherCode: 'CANCELLED',
+      status: 'CANCELLED',
+      isCancelled: true,
+      cancellationReason: 'MANUAL'
+    });
+
+    // 1. Earlier overlapping unsent permit exists -> returned for both same-dates and extending DUPLICATE_VRM rows
+    assert.deepEqual(findEarlierUnsentPermit(dupSameDates, [origUnsent, dupSameDates], [], []), origUnsent);
+    assert.deepEqual(findEarlierUnsentPermit(dupExtending, [origUnsent, dupExtending], [], []), origUnsent);
+    assert.equal(findEarlierUnsentPermit(manualCancel, [origUnsent, manualCancel], [], []), null, 'MANUAL cancellation must not be blocked');
+
+    // 2. Once earlier permit is dispatched -> returns null
+    assert.equal(findEarlierUnsentPermit(dupSameDates, [origUnsent, dupSameDates], ['910'], []), null);
+    assert.equal(findEarlierUnsentPermit(dupExtending, [origUnsent, dupExtending], ['910'], []), null);
+
+    // 3. Dispatched earlier permit returned via unsentKeys override -> blocked again
+    assert.deepEqual(findEarlierUnsentPermit(dupSameDates, [origUnsent, dupSameDates], ['910'], ['910']), origUnsent);
+
+    // 4. Earlier permit cancelled or blocked -> returns null
+    const earlierCancelled = { ...origUnsent, status: 'CANCELLED', isCancelled: true, cancellationReason: 'MANUAL', voucherCode: 'CANCELLED' };
+    const earlierBlocked = { ...origUnsent, status: 'BLOCKED', voucherCode: 'BLOCKED' };
+    assert.equal(findEarlierUnsentPermit(dupSameDates, [earlierCancelled, dupSameDates], [], []), null);
+    assert.equal(findEarlierUnsentPermit(dupSameDates, [earlierBlocked, dupSameDates], [], []), null);
+
+    // 5. Non-overlapping earlier unsent permit -> returns null
+    const nonOverlapUnsent = { ...origUnsent, validFrom: '01/12/2026', validTo: '07/12/2026', dateRequired: '01/12/2026', dateExpiry: '07/12/2026' };
+    assert.equal(findEarlierUnsentPermit(dupSameDates, [nonOverlapUnsent, dupSameDates], [], []), null);
+  });
+
+  it('enforces send order in DispatchCentre and PermitCard: blocks early cancellation with Send #<id> first + keeps Cancel – no email, unblocks when earlier is sent, and does not block when earlier is cancelled', async () => {
+    const { createRequire } = await import('node:module');
+    const require = createRequire(import.meta.url);
+    const { JSDOM } = require('jsdom');
+    const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
+      url: 'http://localhost/'
+    });
+    const win = dom.window;
+    globalThis.window = win as any;
+    globalThis.document = win.document;
+    Object.defineProperty(globalThis, 'navigator', {
+      value: {
+        ...win.navigator,
+        clipboard: { write: async () => {}, writeText: async () => {} }
+      },
+      configurable: true
+    });
+    globalThis.ClipboardItem = class {
+      constructor(public items: Record<string, Blob>) {}
+    } as any;
+    globalThis.localStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {}, clear: () => {} } as any;
+    globalThis.matchMedia = win.matchMedia || (() => ({ matches: false, media: '', onchange: null, addListener: () => {}, removeListener: () => {}, addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => false }) as any);
+    globalThis.ResizeObserver = win.ResizeObserver || class { observe() {} unobserve() {} disconnect() {} };
+    globalThis.MutationObserver = win.MutationObserver || class { observe() {} disconnect() {} takeRecords() { return []; } };
+    globalThis.MouseEvent = win.MouseEvent;
+    globalThis.KeyboardEvent = win.KeyboardEvent;
+    globalThis.getComputedStyle = win.getComputedStyle;
+    globalThis.requestAnimationFrame = win.requestAnimationFrame || ((cb: FrameRequestCallback) => setTimeout(cb, 0));
+
+    const openedUrls: string[] = [];
+    win.open = (url: string) => {
+      openedUrls.push(String(url));
+      return null;
+    };
+    (globalThis as any).window.open = win.open;
+    const origCreateElement = document.createElement.bind(document);
+    document.createElement = ((tagName: string, options?: any) => {
+      const el = origCreateElement(tagName, options);
+      if (tagName.toLowerCase() === 'canvas') {
+        (el as any).getContext = () => ({
+          fillRect: () => {}, clearRect: () => {}, drawImage: () => {},
+          fillText: () => {}, measureText: () => ({ width: 10 }),
+          save: () => {}, restore: () => {}, translate: () => {}, scale: () => {}
+        });
+        (el as any).toBlob = (cb: any) => cb(new Blob(['png'], { type: 'image/png' }));
+      }
+      if (tagName.toLowerCase() === 'a') {
+        el.click = () => {
+          openedUrls.push(el.getAttribute('href') || '');
+        };
+      }
+      return el;
+    }) as any;
+
+    const React = await import('react');
+    const ReactDOMClient = await import('react-dom/client');
+    const { act } = await import('react');
+    const { DispatchCentre } = await import('../components/DispatchCentre');
+    const { PermitCard } = await import('../components/PermitCard');
+    const { getRecordPrimaryKey, getRecordKeys } = await import('../utils/dispatchUtils');
+
+    const origUnsent = makePermit({
+      id: '950',
+      formId: '950',
+      vrm: 'ORD950A',
+      driverName: 'Order Orig Unsent',
+      email: 'order@example.com',
+      startTime: '14/12/2026 09:00:00',
+      validFrom: '14/12/2026',
+      validTo: '20/12/2026',
+      dateRequired: '14/12/2026',
+      dateExpiry: '20/12/2026',
+      voucherCode: 'VCH_950',
+      status: 'PENDING'
+    });
+    const dupWaiting = makePermit({
+      id: '951',
+      formId: '951',
+      vrm: 'ORD950A',
+      driverName: 'Order Dup Waiting',
+      email: 'order@example.com',
+      startTime: '14/12/2026 10:30:00',
+      validFrom: '14/12/2026',
+      validTo: '20/12/2026',
+      dateRequired: '14/12/2026',
+      dateExpiry: '20/12/2026',
+      voucherCode: 'CANCELLED',
+      status: 'CANCELLED',
+      isCancelled: true,
+      cancellationReason: 'DUPLICATE_VRM'
+    });
+    const earlierCancelledOrig = makePermit({
+      id: '952',
+      formId: '952',
+      vrm: 'ORD952B',
+      driverName: 'Earlier Cancelled Orig',
+      email: 'cancelled-orig@example.com',
+      startTime: '14/12/2026 08:00:00',
+      validFrom: '14/12/2026',
+      validTo: '20/12/2026',
+      dateRequired: '14/12/2026',
+      dateExpiry: '20/12/2026',
+      voucherCode: 'CANCELLED',
+      status: 'CANCELLED',
+      isCancelled: true,
+      cancellationReason: 'MANUAL'
+    });
+    const dupAfterCancelled = makePermit({
+      id: '953',
+      formId: '953',
+      vrm: 'ORD952B',
+      driverName: 'Dup After Cancelled',
+      email: 'cancelled-orig@example.com',
+      startTime: '14/12/2026 10:00:00',
+      validFrom: '14/12/2026',
+      validTo: '20/12/2026',
+      dateRequired: '14/12/2026',
+      dateExpiry: '20/12/2026',
+      voucherCode: 'CANCELLED',
+      status: 'CANCELLED',
+      isCancelled: true,
+      cancellationReason: 'DUPLICATE_VRM'
+    });
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = ReactDOMClient.createRoot(container);
+    const sendCalls: CsvPermitRecord[] = [];
+    const saveCalls: CsvPermitRecord[] = [];
+
+    const renderCentre = async (db: CsvPermitRecord[], dispKeys: string[]) => {
+      await act(async () => {
+        root.render(
+          React.createElement(DispatchCentre, {
+            database: db,
+            vouchersDatabase: [{ code: 'VCH_950', validFrom: '2026-12-14', validTo: '2026-12-20', status: 'active' }] as any,
+            dispatchedKeys: dispKeys,
+            unsentKeys: [],
+            dateRangeFilter: 'all',
+            processingDate: '14/12/2026',
+            onSelectRecord: () => {},
+            onSendRecord: (rec) => { sendCalls.push(rec); },
+            onSaveRecord: async (rec) => { saveCalls.push(rec); }
+          })
+        );
+      });
+    };
+
+    const getRow = (driverName: string) =>
+      Array.from(container.querySelectorAll('tbody tr')).find(tr => tr.textContent?.includes(driverName))!;
+
+    // 1. Earlier permit #950 unsent -> #951 disabled with "Send #950 first" + tooltip; earlier permit #952 cancelled -> #953 NOT blocked ("Send")
+    await renderCentre([origUnsent, dupWaiting, earlierCancelledOrig, dupAfterCancelled], []);
+
+    const dupWaitingRow = getRow('Order Dup Waiting');
+    const dupWaitingBtns = Array.from(dupWaitingRow.querySelectorAll('td')[12].querySelectorAll('button'));
+    const dupMainBtn = dupWaitingBtns[1] as HTMLButtonElement;
+    const dupChevronBtn = dupWaitingBtns[2] as HTMLButtonElement;
+
+    assert.equal(dupMainBtn.disabled, true, 'Duplicate row main action button must be disabled when earlier permit is unsent');
+    assert.equal(dupMainBtn.textContent?.trim(), 'Send #950 first');
+    assert.ok(dupMainBtn.title.includes('#950'), 'Tooltip must explain sending #950 first');
+    assert.equal(dupChevronBtn.disabled, false, 'Chevron must stay enabled so Cancel – no email remains accessible');
+
+    // Dropdown disables "Send cancellation" and keeps "Cancel – no email" enabled & clickable
+    await act(async () => {
+      dupChevronBtn.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+    });
+    const menuItems = Array.from(document.querySelectorAll('[role="menuitem"]')) as HTMLButtonElement[];
+    const sendCancelMenuItem = menuItems.find(el => el.textContent?.trim() === 'Send cancellation');
+    const cancelNoEmailMenuItem = menuItems.find(el => el.textContent?.trim() === 'Cancel – no email');
+    assert.ok(sendCancelMenuItem && sendCancelMenuItem.disabled, 'Send cancellation menuitem must be disabled while earlier permit is unsent');
+    assert.ok(cancelNoEmailMenuItem && !cancelNoEmailMenuItem.disabled, 'Cancel – no email menuitem must remain enabled');
+
+    await act(async () => {
+      cancelNoEmailMenuItem!.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+    });
+    assert.equal(saveCalls.length, 1, 'Cancel – no email must still work on a send-order-blocked duplicate');
+    assert.ok(saveCalls[0].noEmailResolvedAt, 'noEmailResolvedAt must be saved');
+    assert.equal(sendCalls.length, 0, 'Cancel – no email must never trigger email send');
+
+    // Earlier permit cancelled (#952) -> #953 is NOT blocked (shows enabled "Send")
+    const dupAfterCancelledBtn = getRow('Dup After Cancelled').querySelectorAll('td')[12].querySelectorAll('button')[1] as HTMLButtonElement;
+    assert.equal(dupAfterCancelledBtn.disabled, false, 'Cancelled earlier permit must not block later duplicate');
+    assert.equal(dupAfterCancelledBtn.textContent?.trim(), 'Send');
+
+    // 2. After earlier permit #950 is sent -> normal "Send replacement" button appears on #951
+    const origDispatched = { ...origUnsent, status: 'SENT', isDispatched: true };
+    const dispKeysAfterOrigSent = [getRecordPrimaryKey(origDispatched), ...getRecordKeys(origDispatched)].filter(Boolean) as string[];
+    await renderCentre([origDispatched, dupWaiting], dispKeysAfterOrigSent);
+
+    const dupRowAfterOrigSent = getRow('Order Dup Waiting');
+    const unblockedMainBtn = dupRowAfterOrigSent.querySelectorAll('td')[12].querySelectorAll('button')[1] as HTMLButtonElement;
+    assert.equal(unblockedMainBtn.disabled, false);
+    assert.equal(unblockedMainBtn.textContent?.trim(), 'Send replacement');
+
+    await act(async () => root.unmount());
+
+    // 3. PermitCard sendOne, keyboard Enter, and bulkEmail also refuse sending #951 while #950 is unsent and show visible message
+    const cardRoot = ReactDOMClient.createRoot(container);
+    const cardRef: { current: any } = { current: null };
+    const cardDispatchedCalls: string[] = [];
+
+    await act(async () => {
+      cardRoot.render(
+        React.createElement(PermitCard, {
+          ref: cardRef,
+          data: {
+            title: 'Whipps Cross Concession',
+            site: 'Whipps Cross Hospital',
+            name: dupWaiting.driverName!,
+            phone: '',
+            vrm: dupWaiting.vrm,
+            validFrom: '2026-12-14',
+            validTo: '2026-12-20',
+            ward: 'Acorn Ward',
+            email: dupWaiting.email!,
+            voucherCodesText: 'CANCELLED',
+            qrOverride: ''
+          },
+          database: [origUnsent, dupWaiting],
+          vouchersDatabase: [],
+          dispatchedKeys: [],
+          unsentKeys: [],
+          markAsDispatched: (_vrm: any, _email: any, rec: any) => {
+            cardDispatchedCalls.push(String(rec?.formId || rec?.id));
+            return true;
+          }
+        })
+      );
+    });
+
+    let sendRes: any;
+    await act(async () => {
+      sendRes = await cardRef.current.sendOne(dupWaiting);
+    });
+    assert.equal(sendRes, false, 'PermitCard sendOne must refuse early cancellation send');
+    assert.equal(cardDispatchedCalls.length, 0);
+    assert.equal(openedUrls.length, 0);
+    assert.ok(container.textContent?.includes('Send permit #950 first'), 'Visible message must state Send permit #950 first');
+
+    await act(async () => {
+      await cardRef.current.bulkEmail([dupWaiting]);
+    });
+    assert.equal(cardDispatchedCalls.length, 0, 'bulkEmail must skip early duplicate cancellation');
+    assert.equal(openedUrls.length, 0);
+
+    await act(async () => cardRoot.unmount());
     container.remove();
   });
 });
