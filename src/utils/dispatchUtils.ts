@@ -74,6 +74,10 @@ export function getRecordKeys(
     if (str) keys.add(str);
   };
 
+  const hasFormId = record.formId !== undefined && record.formId !== null && String(record.formId).trim() !== "";
+  const hasId = record.id !== undefined && record.id !== null && String(record.id).trim() !== "";
+  const hasIdOrFormId = hasFormId || hasId;
+
   const pk = getRecordPrimaryKey(record);
   if (pk) {
     add(pk);
@@ -104,14 +108,16 @@ export function getRecordKeys(
     }
   }
 
-  // Backwards-compatible fallback hash for existing Supabase dispatch records
-  const vrm = (record.vrm || _vrm || "").toString().trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
-  const email = (record.email || record.driverEmail || "").toString().trim().toLowerCase();
-  const dateRequired = (record.dateRequired || record.validFrom || record.todayDate || _dateRequired || "").toString().trim();
-  const driverName = (record.driverName || record.name || _name || "").toString().trim().toLowerCase();
-  const stableSeed = `${vrm}_${email}_${dateRequired}_${driverName}`;
-  if (stableSeed.replace(/_/g, "").length > 0) {
-    add(`rec_${hashString(stableSeed)}`);
+  // Backwards-compatible fallback hash only for records with no id or formId
+  if (!hasIdOrFormId) {
+    const vrm = (record.vrm || _vrm || "").toString().trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+    const email = (record.email || record.driverEmail || "").toString().trim().toLowerCase();
+    const dateRequired = (record.dateRequired || record.validFrom || record.todayDate || _dateRequired || "").toString().trim();
+    const driverName = (record.driverName || record.name || _name || "").toString().trim().toLowerCase();
+    const stableSeed = `${vrm}_${email}_${dateRequired}_${driverName}`;
+    if (stableSeed.replace(/_/g, "").length > 0) {
+      add(`rec_${hashString(stableSeed)}`);
+    }
   }
 
   return Array.from(keys);
@@ -162,7 +168,7 @@ export function checkIsRecordDispatched(
 ): boolean {
   if (!record) return false;
 
-  const recordKeys = getRecordKeys(record);
+  const recordKeys = getRecordKeys(record, _vrm, _name, _dateRequired);
   if (recordKeys.length === 0) return false;
 
   const dispatchedSet = toFastStringSet(dispatchedKeys);

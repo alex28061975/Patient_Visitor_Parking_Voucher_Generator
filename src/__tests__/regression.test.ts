@@ -2251,6 +2251,62 @@ CON_ERR_2,,`;
     assert.equal(resolveEditRecordStatus(permit, dispatchedKeys, test8UnsentKeysPersisted), 'UNSENT', 'TEST 8: Refreshed app with persisted unsentKeys resolves to UNSENT');
   });
 
+  it('TEST 20: Same driver, plate, and date with distinct formIds do not share rec_ key; records with no id/formId still match rec_ fallback', () => {
+    const permit3130: CsvPermitRecord = {
+      id: '3130',
+      formId: '3130',
+      vrm: 'AB12CDE',
+      email: 'driver@example.com',
+      driverName: 'Jane Driver',
+      dateRequired: '2026-12-16',
+      dateExpiry: '2026-12-22',
+      hospital: 'Whipps Cross Hospital',
+      ward: 'Acorn Ward',
+      status: 'PENDING'
+    };
+
+    const permit3132: CsvPermitRecord = {
+      ...permit3130,
+      id: '3132',
+      formId: '3132'
+    };
+
+    const keys3130 = getRecordKeys(permit3130);
+    const keys3132 = getRecordKeys(permit3132);
+    assert.equal(keys3130.some(k => k.startsWith('rec_')), false, 'permit3130 with formId must not include rec_ hash key');
+    assert.equal(keys3132.some(k => k.startsWith('rec_')), false, 'permit3132 with formId must not include rec_ hash key');
+    assert.deepEqual(keys3130.filter(k => keys3132.includes(k)), [], 'permits with different IDs must share zero dispatch keys');
+
+    // Marking #3130 sent does not make #3132 sent
+    const sentOnly3130 = [getRecordPrimaryKey(permit3130), ...keys3130];
+    assert.equal(checkIsRecordDispatched(permit3130, permit3130.vrm, permit3130.driverName, permit3130.dateRequired, sentOnly3130, []), true);
+    assert.equal(checkIsRecordDispatched(permit3132, permit3132.vrm, permit3132.driverName, permit3132.dateRequired, sentOnly3130, []), false);
+
+    // Unsent on #3130 does not unsend #3132 (even when #3132 is sent)
+    const bothSent = [...keys3130, ...keys3132];
+    const unsentOnly3130 = [getRecordPrimaryKey(permit3130), ...keys3130];
+    assert.equal(checkIsRecordDispatched(permit3130, permit3130.vrm, permit3130.driverName, permit3130.dateRequired, bothSent, unsentOnly3130), false);
+    assert.equal(checkIsRecordDispatched(permit3132, permit3132.vrm, permit3132.driverName, permit3132.dateRequired, bothSent, unsentOnly3130), true);
+
+    // Legacy record with no id and no formId still gets rec_ fallback key and matches via dispatchedKeys / unsentKeys
+    const noIdRecord = {
+      vrm: 'AB12CDE',
+      email: 'driver@example.com',
+      driverName: 'Jane Driver',
+      dateRequired: '2026-12-16',
+      hospital: 'Whipps Cross Hospital',
+      ward: 'Acorn Ward',
+      status: 'PENDING'
+    } as unknown as CsvPermitRecord;
+    const noIdKeys = getRecordKeys(noIdRecord);
+    const recFallbackKey = noIdKeys.find(k => k.startsWith('rec_'));
+    assert.ok(recFallbackKey, 'Record with no id or formId must keep rec_ fallback key');
+    assert.equal(checkIsRecordDispatched(noIdRecord, noIdRecord.vrm, noIdRecord.driverName, noIdRecord.dateRequired, [recFallbackKey], []), true);
+    assert.equal(checkIsRecordDispatched(noIdRecord, noIdRecord.vrm, noIdRecord.driverName, noIdRecord.dateRequired, [recFallbackKey], [recFallbackKey]), false);
+    // And a legacy rec_ key alone does NOT match a record that has an id or formId
+    assert.equal(checkIsRecordDispatched(permit3130, permit3130.vrm, permit3130.driverName, permit3130.dateRequired, [recFallbackKey], []), false);
+  });
+
 });
 
 
