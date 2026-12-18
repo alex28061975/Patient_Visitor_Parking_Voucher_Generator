@@ -4821,7 +4821,8 @@ describe('Re-application and Replacement Flow Tests', () => {
     const lateDupRow = rows.find(tr => tr.textContent?.includes('Late Sent Dup'))!;
     const earlyDupRow = rows.find(tr => tr.textContent?.includes('Early Sent Dup'))!;
 
-    assert.equal(lateDupRow.querySelectorAll('td')[11].textContent?.trim(), 'CANCELLED', '#3132 keeps CANCELLED chip (not REPLACED)');
+    assert.equal(lateDupRow.querySelectorAll('td')[5].textContent?.trim(), '→ #3130', '#3132 shows → #3130 in voucher column');
+    assert.equal(lateDupRow.querySelectorAll('td')[11].textContent?.trim(), 'REPLACED', '#3132 shows REPLACED chip');
     const lateButtons = Array.from(lateDupRow.querySelectorAll('td')[12].querySelectorAll('button'));
     const lateUnsendBtn = lateButtons[1] as HTMLButtonElement;
     const lateChevronBtn = lateButtons[2] as HTMLButtonElement;

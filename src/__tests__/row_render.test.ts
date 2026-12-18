@@ -1150,4 +1150,280 @@ describe('DispatchCentre Row Render & Replacement Lock Test Suite (row_render.te
     container.remove();
   });
 
+  it('Scenario K: original_sent_after_request duplicate renders REPLACED chip, clickable → #<originalId>, and keeps disabled red Unsend button', async () => {
+    setupJsdom();
+    const React = await import('react');
+    const ReactDOMClient = await import('react-dom/client');
+    const { act } = await import('react');
+    const { DispatchCentre } = await import('../components/DispatchCentre');
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = ReactDOMClient.createRoot(container);
+
+    // Original submitted at 19:48 and dispatched at 23:00 (after duplicate was submitted at 22:31)
+    const originalSentLater = {
+      ...permitBase,
+      id: '3130',
+      formId: '3130',
+      vrm: 'LATE313',
+      driverName: 'Original Sent Later Driver',
+      dateRequired: '2026-12-16',
+      validFrom: '2026-12-16',
+      validTo: '2026-12-22',
+      submissionTime: '2026-12-16T19:48:00Z',
+      dispatchedAt: '2026-12-16T23:00:00Z',
+      voucherCode: 'VCH_LATE_3130',
+      status: 'SENT'
+    };
+
+    const duplicateSubmittedEarlier = {
+      ...permitBase,
+      id: '3132',
+      formId: '3132',
+      vrm: 'LATE313',
+      driverName: 'Duplicate Submitted Before Send',
+      dateRequired: '2026-12-16',
+      validFrom: '2026-12-16',
+      validTo: '2026-12-22',
+      submissionTime: '2026-12-16T22:31:00Z',
+      isCancelled: true,
+      cancellationReason: 'DUPLICATE_VRM' as const,
+      status: 'CANCELLED'
+    };
+
+    const sentKeys = [
+      getRecordPrimaryKey(originalSentLater),
+      ...getRecordKeys(originalSentLater)
+    ].filter(Boolean) as string[];
+
+    let filterSeq = 0;
+    const renderWithFilter = async (statusFilter: 'ALL' | 'REPLACED' | 'CANCELLED') => {
+      filterSeq += 1;
+      await act(async () => {
+        root.render(
+          React.createElement(DispatchCentre, {
+            database: [originalSentLater, duplicateSubmittedEarlier],
+            vouchersDatabase: [],
+            dispatchedKeys: sentKeys,
+            unsentKeys: [],
+            dateRangeFilter: 'all',
+            processingDate: '2026-12-16',
+            requestedStatusFilter: { status: statusFilter, seq: filterSeq },
+            onSelectRecord: () => {},
+            onSendRecord: () => {},
+            onResendRecord: () => {},
+            onUnsendRecord: () => {}
+          })
+        );
+      });
+    };
+
+    try {
+      await renderWithFilter('ALL');
+
+      const findDupRow = () =>
+        Array.from(container.querySelectorAll('tbody tr')).find(tr => tr.textContent?.includes('Duplicate Submitted Before Send'));
+
+      const dupRow = findDupRow();
+      assert.ok(dupRow, 'Duplicate row must render in ALL view');
+
+      const voucherCell = dupRow.querySelectorAll('td')[5];
+      const arrowBtn = voucherCell.querySelector('[role="button"]') as HTMLElement;
+      assert.ok(arrowBtn, 'Voucher cell must render clickable arrow link');
+      assert.equal(arrowBtn.textContent?.trim(), '→ #3130');
+
+      const statusCell = dupRow.querySelectorAll('td')[11];
+      assert.equal(statusCell.textContent?.trim(), 'REPLACED');
+
+      const actionButtons = Array.from(dupRow.querySelectorAll('td')[12].querySelectorAll('button'));
+      const unsendBtn = actionButtons[1] as HTMLButtonElement;
+      const chevronBtn = actionButtons[2] as HTMLButtonElement;
+      assert.equal(unsendBtn.textContent?.trim(), 'Unsend');
+      assert.equal(unsendBtn.disabled, true);
+      assert.equal(unsendBtn.title, 'Original #3130 was sent after this request, so no email is needed');
+      assert.ok(unsendBtn.className.includes('bg-[#dc2626]'), 'Keeps solid red Unsend button');
+      assert.equal(chevronBtn.disabled, true);
+
+      // Appears under REPLACED filter, excluded from CANCELLED filter
+      await renderWithFilter('REPLACED');
+      assert.ok(findDupRow(), 'original_sent_after_request row must appear under REPLACED filter');
+
+      await renderWithFilter('CANCELLED');
+      assert.equal(findDupRow(), undefined, 'original_sent_after_request row must be excluded from CANCELLED filter');
+
+      // Clicking "→ #3130" filters search input by VRM
+      await renderWithFilter('ALL');
+      const arrowInAll = findDupRow()!.querySelectorAll('td')[5].querySelector('[role="button"]') as HTMLElement;
+      await act(async () => {
+        arrowInAll.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+      });
+      const searchInput = container.querySelector('input[placeholder*="Search"]') as HTMLInputElement | null;
+      assert.equal(searchInput?.value, 'LATE313', 'Clicking → #3130 must populate search filter with VRM');
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
+  it('Scenario L: Repeat User Details popup lists all user permits newest Valid From first with table-matching dates/statuses and scrollable w-72 layout', async () => {
+    setupJsdom();
+    const React = await import('react');
+    const ReactDOMClient = await import('react-dom/client');
+    const { act } = await import('react');
+    const { DispatchCentre } = await import('../components/DispatchCentre');
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = ReactDOMClient.createRoot(container);
+
+    const repeatEmail = 'repeat.driver@example.com';
+
+    const oldestSent = {
+      ...permitBase,
+      id: '4001',
+      formId: '4001',
+      vrm: 'RPT401A',
+      driverName: 'Repeat User Test',
+      email: repeatEmail,
+      dateRequired: '2026-11-01',
+      validFrom: '2026-11-01',
+      validTo: '2026-11-07',
+      submissionTime: '2026-11-01T08:00:00Z',
+      dispatchedAt: '2026-11-01T09:00:00Z',
+      voucherCode: 'VCH_4001',
+      status: 'SENT'
+    };
+
+    const middleSent = {
+      ...permitBase,
+      id: '4002',
+      formId: '4002',
+      vrm: 'RPT402B',
+      driverName: 'Repeat User Test',
+      email: repeatEmail,
+      dateRequired: '2026-12-01',
+      validFrom: '2026-12-01',
+      validTo: '2026-12-07',
+      submissionTime: '2026-12-01T08:00:00Z',
+      dispatchedAt: '2026-12-01T09:00:00Z',
+      voucherCode: 'VCH_4002',
+      status: 'SENT'
+    };
+
+    const middleDupReplaced = {
+      ...permitBase,
+      id: '4003',
+      formId: '4003',
+      vrm: 'RPT402B',
+      driverName: 'Repeat User Test',
+      email: repeatEmail,
+      dateRequired: '2026-12-01',
+      validFrom: '2026-12-01',
+      validTo: '2026-12-07',
+      submissionTime: '2026-12-01T10:00:00Z',
+      isCancelled: true,
+      cancellationReason: 'DUPLICATE_VRM' as const,
+      noEmailResolvedAt: '2026-12-01T10:05:00Z',
+      status: 'CANCELLED'
+    };
+
+    const newerCancelled = {
+      ...permitBase,
+      id: '4004',
+      formId: '4004',
+      vrm: 'RPT404C',
+      driverName: 'Repeat User Test',
+      email: repeatEmail,
+      dateRequired: '2026-12-10',
+      validFrom: '2026-12-10',
+      validTo: '2026-12-16',
+      submissionTime: '2026-12-10T08:00:00Z',
+      isCancelled: true,
+      cancellationReason: 'MANUAL' as const,
+      status: 'CANCELLED'
+    };
+
+    const newestPending = {
+      ...permitBase,
+      id: '4005',
+      formId: '4005',
+      vrm: 'RPT405D',
+      driverName: 'Repeat User Test',
+      email: repeatEmail,
+      dateRequired: '2026-12-18',
+      validFrom: '2026-12-18',
+      validTo: '2026-12-24',
+      submissionTime: '2026-12-18T08:00:00Z',
+      status: 'PENDING'
+    };
+
+    const sentKeys = [
+      oldestSent,
+      middleSent
+    ].map(rec => getRecordPrimaryKey(rec)).filter(Boolean) as string[];
+
+    try {
+      await act(async () => {
+        root.render(
+          React.createElement(DispatchCentre, {
+            database: [oldestSent, middleSent, middleDupReplaced, newerCancelled, newestPending],
+            vouchersDatabase: [],
+            dispatchedKeys: sentKeys,
+            unsentKeys: [],
+            dateRangeFilter: 'all',
+            processingDate: '2026-12-18',
+            onSelectRecord: () => {},
+            onSendRecord: () => {},
+            onResendRecord: () => {},
+            onUnsendRecord: () => {}
+          })
+        );
+      });
+
+      const firstRepeatBtn = container.querySelector('button[title^="Repeat User:"]') as HTMLButtonElement | null;
+      assert.ok(firstRepeatBtn, 'Repeat user trigger button must exist');
+      assert.ok(firstRepeatBtn.textContent?.includes('×5'), 'Repeat user trigger must show ×5');
+
+      await act(async () => {
+        firstRepeatBtn.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+      });
+
+      const closeBtn = document.body.querySelector('button[aria-label="Close repeat user details"]') as HTMLButtonElement | null;
+      assert.ok(closeBtn, 'Close repeat user details button must exist');
+      const popup = closeBtn.closest('div.fixed') as HTMLElement | null;
+      assert.ok(popup, 'Repeat User Details popup portal must render');
+      assert.ok(popup.className.includes('w-72'), 'Popup width must be widened to w-72');
+      assert.ok(popup.textContent?.includes('Repeat User Details'));
+      assert.ok(popup.textContent?.includes('Repeat User Test'));
+      assert.ok(popup.textContent?.includes(repeatEmail));
+      assert.ok(popup.textContent?.includes('Total concessions submitted'));
+      assert.equal(popup.textContent?.includes('First submission'), false, 'First submission row must be removed');
+      assert.equal(popup.textContent?.includes('Latest submission'), false, 'Latest submission row must be removed');
+
+      const scrollList = popup.querySelector('.max-h-60.overflow-y-auto') as HTMLElement | null;
+      assert.ok(scrollList, 'Permit list must have max-h-60 overflow-y-auto');
+
+      const items = Array.from(scrollList.children) as HTMLElement[];
+      assert.equal(items.length, 5, 'Must list all 5 permits for the user');
+
+      const texts = items.map(el => el.textContent?.replace(/\s+/g, ' ').trim() || '');
+      assert.equal(texts[0], '#4005 18/12/2026 → 24/12/2026PENDING');
+      assert.equal(texts[1], '#4004 10/12/2026 → 16/12/2026CANCELLED');
+      assert.equal(texts[2], '#4003 01/12/2026 → 07/12/2026REPLACED');
+      assert.equal(texts[3], '#4002 01/12/2026 → 07/12/2026SENT');
+      assert.equal(texts[4], '#4001 01/11/2026 → 07/11/2026SENT');
+
+      await act(async () => {
+        closeBtn.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+      });
+      assert.equal(document.body.querySelector('button[aria-label="Close repeat user details"]'), null, 'Close button must close the popup');
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
 });
+
+

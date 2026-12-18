@@ -1345,7 +1345,7 @@ function DispatchCentreComponent({
       true,
       emailTracking
     );
-    return noEmailResolution?.reason === "replacement_sent";
+    return noEmailResolution?.reason === "replacement_sent" || noEmailResolution?.reason === "original_sent_after_request";
   }, [getStatusStr, customIsDispatchedLookup, getNoEmailReplacedOriginalPermit, vrmIndexMap, dispatchedKeysSet, unsentKeysSet, emailTracking]);
 
   const rowVoucherStatsCache = useMemo(() => {
@@ -1483,6 +1483,7 @@ function DispatchCentreComponent({
       count: number;
       firstSubmissionMs: number;
       latestSubmissionMs: number;
+      records: CsvPermitRecord[];
     };
 
     const userSubmissionsMap = new Map<string, UserSubmissionEntry>();
@@ -1517,6 +1518,7 @@ function DispatchCentreComponent({
       const existing = userSubmissionsMap.get(identifier);
       if (existing) {
         existing.count += 1;
+        existing.records.push(record);
         if (!existing.displayName && displayNameRaw) existing.displayName = toTitleCase(displayNameRaw);
         if (submittedMs > 0) {
           if (existing.firstSubmissionMs === 0 || submittedMs < existing.firstSubmissionMs) existing.firstSubmissionMs = submittedMs;
@@ -1529,7 +1531,8 @@ function DispatchCentreComponent({
           email,
           count: 1,
           firstSubmissionMs: submittedMs > 0 ? submittedMs : 0,
-          latestSubmissionMs: submittedMs > 0 ? submittedMs : 0
+          latestSubmissionMs: submittedMs > 0 ? submittedMs : 0,
+          records: [record]
         });
       }
 
@@ -2981,7 +2984,7 @@ function DispatchCentreComponent({
                           role="button"
                           tabIndex={0}
                           title={
-                            isManualNoEmailReplaced
+                            isManualNoEmailReplaced || noEmailResolution?.reason === "original_sent_after_request"
                               ? `Cancelled as a duplicate. No email sent; original #${replacedOriginalId} already sent. Click to show all permits for ${replacedRowVrm}.`
                               : `Replacement sent on #${replacedOriginalId}. Click to show all permits for ${replacedRowVrm}.`
                           }
@@ -3088,7 +3091,7 @@ function DispatchCentreComponent({
                       ) : isReplacedReapplicationRow ? (
                         <span
                           title={
-                            isManualNoEmailReplaced
+                            isManualNoEmailReplaced || noEmailResolution?.reason === "original_sent_after_request"
                               ? `Cancelled as a duplicate. No email sent; original #${replacedOriginalId} already sent.`
                               : `Cancelled as a duplicate. Replacement sent on #${replacedOriginalId}.`
                           }
@@ -3401,8 +3404,6 @@ function DispatchCentreComponent({
 
                         const popoverKey = `repeat_user_${rowKey}`;
                         const isPopoverOpen = activeUserPopoverKey === popoverKey;
-                        const firstSubStr = userEntry.firstSubmissionMs > 0 ? new Date(userEntry.firstSubmissionMs).toLocaleDateString("en-GB") : "-";
-                        const latestSubStr = userEntry.latestSubmissionMs > 0 ? new Date(userEntry.latestSubmissionMs).toLocaleDateString("en-GB") : "-";
 
                         return (
                           <div className="relative inline-block" onClick={e => e.stopPropagation()}>
@@ -3427,58 +3428,103 @@ function DispatchCentreComponent({
                               <span>×{userEntry.count}</span>
                             </button>
 
-                            {isPopoverOpen && popoverAnchorRect && createPortal(
-                              <div
-                                ref={popoverRef}
-                                className="fixed z-[99999] w-56 bg-white dark:bg-[#071b30] border border-slate-200 dark:border-[#1e436c] rounded-lg shadow-xl p-3 text-left font-normal"
-                                style={{
-                                  ...(popoverAnchorRect.top < 220 ? {
-                                    top: `${popoverAnchorRect.bottom + 6}px`,
-                                  } : {
-                                    bottom: `${window.innerHeight - popoverAnchorRect.top + 6}px`,
-                                  }),
-                                  right: `${Math.max(12, window.innerWidth - popoverAnchorRect.right)}px`
-                                }}
-                                onClick={e => e.stopPropagation()}
-                              >
-                                <div className="flex items-center justify-between pb-2 mb-2 border-b border-slate-100 dark:border-[#132A4A]">
-                                  <span className="font-semibold text-slate-900 dark:text-white text-[10px]">Repeat User Details</span>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setActiveUserPopoverKey(null);
-                                      setPopoverAnchorRect(null);
-                                    }}
-                                    className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 p-0.5 cursor-pointer"
-                                    aria-label="Close repeat user details"
-                                  >
-                                    <X className="w-3.5 h-3.5" />
-                                  </button>
-                                </div>
+                            {isPopoverOpen && popoverAnchorRect && (() => {
+                              const sortedUserPermits = [...userEntry.records].sort((a, b) => {
+                                const fromA = parseDateToISO(a?.dateRequired || a?.validFrom) || "";
+                                const fromB = parseDateToISO(b?.dateRequired || b?.validFrom) || "";
+                                if (fromB !== fromA) return fromB.localeCompare(fromA);
+                                return getNumericFormId(b) - getNumericFormId(a);
+                              });
 
-                                <div className="font-semibold text-slate-900 dark:text-white text-[11px] truncate">{userEntry.displayName}</div>
-                                {userEntry.email && (
-                                  <div className="text-[9px] text-slate-500 dark:text-slate-400 font-mono truncate mt-0.5 mb-2.5">{userEntry.email}</div>
-                                )}
-
-                                <div className="rounded-md bg-slate-50 dark:bg-[#041222] border border-slate-100 dark:border-[#132A4A] p-2 mb-2.5">
-                                  <div className="text-[9px] text-slate-500 dark:text-slate-400">Total concessions submitted</div>
-                                  <div className="text-right text-lg leading-none font-bold text-blue-600 dark:text-blue-400 font-mono mt-1">{userEntry.count}</div>
-                                </div>
-
-                                <div className="space-y-1.5 text-[9px] text-slate-600 dark:text-slate-300">
-                                  <div className="flex justify-between gap-3">
-                                    <span>First submission</span>
-                                    <span className="font-mono text-slate-900 dark:text-white">{firstSubStr}</span>
+                              return createPortal(
+                                <div
+                                  ref={popoverRef}
+                                  className="fixed z-[99999] w-72 bg-white dark:bg-[#071b30] border border-slate-200 dark:border-[#1e436c] rounded-lg shadow-xl p-3 text-left font-normal"
+                                  style={{
+                                    ...(popoverAnchorRect.top < 220 ? {
+                                      top: `${popoverAnchorRect.bottom + 6}px`,
+                                    } : {
+                                      bottom: `${window.innerHeight - popoverAnchorRect.top + 6}px`,
+                                    }),
+                                    right: `${Math.max(12, window.innerWidth - popoverAnchorRect.right)}px`
+                                  }}
+                                  onClick={e => e.stopPropagation()}
+                                >
+                                  <div className="flex items-center justify-between pb-2 mb-2 border-b border-slate-100 dark:border-[#132A4A]">
+                                    <span className="font-semibold text-slate-900 dark:text-white text-[10px]">Repeat User Details</span>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setActiveUserPopoverKey(null);
+                                        setPopoverAnchorRect(null);
+                                      }}
+                                      className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 p-0.5 cursor-pointer"
+                                      aria-label="Close repeat user details"
+                                    >
+                                      <X className="w-3.5 h-3.5" />
+                                    </button>
                                   </div>
-                                  <div className="flex justify-between gap-3">
-                                    <span>Latest submission</span>
-                                    <span className="font-mono text-slate-900 dark:text-white">{latestSubStr}</span>
+
+                                  <div className="font-semibold text-slate-900 dark:text-white text-[11px] truncate">{userEntry.displayName}</div>
+                                  {userEntry.email && (
+                                    <div className="text-[9px] text-slate-500 dark:text-slate-400 font-mono truncate mt-0.5 mb-2.5">{userEntry.email}</div>
+                                  )}
+
+                                  <div className="rounded-md bg-slate-50 dark:bg-[#041222] border border-slate-100 dark:border-[#132A4A] p-2 mb-2.5">
+                                    <div className="text-[9px] text-slate-500 dark:text-slate-400">Total concessions submitted</div>
+                                    <div className="text-right text-lg leading-none font-bold text-blue-600 dark:text-blue-400 font-mono mt-1">{userEntry.count}</div>
                                   </div>
-                                </div>
-                              </div>,
-                              document.body
-                            )}
+
+                                  <div className="max-h-60 overflow-y-auto space-y-1 pr-0.5">
+                                    {sortedUserPermits.map((item, itemIdx) => {
+                                      const itemFormId = (() => {
+                                        if (item?.formId !== undefined && item?.formId !== null) {
+                                          const s = String(item.formId).trim();
+                                          if (s && s !== "-" && !s.startsWith("row-")) return s;
+                                        }
+                                        if (item?.id !== undefined && item?.id !== null) {
+                                          const s = String(item.id).trim();
+                                          if (s && s !== "-" && !s.startsWith("row-")) return s;
+                                        }
+                                        return "-";
+                                      })();
+                                      const itemIso = parseDateToISO(item?.dateRequired || item?.validFrom);
+                                      const itemExpIso = itemIso ? addDays(itemIso, 6) : "";
+                                      const itemFromText = formatDate(item?.dateRequired || item?.validFrom);
+                                      const itemToText = formatDate(item?.validTo || item?.dateExpiry || itemExpIso);
+                                      const itemStatus = isReplacedRow(item) ? "REPLACED" : getStatusStr(item);
+                                      const itemStatusClass =
+                                        itemStatus === "SENT"
+                                          ? "border-emerald-300 dark:border-[#32D74B]/40 bg-emerald-50 dark:bg-[#32D74B]/15 text-emerald-700 dark:text-[#32D74B]"
+                                          : itemStatus === "REPLACED"
+                                            ? "border-amber-300 dark:border-amber-700/60 bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300"
+                                            : itemStatus === "CANCELLED"
+                                              ? "border-red-300 dark:border-red-800/60 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-400"
+                                              : itemStatus === "BLOCKED"
+                                                ? "border-rose-300 dark:border-rose-800/60 bg-rose-50 dark:bg-rose-950/30 text-rose-700 dark:text-rose-300"
+                                                : itemStatus === "REPLACEMENT"
+                                                  ? "border-amber-300 dark:border-amber-500/30 bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-400"
+                                                  : "border-amber-300 dark:border-[#FF9F0A]/40 bg-amber-50 dark:bg-[#FF9F0A]/15 text-amber-700 dark:text-[#FF9F0A]";
+
+                                      return (
+                                        <div
+                                          key={`${itemFormId}_${itemIdx}`}
+                                          className="flex items-center justify-between gap-2 text-[10px] leading-tight py-1 px-1.5 rounded bg-slate-50/70 dark:bg-[#041222]/80 border border-slate-100 dark:border-[#132A4A]/70 whitespace-nowrap"
+                                        >
+                                          <span className="font-mono text-slate-700 dark:text-slate-200 truncate">
+                                            {`#${itemFormId}  ${itemFromText} → ${itemToText}`}
+                                          </span>
+                                          <span className={`px-1.5 py-0.5 rounded border font-bold text-[8px] tracking-wider uppercase shrink-0 ${itemStatusClass}`}>
+                                            {itemStatus}
+                                          </span>
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                </div>,
+                                document.body
+                              );
+                            })()}
                           </div>
                         );
                       })()}
