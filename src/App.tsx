@@ -629,6 +629,111 @@ export const getPreservedVoucher = (r: CsvPermitRecord): string | undefined => {
   return undefined;
 };
 
+const mergePreservingExistingPermitFields = (
+  existing: CsvPermitRecord,
+  item: CsvPermitRecord
+): CsvPermitRecord => {
+  const merged: CsvPermitRecord = { ...item };
+  for (const [field, value] of Object.entries(existing)) {
+    if (value !== undefined) {
+      (merged as unknown as Record<string, unknown>)[field] = value;
+    }
+  }
+  // Keep alias fields aligned with existing authoritative fields (e.g. when hydrated from Supabase)
+  if (existing.driverName !== undefined && existing.name === undefined) merged.name = existing.driverName;
+  if (existing.hospital !== undefined && existing.site === undefined) merged.site = existing.hospital;
+  if (existing.email !== undefined && existing.driverEmail === undefined) merged.driverEmail = existing.email;
+  if (existing.dateRequired !== undefined && existing.validFrom === undefined) merged.validFrom = existing.dateRequired;
+  if (existing.dateExpiry !== undefined && existing.validTo === undefined) merged.validTo = existing.dateExpiry;
+  return merged;
+};
+
+export const reconcileImportedPermits = (
+  existingDb: CsvPermitRecord[],
+  incomingDb: CsvPermitRecord[],
+  options?: { overwriteManualEdits?: boolean }
+): CsvPermitRecord[] => {
+  const incoming = Array.isArray(incomingDb) ? incomingDb : [];
+  const overwriteManualEdits = options?.overwriteManualEdits === true;
+
+  const mergedByKey = new Map<string, CsvPermitRecord>();
+  const unkeyed: CsvPermitRecord[] = [];
+
+  (existingDb || []).forEach(existing => {
+    const key = getNormalizedPermitKey(existing);
+    if (key) mergedByKey.set(key, { ...existing });
+    else unkeyed.push({ ...existing });
+  });
+
+  incoming.forEach(item => {
+    const key = getNormalizedPermitKey(item);
+    if (!key) {
+      unkeyed.push({ ...item });
+      return;
+    }
+
+    const existing = mergedByKey.get(key);
+    const existingCancelled = existing?.isCancelled === true ||
+      String(existing?.status || "").trim().toUpperCase() === "CANCELLED";
+    const incomingCancelled = item?.isCancelled === true ||
+      String(item?.status || "").trim().toUpperCase() === "CANCELLED";
+
+    // Preserve any existing valid voucher code so an Excel upload does not wipe it out
+    const preservedVoucher = existing ? getPreservedVoucher(existing) : undefined;
+    const originalVoucherCode = existing?.originalVoucherCode || preservedVoucher;
+
+    if (!existing) {
+      mergedByKey.set(key, { ...item });
+    } else if (existingCancelled && !incomingCancelled) {
+      // A genuinely cancelled record (MANUAL, BLOCKLIST, EXPIRED, FUTURE) must NEVER be automatically restored!
+      const isGenuinelyCancelled =
+        existing.cancellationReason === "MANUAL" ||
+        existing.cancellationReason === "BLOCKLIST" ||
+        existing.cancellationReason === "EXPIRED" ||
+        existing.cancellationReason === "FUTURE" ||
+        isVrmSilentBlockedSync(existing.vrm);
+
+      if (isGenuinelyCancelled) {
+        mergedByKey.set(key, {
+          ...(overwriteManualEdits ? { ...existing, ...item } : mergePreservingExistingPermitFields(existing, item)),
+          isCancelled: true,
+          status: existing.status || "CANCELLED",
+          voucherCode: existing.voucherCode || "CANCELLED",
+          originalVoucherCode,
+          cancellationReason: existing.cancellationReason
+        });
+      } else {
+        // Restore duplicate/unprovenanced cancellation for re-evaluation, while STILL preserving existing
+        // manually edited permit fields (e.g. corrected VRM) unless overwriteManualEdits is explicitly true.
+        mergedByKey.set(key, {
+          ...(overwriteManualEdits ? { ...existing, ...item } : mergePreservingExistingPermitFields(existing, item)),
+          voucherCode: preservedVoucher || item.voucherCode,
+          originalVoucherCode,
+          status: "ACTIVE",
+          isCancelled: false,
+          cancellationReason: undefined
+        });
+      }
+    } else if (overwriteManualEdits) {
+      mergedByKey.set(key, {
+        ...existing,
+        ...item,
+        voucherCode: preservedVoucher || item.voucherCode,
+        originalVoucherCode
+      });
+    } else {
+      // Retain existing edited version while merging any new fields from item
+      mergedByKey.set(key, {
+        ...mergePreservingExistingPermitFields(existing, item),
+        voucherCode: preservedVoucher || existing.voucherCode || item.voucherCode,
+        originalVoucherCode
+      });
+    }
+  });
+
+  return [...Array.from(mergedByKey.values()), ...unkeyed];
+};
+
 // ⭐ Auto-Cancel Duplicates - GROUP BY VRM ONLY, earliest submission timestamp wins
 export const autoCancelDuplicates = (records: CsvPermitRecord[], options?: BackdateCheckOptions): CsvPermitRecord[] => {
   if (!records || records.length === 0) return records;
@@ -2649,6 +2754,10 @@ export default function App() {
                 ? localMatch.noEmailResolvedAt
                 : dbRec.noEmailResolvedAt;
               const preservedDispatchedAt = dbRec.dispatchedAt || localMatch?.dispatchedAt;
+              const preservedManualEditedAt = localMatch?.manualEditedAt || dbRec.manualEditedAt;
+              const preservedEditedFields = (localMatch?.editedFields?.length || dbRec.editedFields?.length)
+                ? Array.from(new Set([...(dbRec.editedFields || []), ...(localMatch?.editedFields || [])]))
+                : undefined;
               const localRepClean = cleanVoucherCodeValue(String(localMatch?.replacementCode || "")).toUpperCase();
               const dbVoucherClean = cleanVoucherCodeValue(String(dbRec.voucherCode || "")).toUpperCase();
               const dbRepClean = cleanVoucherCodeValue(String(dbRec.replacementCode || "")).toUpperCase();
@@ -2678,6 +2787,8 @@ export default function App() {
                   replacementSentAt: resolvedReplacementSentAt,
                   noEmailResolvedAt: resolvedNoEmailResolvedAt,
                   dispatchedAt: preservedDispatchedAt,
+                  ...(preservedManualEditedAt ? { manualEditedAt: preservedManualEditedAt } : {}),
+                  ...(preservedEditedFields ? { editedFields: preservedEditedFields } : {}),
                   isResend: true,
                   emailType: "RESEND_CONCESSION",
                   emailTemplate: "replacement"
@@ -2687,7 +2798,9 @@ export default function App() {
                   ...dbRec,
                   ...(resolvedReplacementSentAt ? { replacementSentAt: resolvedReplacementSentAt } : {}),
                   ...(resolvedNoEmailResolvedAt ? { noEmailResolvedAt: resolvedNoEmailResolvedAt } : { noEmailResolvedAt: undefined }),
-                  ...(preservedDispatchedAt ? { dispatchedAt: preservedDispatchedAt } : {})
+                  ...(preservedDispatchedAt ? { dispatchedAt: preservedDispatchedAt } : {}),
+                  ...(preservedManualEditedAt ? { manualEditedAt: preservedManualEditedAt } : {}),
+                  ...(preservedEditedFields ? { editedFields: preservedEditedFields } : {})
                 });
               }
             }
@@ -4075,97 +4188,12 @@ export default function App() {
   // ⭐ FIXED: reconcile incoming Excel records with the existing database BEFORE duplicate cancellation.
   // This is important when an older record was previously marked CANCELLED but a fresh Excel
   // import contains the same record in its original/active form. The earliest request must win.
-  const handleDatabaseChange = useCallback(async (incomingDb: CsvPermitRecord[]) => {
+  const handleDatabaseChange = useCallback(async (incomingDb: CsvPermitRecord[], options?: { overwriteManualEdits?: boolean }) => {
     safeLocalStorage.removeItem("concessions_unsent_keys");
     clearDuplicateCheckCache();
 
     const incoming = Array.isArray(incomingDb) ? incomingDb : [];
-
-    const getKey = (record: CsvPermitRecord): string => {
-      const formId = record?.formId !== undefined && record?.formId !== null && record?.formId !== ""
-        ? String(record.formId).trim()
-        : "";
-      const id = record?.id !== undefined && record?.id !== null && record?.id !== ""
-        ? String(record.id).trim()
-        : "";
-      return formId || id;
-    };
-
-    // Merge by ID/formId. A fresh incoming active record replaces an existing CANCELLED copy;
-    // otherwise preserve the existing edited record exactly as before.
-    const mergedByKey = new Map<string, CsvPermitRecord>();
-    const unkeyed: CsvPermitRecord[] = [];
-
-    (databaseRef.current || []).forEach(existing => {
-      const key = getKey(existing);
-      if (key) mergedByKey.set(key, { ...existing });
-      else unkeyed.push({ ...existing });
-    });
-
-    incoming.forEach(item => {
-      const key = getKey(item);
-      if (!key) {
-        unkeyed.push({ ...item });
-        return;
-      }
-
-      const existing = mergedByKey.get(key);
-      const existingCancelled = existing?.isCancelled === true ||
-        String(existing?.status || "").trim().toUpperCase() === "CANCELLED";
-      const incomingCancelled = item?.isCancelled === true ||
-        String(item?.status || "").trim().toUpperCase() === "CANCELLED";
-
-      // Preserve any existing valid voucher code so an Excel upload does not wipe it out
-      const preservedVoucher = existing ? getPreservedVoucher(existing) : undefined;
-      const originalVoucherCode = existing?.originalVoucherCode || preservedVoucher;
-
-      if (!existing) {
-        mergedByKey.set(key, { ...item });
-      } else if (existingCancelled && !incomingCancelled) {
-        // If the existing copy is cancelled but the source Excel row is active:
-        // A genuinely cancelled record (MANUAL, BLOCKLIST, EXPIRED, FUTURE) must NEVER be automatically restored!
-        const isGenuinelyCancelled =
-          existing.cancellationReason === "MANUAL" ||
-          existing.cancellationReason === "BLOCKLIST" ||
-          existing.cancellationReason === "EXPIRED" ||
-          existing.cancellationReason === "FUTURE" ||
-          isVrmSilentBlockedSync(existing.vrm);
-
-        if (isGenuinelyCancelled) {
-          mergedByKey.set(key, {
-            ...item,
-            ...existing,
-            isCancelled: true,
-            status: existing.status || "CANCELLED",
-            voucherCode: existing.voucherCode || "CANCELLED",
-            originalVoucherCode,
-            cancellationReason: existing.cancellationReason
-          });
-        } else {
-          // If the cancellation was caused by duplicate processing (or unprovenanced legacy), restore the
-          // source row while preserving any genuine voucher code, and let autoCancelDuplicates evaluate winners.
-          mergedByKey.set(key, {
-            ...existing,
-            ...item,
-            voucherCode: preservedVoucher || item.voucherCode,
-            originalVoucherCode,
-            status: "ACTIVE",
-            isCancelled: false,
-            cancellationReason: undefined
-          });
-        }
-      } else {
-        // Retain existing edited version while merging any new fields from item
-        mergedByKey.set(key, {
-          ...item,
-          ...existing,
-          voucherCode: preservedVoucher || existing.voucherCode || item.voucherCode,
-          originalVoucherCode,
-        });
-      }
-    });
-
-    const reconciled = [...Array.from(mergedByKey.values()), ...unkeyed];
+    const reconciled = reconcileImportedPermits(databaseRef.current || [], incoming, options);
 
     // ⭐ CRITICAL: run duplicate cancellation across the FULL reconciled database, not just
     // the newly uploaded rows. This catches cases where an older request was already stored
@@ -4187,6 +4215,7 @@ export default function App() {
 
     const sorted = sortRecordsByFormIdDesc(processedRecords);
 
+    databaseRef.current = sorted;
     setDatabase(sorted);
     setTotalRecordsCount(prev => Math.max(prev, sorted.length));
 

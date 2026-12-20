@@ -247,6 +247,8 @@ export interface CsvPermitRecord {
   preCancelVoucherCode?: string;
   replacementCount?: number;
   cancellationReason?: "DUPLICATE_VRM" | "BLOCKLIST" | "EXPIRED" | "MANUAL" | string;
+  manualEditedAt?: string;
+  editedFields?: string[];
 }
 
 export function getNumericFormId(record?: any): number {

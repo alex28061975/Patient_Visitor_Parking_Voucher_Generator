@@ -410,6 +410,32 @@ function EditRecordModalComponent({
       }
     }
 
+    const changedFields: string[] = [];
+    const normStr = (val?: string | number | null) => String(val ?? "").trim();
+    const normUpper = (val?: string | number | null) => normStr(val).toUpperCase();
+    const normLower = (val?: string | number | null) => normStr(val).toLowerCase();
+    const finalDateExpiry = formDateExpiry || (formDateRequired ? addDays(formDateRequired, 6) : "");
+    const finalStatus = isCancelledFinal ? "CANCELLED" : formStatus;
+
+    if (normUpper(record.vrm) !== trimmedVrm) changedFields.push("vrm");
+    if (normStr(record.driverName || record.name) !== formDriverName.trim()) changedFields.push("driverName");
+    if (normStr(record.phone) !== formPhone.trim()) changedFields.push("phone");
+    if (normLower(record.email || record.driverEmail) !== formEmail.trim().toLowerCase()) changedFields.push("email");
+    if (normStr(record.hospital || record.site) !== formHospital.trim()) changedFields.push("hospital");
+    if (normStr(record.ward) !== formWard.trim()) changedFields.push("ward");
+    if (parseDateToISO(origDateReq) !== parseDateToISO(formDateRequired)) changedFields.push("dateRequired");
+    if (parseDateToISO(origDateExp) !== parseDateToISO(finalDateExpiry)) changedFields.push("dateExpiry");
+    if (normUpper(origCode) !== normUpper(finalVoucher)) changedFields.push("voucherCode");
+    if (normUpper(record.status) !== normUpper(finalStatus)) changedFields.push("status");
+    if (normUpper(record.replacementCode) !== normUpper(finalHasReplacement ? finalReplacement : "")) changedFields.push("replacementCode");
+
+    const nextEditedFields = changedFields.length > 0 || (record.editedFields && record.editedFields.length > 0)
+      ? Array.from(new Set([...(record.editedFields || []), ...changedFields]))
+      : undefined;
+    const nextManualEditedAt = changedFields.length > 0
+      ? new Date().toISOString()
+      : record.manualEditedAt;
+
     const baseUpdatedRecord: CsvPermitRecord = {
       ...record,
       originalVoucherCode: record.originalVoucherCode || origCode,
@@ -424,15 +450,17 @@ function EditRecordModalComponent({
       ward: formWard.trim(),
       dateRequired: formDateRequired,
       validFrom: formDateRequired,
-      validTo: formDateExpiry || (formDateRequired ? addDays(formDateRequired, 6) : ""),
-      dateExpiry: formDateExpiry || (formDateRequired ? addDays(formDateRequired, 6) : ""),
+      validTo: finalDateExpiry,
+      dateExpiry: finalDateExpiry,
       voucherCode: finalVoucher,
       prePaidCode: finalVoucher,
       voucherCodesText: finalVoucher,
-      status: isCancelledFinal ? "CANCELLED" : formStatus,
+      status: finalStatus,
       isCancelled: isCancelledFinal,
       cancellationReason: isCancelledFinal ? (record.cancellationReason || "MANUAL") : undefined,
-      isDispatched: !isCancelledFinal && formStatus === "SENT"
+      isDispatched: !isCancelledFinal && formStatus === "SENT",
+      ...(nextManualEditedAt ? { manualEditedAt: nextManualEditedAt } : {}),
+      ...(nextEditedFields ? { editedFields: nextEditedFields } : {})
     };
 
     const updatedRecord: CsvPermitRecord = finalHasReplacement

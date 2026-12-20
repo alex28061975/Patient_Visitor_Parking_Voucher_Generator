@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { autoCancelDuplicates, enrichRecordsWithVouchers } from '../App';
+import * as XLSX from 'xlsx';
+
+import { autoCancelDuplicates, enrichRecordsWithVouchers, reconcileImportedPermits } from '../App';
 import {
   checkIsBlockedDuplicate,
   isRecordCancelledCanonical,
@@ -11,6 +13,7 @@ import {
   isVoucherExactPeriodEligible,
   isDateRequiredOutsideValidWindow,
   parseDateToISO,
+  parsePermitExcel,
   addDaysSafe,
   normalizeVoucherData,
   normalizeVouchersList,
@@ -2305,6 +2308,81 @@ CON_ERR_2,,`;
     assert.equal(checkIsRecordDispatched(noIdRecord, noIdRecord.vrm, noIdRecord.driverName, noIdRecord.dateRequired, [recFallbackKey], [recFallbackKey]), false);
     // And a legacy rec_ key alone does NOT match a record that has an id or formId
     assert.equal(checkIsRecordDispatched(permit3130, permit3130.vrm, permit3130.driverName, permit3130.dateRequired, [recFallbackKey], []), false);
+  });
+
+  it('TEST 21: Manual VRM edit on #3168 (KPSSDDL -> KP55DDL) is preserved across Excel re-upload (including DUPLICATE_VRM cancelled & Supabase-hydrated records)', () => {
+    // Build a real Excel workbook containing #3168 with the old typo VRM KPSSDDL
+    const rows = [
+      [
+        'ID', 'Start time', 'Completion time', 'Email', 'Name',
+        'Hospital site', 'Ward/Department', 'Phone',
+        'Date the parking is required on', 'Vehicle Registration', 'Additional Info', 'Driver Name'
+      ],
+      [
+        '3168', '18/12/2026 10:00:00', '18/12/2026 10:05:00', 'driver3168@example.com', 'Alex Driver',
+        'Whipps Cross Hospital', 'Acorn Ward', '07123456789',
+        '18/12/2026', 'KPSSDDL', '', 'Alex Driver'
+      ]
+    ];
+    const ws = XLSX.utils.aoa_to_sheet(rows);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Sheet1');
+    const out = XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer;
+    const importedFromExcel = parsePermitExcel(out);
+    assert.equal(importedFromExcel.length, 1);
+    assert.equal(importedFromExcel[0].vrm, 'KPSSDDL', 'Precondition: uploaded Excel contains old VRM KPSSDDL');
+
+    // Case A: #3168 was manually edited to KP55DDL while cancelled as DUPLICATE_VRM
+    const editedDuplicateCancelled: CsvPermitRecord = {
+      id: '3168',
+      formId: '3168',
+      hospital: 'Whipps Cross Hospital',
+      ward: 'Acorn Ward',
+      dateRequired: '18/12/2026',
+      dateExpiry: '24/12/2026',
+      vrm: 'KP55DDL',
+      driverName: 'Alex Driver',
+      email: 'driver3168@example.com',
+      status: 'CANCELLED',
+      isCancelled: true,
+      cancellationReason: 'DUPLICATE_VRM',
+      manualEditedAt: '2026-12-19T12:00:00.000Z',
+      editedFields: ['vrm']
+    };
+    const mergedDup = reconcileImportedPermits([editedDuplicateCancelled], importedFromExcel);
+    const afterAutoCancel = autoCancelDuplicates(mergedDup);
+    const p3168Dup = afterAutoCancel.find(r => String(r.formId || r.id) === '3168')!;
+    assert.equal(p3168Dup.vrm, 'KP55DDL', 'DUPLICATE_VRM reset on Excel upload must NOT revert KP55DDL back to KPSSDDL');
+    assert.equal(p3168Dup.manualEditedAt, '2026-12-19T12:00:00.000Z');
+    assert.deepEqual(p3168Dup.editedFields, ['vrm']);
+    assert.equal(p3168Dup.status, 'ACTIVE', 'Non-duplicate #3168 with fixed VRM KP55DDL is restored to ACTIVE');
+
+    // Case B: #3168 hydrated from Supabase (no alias keys like validFrom/name/site/driverEmail and no manualEditedAt)
+    const supabaseHydrated3168: CsvPermitRecord = {
+      id: '3168',
+      formId: '3168',
+      hospital: 'Whipps Cross Hospital',
+      ward: 'Acorn Ward',
+      dateRequired: '2026-12-19',
+      dateExpiry: '2026-12-25',
+      vrm: 'KP55DDL',
+      driverName: 'Alex Corrected',
+      phone: '07999999999',
+      email: 'corrected@example.com',
+      voucherCode: 'VCH3168'
+    };
+    const mergedCloud = reconcileImportedPermits([supabaseHydrated3168], importedFromExcel);
+    const p3168Cloud = mergedCloud.find(r => String(r.formId || r.id) === '3168')!;
+    assert.equal(p3168Cloud.vrm, 'KP55DDL', 'Cloud-hydrated KP55DDL must stay KP55DDL after Excel upload');
+    assert.equal(p3168Cloud.driverName, 'Alex Corrected');
+    assert.equal(p3168Cloud.name, 'Alex Corrected', 'Alias field name must align with authoritative driverName');
+    assert.equal(p3168Cloud.validFrom, '2026-12-19', 'Alias field validFrom must align with authoritative dateRequired');
+    assert.equal(p3168Cloud.validTo, '2026-12-25', 'Alias field validTo must align with authoritative dateExpiry');
+    assert.equal(p3168Cloud.driverEmail, 'corrected@example.com', 'Alias field driverEmail must align with authoritative email');
+
+    // Case C: Explicit overwriteManualEdits: true allows Excel value to win
+    const overwritten = reconcileImportedPermits([editedDuplicateCancelled], importedFromExcel, { overwriteManualEdits: true });
+    assert.equal(overwritten[0].vrm, 'KPSSDDL', 'Explicit overwriteManualEdits option must apply incoming Excel VRM');
   });
 
 });
