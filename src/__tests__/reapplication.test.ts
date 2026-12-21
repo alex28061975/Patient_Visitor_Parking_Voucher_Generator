@@ -164,8 +164,11 @@ describe('Re-application and Replacement Flow Tests', () => {
     assertMatchesBothFormats('103', '2026-11-19', '19/11/2026', true, 'One day earlier (-1d)');
     assertMatchesBothFormats('104', '2026-11-25', '25/11/2026', true, 'Day before original ends (25/11..26/11)', '2026-11-26', '26/11/2026');
 
-    // NOT flagged: extending past original validTo, starting ON original validTo (2026-11-26), after validTo, and non-overlapping before
-    assertMatchesBothFormats('102', '2026-11-21', '21/11/2026', false, 'One day later (+1d) extending past validTo (21/11..27/11)', '2026-11-27', '27/11/2026');
+    // Flagged: day-after (+1d) rolling 7-day window (21/11..27/11 vs 20/11..26/11) matches (replacement keeps original validTo)
+    assertMatchesBothFormats('102', '2026-11-21', '21/11/2026', true, 'One day later (+1d) rolling window (21/11..27/11)', '2026-11-27', '27/11/2026');
+
+    // NOT flagged: >= +2d extending past original validTo, starting ON original validTo (2026-11-26), after validTo, and non-overlapping before
+    assertMatchesBothFormats('102c', '2026-11-22', '22/11/2026', false, 'Two days later (+2d) extending past validTo (22/11..28/11)', '2026-11-28', '28/11/2026');
     assertMatchesBothFormats('104b', '2026-11-25', '25/11/2026', false, 'Extending past validTo (25/11..01/12)');
     assertMatchesBothFormats('105', '2026-11-26', '26/11/2026', false, 'Starts ON original validTo');
     assertMatchesBothFormats('106', '2026-11-27', '27/11/2026', false, 'Starts after original validTo', '2026-12-03', '03/12/2026');
@@ -3513,7 +3516,7 @@ describe('Re-application and Replacement Flow Tests', () => {
       isCancelled: true,
       cancellationReason: 'DUPLICATE_VRM'
     });
-    // (b) Yesterday orig (02/12..08/12) vs Today (+1: 03/12..08/12, non-extending) -> flagged; vs extending (03/12..09/12) or boundary on validTo (08/12) -> NOT flagged
+    // (b) Yesterday orig (02/12..08/12) vs Today (+1: 03/12..08/12 non-extending or 03/12..09/12 day-after) -> flagged; boundary on validTo (08/12) -> NOT flagged
     const yestTodayDiff = makePermit({
       id: '3202',
       formId: '3202',
@@ -3601,7 +3604,7 @@ describe('Re-application and Replacement Flow Tests', () => {
     // 3. Yesterday / tomorrow & validTo boundaries
     assert.deepEqual(findOriginalSentPermit(yestSameReapp, db, dispKeys, []), yestOrig, 'Yesterday (-1d) same Valid From matches original');
     assert.deepEqual(findOriginalSentPermit(yestTodayDiff, db, dispKeys, []), yestOrig, 'Overlapping +1d non-extending (03/12..08/12) matches original');
-    assert.equal(findOriginalSentPermit(yestTodayExtending, db, dispKeys, []), null, 'Overlapping +1d extending past original validTo (03/12..09/12 > 08/12) must not match');
+    assert.deepEqual(findOriginalSentPermit(yestTodayExtending, db, dispKeys, []), yestOrig, 'Day-after (+1d) rolling window (03/12..09/12 vs 02/12..08/12) matches original (replacement keeps original validTo)');
     assert.equal(findOriginalSentPermit(yestEndDay, db, dispKeys, []), null, 'Starting ON original validTo (08/12) must not match');
     assert.deepEqual(findOriginalSentPermit(tomSameReapp, db, dispKeys, []), tomOrig, 'Tomorrow (+1d) same Valid From matches original');
 

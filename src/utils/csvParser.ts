@@ -3710,6 +3710,51 @@ export function doPermitWindowsOverlap(
   return windowA.fromISO <= windowB.toISO && windowA.toISO >= windowB.fromISO;
 }
 
+function utcCalendarDayNumber(isoDate: string): number | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return null;
+  const [y, m, d] = isoDate.split("-").map(Number);
+  return Math.floor(Date.UTC(y, m - 1, d) / 86400000);
+}
+
+/**
+ * Shared UTC calendar-date rule determining whether an incoming DUPLICATE_VRM
+ * permit window belongs to the same permit re-application window as an existing
+ * permit. Replacement QR codes always keep the existing permit's Valid To date
+ * (no silent extension and no duplicate active permit).
+ *
+ * - Windows must overlap and incoming Valid From must be strictly before existing Valid To.
+ * - Non-extending requests (incoming.toISO <= existing.toISO) match.
+ * - Day-after requests (exactly +1 UTC calendar day after existing Valid From and
+ *   at most +1 UTC calendar day past existing Valid To, e.g. 19/12-25/12 vs 20/12-26/12)
+ *   also match so both the replacement matcher and automatic no-email matcher agree.
+ * - Requests >= 2 UTC calendar days after existing Valid From that extend past
+ *   existing Valid To stay on the normal duplicate-cancellation notice.
+ */
+export function isSamePermitReapplicationWindow(
+  existingWindow: { fromISO: string; toISO: string } | null,
+  incomingWindow: { fromISO: string; toISO: string } | null
+): boolean {
+  if (!existingWindow || !incomingWindow) return false;
+  if (!doPermitWindowsOverlap(incomingWindow, existingWindow)) return false;
+  if (!(incomingWindow.fromISO < existingWindow.toISO)) return false;
+  if (incomingWindow.toISO <= existingWindow.toISO) return true;
+
+  const existingFromDay = utcCalendarDayNumber(existingWindow.fromISO);
+  const incomingFromDay = utcCalendarDayNumber(incomingWindow.fromISO);
+  const existingToDay = utcCalendarDayNumber(existingWindow.toISO);
+  const incomingToDay = utcCalendarDayNumber(incomingWindow.toISO);
+  if (
+    existingFromDay === null ||
+    incomingFromDay === null ||
+    existingToDay === null ||
+    incomingToDay === null
+  ) {
+    return false;
+  }
+
+  return incomingFromDay - existingFromDay === 1 && incomingToDay - existingToDay <= 1;
+}
+
 export function checkIsBlockedDuplicate(
   record: { vrm?: string; validFrom?: string; validTo?: string; dateExpiry?: string; dateRequired?: string; id?: string | number; formId?: string | number; voucherCode?: string; createdAt?: string; startTime?: string; driverName?: string; isCancelled?: boolean; status?: string; voucherCodesText?: string; prePaidCode?: string; cancellationReason?: string },
   database: CsvPermitRecord[],
@@ -4579,12 +4624,9 @@ export function findOriginalSentCandidate(
     // Must be strictly earlier (agrees with isCandidateStrictlyAfterRecord so one permit can never be both original and resolver)
     if (!isCandidateStrictlyEarlierThanRecord(candidate, record)) continue;
 
-    // Re-application validity window must overlap the original's, re-application's normalized Valid From must be strictly BEFORE the original's Valid To,
-    // and re-application's Valid To must NOT extend past the original's Valid To (candWindow.toISO).
+    // Use shared UTC calendar-date rule (non-extending or day-after +1 rolling window; replacement QR keeps existing Valid To)
     const candWindow = getPermitWindowISORange(candidate);
-    if (!candWindow || !doPermitWindowsOverlap(targetWindow, candWindow)) continue;
-    if (!(targetValidFromISO < candWindow.toISO)) continue;
-    if (!(targetWindow.toISO <= candWindow.toISO)) continue;
+    if (!candWindow || !isSamePermitReapplicationWindow(candWindow, targetWindow)) continue;
 
     const timeCand = getRealSubmissionTimestampMs(candidate) || extractRecordNumericFormId(candidate) || 0;
     if (timeCand >= bestTime) {
@@ -4708,9 +4750,7 @@ export function findAutoNoEmailDuplicatesForSentPermit(
     if (!dupValidFromISO) continue;
 
     const dupWindow = getPermitWindowISORange(dup);
-    if (!dupWindow || !doPermitWindowsOverlap(dupWindow, sentWindow)) continue;
-    if (!(dupValidFromISO < sentWindow.toISO)) continue;
-    if (!(dupWindow.toISO <= sentWindow.toISO)) continue;
+    if (!dupWindow || !isSamePermitReapplicationWindow(sentWindow, dupWindow)) continue;
 
     const dupSubMs = getReapplicationSubmissionTimestampMs(dup);
     if (dupSubMs !== null) {
