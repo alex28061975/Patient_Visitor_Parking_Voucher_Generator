@@ -4,6 +4,7 @@ import {
   type CsvPermitRecord,
   isSamePermitReapplicationWindow,
   findOriginalSentPermit,
+  findSupersedingDuplicateCandidate,
   findAutoNoEmailDuplicatesForSentPermit,
   getCancelledNoEmailResolution
 } from '../utils/csvParser';
@@ -237,5 +238,95 @@ describe('FM06MWF Day-After Replacement Window Alignment (fm06mwf_replacement_wi
     });
     assert.ok(cancelEmail.plainText.includes('25/12/2026'), 'Cancellation notice must cite valid until 25/12/2026');
     assert.ok(cancelEmail.plainText.includes('26/12/2026'), 'Cancellation notice must cite renew from 26/12/2026');
+  });
+
+  it('multiple duplicate CANCELLED rows (#3196 and #3197 against SENT #3191) elect only latest #3197 for Send Replacement, keep #3196 on no-email path, promote #3196 on fallback, and exclude non-eligible siblings', () => {
+    const orig3191 = makePermit({
+      id: '3191',
+      vrm: 'FM06MWF',
+      startTime: '19/12/2026 09:00:00',
+      dispatchedAt: '19/12/2026 10:00:00',
+      validFrom: '19/12/2026',
+      dateRequired: '19/12/2026',
+      validTo: '25/12/2026',
+      dateExpiry: '25/12/2026',
+      voucherCode: 'VCH_3191',
+      status: 'SENT',
+      isDispatched: true
+    });
+    const dup3196 = makePermit({
+      id: '3196',
+      vrm: 'FM06MWF',
+      startTime: '19/12/2026 11:00:00',
+      validFrom: '19/12/2026',
+      dateRequired: '19/12/2026',
+      validTo: '25/12/2026',
+      dateExpiry: '25/12/2026',
+      voucherCode: 'CANCELLED',
+      status: 'CANCELLED',
+      isCancelled: true,
+      cancellationReason: 'DUPLICATE_VRM'
+    });
+    const dup3197 = makePermit({
+      id: '3197',
+      vrm: 'FM06MWF',
+      startTime: '20/12/2026 09:15:00',
+      validFrom: '20/12/2026',
+      dateRequired: '20/12/2026',
+      validTo: '26/12/2026',
+      dateExpiry: '26/12/2026',
+      voucherCode: 'CANCELLED',
+      status: 'CANCELLED',
+      isCancelled: true,
+      cancellationReason: 'DUPLICATE_VRM'
+    });
+
+    const db = [orig3191, dup3196, dup3197];
+    const dispKeys = ['3191', 'form_3191', 'id_3191'];
+
+    // 1. Only latest #3197 is elected primary candidate for SENT #3191
+    assert.deepEqual(findOriginalSentPermit(dup3197, db, dispKeys, []), orig3191);
+    assert.equal(getCancelledNoEmailResolution(dup3197, db, dispKeys, []), null);
+    assert.equal(findSupersedingDuplicateCandidate(dup3197, orig3191, db, dispKeys), null);
+
+    // 2. Sibling #3196 does NOT get Send Replacement and instead stays on no-email path
+    assert.equal(findOriginalSentPermit(dup3196, db, dispKeys, []), null);
+    assert.deepEqual(findSupersedingDuplicateCandidate(dup3196, orig3191, db, dispKeys), dup3197);
+    const res3196 = getCancelledNoEmailResolution(dup3196, db, dispKeys, []);
+    assert.equal(res3196?.reason, 'superseded_by_newer_duplicate');
+    assert.deepEqual(res3196?.relatedPermit, dup3197);
+    assert.ok(res3196?.tooltip.includes('#3197') && res3196?.tooltip.includes('#3191'));
+
+    // 3. Fallback: if #3197 is manually resolved with noEmailResolvedAt, #3196 becomes primary
+    const dup3197Resolved = { ...dup3197, noEmailResolvedAt: '2026-12-20T10:00:00.000Z' };
+    const dbFallback = [orig3191, dup3196, dup3197Resolved];
+    assert.deepEqual(findOriginalSentPermit(dup3196, dbFallback, dispKeys, []), orig3191);
+    assert.equal(getCancelledNoEmailResolution(dup3196, dbFallback, dispKeys, []), null);
+
+    // 4. Non-eligible MANUAL cancelled sibling #3198 never suppresses #3197
+    const manual3198 = makePermit({
+      id: '3198',
+      vrm: 'FM06MWF',
+      startTime: '20/12/2026 11:00:00',
+      validFrom: '20/12/2026',
+      dateRequired: '20/12/2026',
+      validTo: '26/12/2026',
+      dateExpiry: '26/12/2026',
+      voucherCode: 'CANCELLED',
+      status: 'CANCELLED',
+      isCancelled: true,
+      cancellationReason: 'MANUAL'
+    });
+    assert.deepEqual(findOriginalSentPermit(dup3197, [orig3191, dup3196, dup3197, manual3198], dispKeys, []), orig3191);
+
+    // 5. After replacement is sent on #3191, both #3196 and #3197 resolve to replacement_sent
+    const orig3191Replaced = {
+      ...orig3191,
+      replacementCode: 'VCH_3191_REP',
+      replacementSentAt: '2026-12-20T12:00:00.000Z'
+    };
+    const dbReplaced = [orig3191Replaced, dup3196, dup3197];
+    assert.equal(getCancelledNoEmailResolution(dup3196, dbReplaced, dispKeys, [])?.reason, 'replacement_sent');
+    assert.equal(getCancelledNoEmailResolution(dup3197, dbReplaced, dispKeys, [])?.reason, 'replacement_sent');
   });
 });

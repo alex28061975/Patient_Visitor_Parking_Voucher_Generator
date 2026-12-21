@@ -3601,11 +3601,15 @@ describe('Re-application and Replacement Flow Tests', () => {
     assert.deepEqual(findOriginalSentPermit(pMatchDup, db, dispKeys, []), pMatchOrig, 'Matching Valid From across ISO and UK formats must find original');
     assert.equal(getCancelledNoEmailResolution(pMatchDup, db, dispKeys, [])?.reason, 'replacement_sent', 'Genuine replaced matching-Valid-From row keeps replacement_sent');
 
-    // 3. Yesterday / tomorrow & validTo boundaries
-    assert.deepEqual(findOriginalSentPermit(yestSameReapp, db, dispKeys, []), yestOrig, 'Yesterday (-1d) same Valid From matches original');
-    assert.deepEqual(findOriginalSentPermit(yestTodayDiff, db, dispKeys, []), yestOrig, 'Overlapping +1d non-extending (03/12..08/12) matches original');
-    assert.deepEqual(findOriginalSentPermit(yestTodayExtending, db, dispKeys, []), yestOrig, 'Day-after (+1d) rolling window (03/12..09/12 vs 02/12..08/12) matches original (replacement keeps original validTo)');
-    assert.equal(findOriginalSentPermit(yestEndDay, db, dispKeys, []), null, 'Starting ON original validTo (08/12) must not match');
+    // 3. Yesterday / tomorrow & validTo boundaries (evaluated independently against yestOrig)
+    assert.deepEqual(findOriginalSentPermit(yestSameReapp, [yestOrig, yestSameReapp], dispKeys, []), yestOrig, 'Yesterday (-1d) same Valid From matches original');
+    assert.deepEqual(findOriginalSentPermit(yestTodayDiff, [yestOrig, yestTodayDiff], dispKeys, []), yestOrig, 'Overlapping +1d non-extending (03/12..08/12) matches original');
+    assert.deepEqual(findOriginalSentPermit(yestTodayExtending, [yestOrig, yestTodayExtending], dispKeys, []), yestOrig, 'Day-after (+1d) rolling window (03/12..09/12 vs 02/12..08/12) matches original (replacement keeps original validTo)');
+    assert.equal(findOriginalSentPermit(yestEndDay, [yestOrig, yestEndDay], dispKeys, []), null, 'Starting ON original validTo (08/12) must not match');
+    // When all YST3200 duplicates share the same db and sent #3200, only the latest (#3204) is elected
+    assert.equal(findOriginalSentPermit(yestSameReapp, db, dispKeys, []), null, 'Earlier duplicate #3201 is superseded when #3204 exists');
+    assert.equal(findOriginalSentPermit(yestTodayDiff, db, dispKeys, []), null, 'Earlier duplicate #3202 is superseded when #3204 exists');
+    assert.deepEqual(findOriginalSentPermit(yestTodayExtending, db, dispKeys, []), yestOrig, 'Latest duplicate #3204 is elected primary');
     assert.deepEqual(findOriginalSentPermit(tomSameReapp, db, dispKeys, []), tomOrig, 'Tomorrow (+1d) same Valid From matches original');
 
     // 4 & 7. App refresh / re-evaluation via autoCancelDuplicates keeps #2962 CANCELLED / DUPLICATE_VRM, not REPLACED

@@ -1018,7 +1018,8 @@ function DispatchCentreComponent({
         vrmIndexMap,
         dispatchedKeysSet,
         unsentKeysSet,
-        (rec) => checkIsRecordDispatched(rec, rec.vrm, rec.driverName, rec.dateRequired, dispatchedKeysSet, unsentKeysSet)
+        (rec) => checkIsRecordDispatched(rec, rec.vrm, rec.driverName, rec.dateRequired, dispatchedKeysSet, unsentKeysSet),
+        emailTracking
       );
       if (orig && !hasReplacementBeenSent(orig, r, emailTracking)) {
         notices.push(formatReappliedNoticeText(orig, dispatchDates));
@@ -1663,7 +1664,7 @@ function DispatchCentreComponent({
         if (statusFilter === "REAPPLIED") {
           if (isSubmittedBeforeReplacementCutoff(record)) return false;
           if (record.noEmailResolvedAt && String(record.noEmailResolvedAt).trim() !== "") return false;
-          const orig = findOriginalSentPermit(record, vrmIndexMap, dispatchedKeysSet, unsentKeysSet, customIsDispatchedLookup);
+          const orig = findOriginalSentPermit(record, vrmIndexMap, dispatchedKeysSet, unsentKeysSet, customIsDispatchedLookup, emailTracking);
           if (!orig || hasReplacementBeenSent(orig, record, emailTracking)) return false;
         }
       }
@@ -2789,7 +2790,8 @@ function DispatchCentreComponent({
                       vrmIndexMap,
                       dispatchedKeysSet,
                       unsentKeysSet,
-                      customIsDispatchedLookup
+                      customIsDispatchedLookup,
+                      emailTracking
                     )
                   : null;
                 const repSent = hasReplacementBeenSent(origSentPermit, record, emailTracking);

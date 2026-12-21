@@ -4645,17 +4645,94 @@ export function findOriginalSentCandidate(
   return bestOriginal;
 }
 
+function isEligibleDuplicateForOriginalWindow(
+  candidate: CsvPermitRecord,
+  origPermit: CsvPermitRecord,
+  candidates: CsvPermitRecord[],
+  dispatchedKeys?: string[] | Set<string>,
+  customIsDispatched?: (rec: CsvPermitRecord) => boolean,
+  emailTracking?: ReplacementEmailTrackingMap | null
+): boolean {
+  if (!candidate) return false;
+  if (isVrmSilentBlockedSync(candidate.vrm) || String(candidate.status || "").trim().toUpperCase() === "BLOCKED") {
+    return false;
+  }
+  const cancelReason = String(candidate.cancellationReason || "").trim().toUpperCase();
+  if (cancelReason !== "DUPLICATE_VRM") return false;
+
+  const statusUpper = String(candidate.status || "").trim().toUpperCase();
+  const isCancelled = Boolean(
+    candidate.isCancelled === true ||
+    statusUpper === "CANCELLED" ||
+    statusUpper.includes("CANCEL") ||
+    String(candidate.voucherCode || "").trim().toUpperCase() === "CANCELLED" ||
+    String(candidate.voucherCodesText || "").trim().toUpperCase() === "CANCELLED" ||
+    String(candidate.prePaidCode || "").trim().toUpperCase() === "CANCELLED"
+  );
+  if (!isCancelled) return false;
+
+  if (isSubmittedBeforeReplacementCutoff(candidate)) return false;
+
+  const noEmailVal = candidate.noEmailResolvedAt || (candidate as any).no_email_resolved_at;
+  if (noEmailVal && String(noEmailVal).trim() !== "") return false;
+
+  if (isPermitDispatchedForLookup(candidate, dispatchedKeys, customIsDispatched)) return false;
+
+  const sibOrig = findOriginalSentCandidate(candidate, candidates, dispatchedKeys, customIsDispatched);
+  if (!sibOrig || !isSamePermitRecord(sibOrig, origPermit)) return false;
+
+  if (hasReplacementBeenSent(origPermit, candidate, emailTracking)) return false;
+  if (isOriginalDispatchedAtOrAfterReapplication(origPermit, candidate)) return false;
+
+  return true;
+}
+
+export function findSupersedingDuplicateCandidate(
+  record?: CsvPermitRecord | null,
+  origPermit?: CsvPermitRecord | null,
+  vrmIndex?: Map<string, CsvPermitRecord[]> | CsvPermitRecord[] | null,
+  dispatchedKeys?: string[] | Set<string>,
+  customIsDispatched?: (rec: CsvPermitRecord) => boolean,
+  emailTracking?: ReplacementEmailTrackingMap | null
+): CsvPermitRecord | null {
+  if (!record || !origPermit) return null;
+  const candidates = getVrmLookupCandidates(record, vrmIndex);
+  if (candidates.length === 0) return null;
+
+  let bestSuperseding: CsvPermitRecord | null = null;
+  for (const sib of candidates) {
+    if (!sib || isSamePermitRecord(sib, record)) continue;
+    if (!isCandidateStrictlyAfterRecord(sib, record)) continue;
+    if (!isEligibleDuplicateForOriginalWindow(sib, origPermit, candidates, dispatchedKeys, customIsDispatched, emailTracking)) {
+      continue;
+    }
+    if (!bestSuperseding || isCandidateStrictlyAfterRecord(sib, bestSuperseding)) {
+      bestSuperseding = sib;
+    }
+  }
+  return bestSuperseding;
+}
+
 export function findOriginalSentPermit(
   record?: CsvPermitRecord | null,
   vrmIndex?: Map<string, CsvPermitRecord[]> | CsvPermitRecord[] | null,
   dispatchedKeys?: string[] | Set<string>,
   _unsentKeys?: string[] | Set<string>,
-  customIsDispatched?: (rec: CsvPermitRecord) => boolean
+  customIsDispatched?: (rec: CsvPermitRecord) => boolean,
+  emailTracking?: ReplacementEmailTrackingMap | null
 ): CsvPermitRecord | null {
   const bestOriginal = findOriginalSentCandidate(record, vrmIndex, dispatchedKeys, customIsDispatched);
   if (!bestOriginal) return null;
 
-  if (!hasReplacementBeenSent(bestOriginal, record) && isOriginalDispatchedAtOrAfterReapplication(bestOriginal, record)) {
+  const replacementSent = hasReplacementBeenSent(bestOriginal, record, emailTracking);
+  if (!replacementSent && isOriginalDispatchedAtOrAfterReapplication(bestOriginal, record)) {
+    return null;
+  }
+
+  if (
+    !replacementSent &&
+    findSupersedingDuplicateCandidate(record, bestOriginal, vrmIndex, dispatchedKeys, customIsDispatched, emailTracking)
+  ) {
     return null;
   }
 
@@ -4844,7 +4921,7 @@ export function findEarlierUnsentPermit(
 }
 
 export interface CancelledNoEmailResolution {
-  reason: "replacement_sent" | "newer_permit_sent" | "original_sent_after_request";
+  reason: "replacement_sent" | "newer_permit_sent" | "original_sent_after_request" | "superseded_by_newer_duplicate";
   relatedPermit: CsvPermitRecord;
   tooltip: string;
   toastMessage: string;
@@ -4918,6 +4995,16 @@ export function getCancelledNoEmailResolution(
         relatedPermit: orig,
         tooltip: `Original #${origId} was sent after this request, so no email is needed`,
         toastMessage: `Original #${origId} was sent after this request, no email needed.`
+      };
+    }
+    const supersedingDup = findSupersedingDuplicateCandidate(record, orig, vrmIndex, dispatchedKeys, customIsDispatched, emailTracking);
+    if (supersedingDup) {
+      const supId = supersedingDup.formId || supersedingDup.id || "";
+      return {
+        reason: "superseded_by_newer_duplicate",
+        relatedPermit: supersedingDup,
+        tooltip: `Newer duplicate #${supId} supersedes this request for #${origId}, so no email is needed.`,
+        toastMessage: `Newer duplicate #${supId} supersedes this request for #${origId}, no email needed.`
       };
     }
   }
