@@ -1424,6 +1424,167 @@ describe('DispatchCentre Row Render & Replacement Lock Test Suite (row_render.te
     }
   });
 
+  it('Scenario M: Repeat User count groups SB68SZE submissions via VRM+phone when email is blank or mistyped (all x3) without falsely merging same-VRM/different-phone or same-phone/different-VRM rows', async () => {
+    setupJsdom();
+    const React = await import('react');
+    const ReactDOMClient = await import('react-dom/client');
+    const { act } = await import('react');
+    const { DispatchCentre } = await import('../components/DispatchCentre');
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = ReactDOMClient.createRoot(container);
+
+    // SB68SZE / 07775154308:
+    // #3135 SENT "Avno" (blank email)
+    // #3185 REPLACED "Avni Dida" (valid email)
+    // #3206 REPLACED "Avni" (mistyped email, +44 phone formatting)
+    const p3135 = {
+      ...permitBase,
+      id: '3135',
+      formId: '3135',
+      vrm: 'SB68SZE',
+      driverName: 'Avno',
+      email: '',
+      phone: '07775154308',
+      dateRequired: '2026-12-12',
+      validFrom: '2026-12-12',
+      validTo: '2026-12-18',
+      submissionTime: '2026-12-12T09:00:00Z',
+      dispatchedAt: '2026-12-12T10:00:00Z',
+      voucherCode: 'VCH_3135',
+      status: 'SENT'
+    };
+
+    const p3185 = {
+      ...permitBase,
+      id: '3185',
+      formId: '3185',
+      vrm: 'SB68SZE',
+      driverName: 'Avni Dida',
+      email: 'avni.dida@example.com',
+      phone: '07775 154308',
+      dateRequired: '2026-12-12',
+      validFrom: '2026-12-12',
+      validTo: '2026-12-18',
+      submissionTime: '2026-12-15T10:00:00Z',
+      isCancelled: true,
+      cancellationReason: 'DUPLICATE_VRM' as const,
+      noEmailResolvedAt: '2026-12-15T10:05:00Z',
+      status: 'CANCELLED'
+    };
+
+    const p3206 = {
+      ...permitBase,
+      id: '3206',
+      formId: '3206',
+      vrm: 'SB68 SZE',
+      driverName: 'Avni',
+      email: 'avni.typo@exmple.com',
+      phone: '+44 7775 154308',
+      dateRequired: '2026-12-12',
+      validFrom: '2026-12-12',
+      validTo: '2026-12-18',
+      submissionTime: '2026-12-18T11:00:00Z',
+      isCancelled: true,
+      cancellationReason: 'DUPLICATE_VRM' as const,
+      noEmailResolvedAt: '2026-12-18T11:05:00Z',
+      status: 'CANCELLED'
+    };
+
+    // Unrelated person sharing ONLY the VRM (different phone & different email) -> must stay x1
+    const sameVrmDifferentPhone = {
+      ...permitBase,
+      id: '3301',
+      formId: '3301',
+      vrm: 'SB68SZE',
+      driverName: 'Different Car Sharer',
+      email: 'sharer@example.com',
+      phone: '07999111222',
+      dateRequired: '2026-12-01',
+      validFrom: '2026-12-01',
+      validTo: '2026-12-07',
+      submissionTime: '2026-12-01T08:00:00Z',
+      status: 'CANCELLED',
+      isCancelled: true,
+      cancellationReason: 'MANUAL' as const
+    };
+
+    // Unrelated person sharing ONLY the phone number (different VRM & different email) -> must stay x1
+    const samePhoneDifferentVrm = {
+      ...permitBase,
+      id: '3302',
+      formId: '3302',
+      vrm: 'XY99ZZZ',
+      driverName: 'Different Number User',
+      email: 'other.person@example.com',
+      phone: '07775154308',
+      dateRequired: '2026-12-02',
+      validFrom: '2026-12-02',
+      validTo: '2026-12-08',
+      submissionTime: '2026-12-02T08:00:00Z',
+      status: 'PENDING'
+    };
+
+    const sentKeys = [getRecordPrimaryKey(p3135)].filter(Boolean) as string[];
+
+    try {
+      await act(async () => {
+        root.render(
+          React.createElement(DispatchCentre, {
+            database: [p3135, p3185, p3206, sameVrmDifferentPhone, samePhoneDifferentVrm],
+            vouchersDatabase: [],
+            dispatchedKeys: sentKeys,
+            unsentKeys: [],
+            dateRangeFilter: 'all',
+            processingDate: '2026-12-18',
+            onSelectRecord: () => {},
+            onSendRecord: () => {},
+            onResendRecord: () => {},
+            onUnsendRecord: () => {}
+          })
+        );
+      });
+
+      const getRowByFormId = (formId: string) =>
+        Array.from(container.querySelectorAll('tbody tr')).find(tr =>
+          tr.textContent?.includes(formId)
+        ) as HTMLTableRowElement | undefined;
+
+      const row3135 = getRowByFormId('3135');
+      const row3185 = getRowByFormId('3185');
+      const row3206 = getRowByFormId('3206');
+      const row3301 = getRowByFormId('3301');
+      const row3302 = getRowByFormId('3302');
+
+      assert.ok(row3135 && row3185 && row3206 && row3301 && row3302, 'All 5 rows must render');
+
+      const btn3135 = row3135.querySelector('button[title^="Repeat User:"]') as HTMLButtonElement | null;
+      const btn3185 = row3185.querySelector('button[title^="Repeat User:"]') as HTMLButtonElement | null;
+      const btn3206 = row3206.querySelector('button[title^="Repeat User:"]') as HTMLButtonElement | null;
+      const btn3301 = row3301.querySelector('button[title^="Repeat User:"]') as HTMLButtonElement | null;
+      const btn3302 = row3302.querySelector('button[title^="Repeat User:"]') as HTMLButtonElement | null;
+
+      assert.equal(btn3135?.textContent?.trim(), '×3', '#3135 (blank email) must show ×3');
+      assert.equal(btn3185?.textContent?.trim(), '×3', '#3185 (Avni Dida) must show ×3');
+      assert.equal(btn3206?.textContent?.trim(), '×3', '#3206 (mistyped email, +44 phone) must show ×3');
+      assert.equal(btn3301?.textContent?.trim(), '×1', 'Same VRM with different phone/email must NOT falsely merge');
+      assert.equal(btn3302?.textContent?.trim(), '×1', 'Same phone with different VRM/email must NOT falsely merge');
+
+      // Open popover from #3135 (blank email) and verify email is preserved & all 3 submissions are listed
+      await act(async () => {
+        btn3135!.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+      });
+      const closeBtn = document.body.querySelector('button[aria-label="Close repeat user details"]') as HTMLButtonElement | null;
+      const popup = closeBtn?.closest('div.fixed') as HTMLElement | null;
+      assert.ok(popup, 'Popover must render');
+      assert.ok(popup.textContent?.includes('avni.dida@example.com') || popup.textContent?.includes('avni.typo@exmple.com'), 'Popover must preserve an email from the merged group');
+      const items = popup.querySelectorAll('.max-h-60.overflow-y-auto > div');
+      assert.equal(items.length, 3, 'Popover must list all 3 SB68SZE submissions');
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
 });
-
-

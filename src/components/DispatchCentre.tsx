@@ -1504,41 +1504,129 @@ function DispatchCentreComponent({
         : normalized;
     };
 
+    const cleanVrm = (value?: string) => {
+      const normalized = (value || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+      return !normalized || normalized === "PENDING" || normalized === "NULL" || normalized === "UNDEFINED"
+        ? ""
+        : normalized;
+    };
+
+    const cleanPhone = (value?: string) => {
+      const raw = (value || "").trim();
+      if (!raw || raw === "-" || raw.toLowerCase() === "null" || raw.toLowerCase() === "undefined") return "";
+      let digits = raw.replace(/\D/g, "");
+      if (!digits) return "";
+      if (digits.startsWith("0044")) digits = "0" + digits.slice(4);
+      else if (digits.startsWith("44") && digits.length >= 12) digits = "0" + digits.slice(2);
+      return digits.length >= 7 ? digits : "";
+    };
+
+    // Union-Find over record link keys:
+    // - normalized email (falling back to normalized driver name when email is missing)
+    // - matching VRM + phone together (never VRM alone or phone alone)
+    const parent = new Map<string, string>();
+    const findRoot = (key: string): string => {
+      let root = key;
+      while (parent.get(root) !== root) {
+        root = parent.get(root) ?? root;
+      }
+      let curr = key;
+      while (curr !== root) {
+        const next = parent.get(curr) ?? root;
+        parent.set(curr, root);
+        curr = next;
+      }
+      return root;
+    };
+    const ensureKey = (key: string) => {
+      if (!parent.has(key)) parent.set(key, key);
+    };
+    const unionKeys = (a: string, b: string) => {
+      const ra = findRoot(a);
+      const rb = findRoot(b);
+      if (ra !== rb) parent.set(rb, ra);
+    };
+
+    type ParsedItem = {
+      record: CsvPermitRecord;
+      recordKey: string;
+      primaryKey: string;
+      email: string;
+      displayNameRaw: string;
+      submittedMs: number;
+    };
+    const parsedItems: ParsedItem[] = [];
+
     database.forEach((record, index) => {
       if (!record) return;
 
       const email = cleanEmail(record.email || record.driverEmail);
       const normalizedName = cleanName(record.driverName || record.name);
-      if (!email && !normalizedName) return;
+      const vrm = cleanVrm(record.vrm);
+      const phone = cleanPhone(record.phone);
 
-      const identifier = email ? `email:${email}` : `name:${normalizedName}`;
-      const displayNameRaw = (record.driverName || record.name || "").trim();
-      const submittedMs = getRecordSubmittedTimeMs(record);
-      const recordKey = String(record.formId ?? record.id ?? `${record.vrm}_${record.dateRequired}_${index}`);
+      const keys: string[] = [];
+      if (email) {
+        keys.push(`email:${email}`);
+      } else if (normalizedName) {
+        keys.push(`name:${normalizedName}`);
+      }
+      if (vrm && phone) {
+        keys.push(`vrmphone:${vrm}|${phone}`);
+      }
+      if (keys.length === 0) return;
 
+      keys.forEach(ensureKey);
+      for (let i = 1; i < keys.length; i++) {
+        unionKeys(keys[0], keys[i]);
+      }
+
+      parsedItems.push({
+        record,
+        recordKey: String(record.formId ?? record.id ?? `${record.vrm}_${record.dateRequired}_${index}`),
+        primaryKey: keys[0],
+        email,
+        displayNameRaw: (record.driverName || record.name || "").trim(),
+        submittedMs: getRecordSubmittedTimeMs(record)
+      });
+    });
+
+    const latestEmailMsByGroup = new Map<string, number>();
+    for (const item of parsedItems) {
+      const identifier = findRoot(item.primaryKey);
       const existing = userSubmissionsMap.get(identifier);
       if (existing) {
         existing.count += 1;
-        existing.records.push(record);
-        if (!existing.displayName && displayNameRaw) existing.displayName = toTitleCase(displayNameRaw);
-        if (submittedMs > 0) {
-          if (existing.firstSubmissionMs === 0 || submittedMs < existing.firstSubmissionMs) existing.firstSubmissionMs = submittedMs;
-          if (submittedMs > existing.latestSubmissionMs) existing.latestSubmissionMs = submittedMs;
+        existing.records.push(item.record);
+        if (!existing.displayName && item.displayNameRaw) existing.displayName = toTitleCase(item.displayNameRaw);
+        if (item.email) {
+          const prevEmailMs = latestEmailMsByGroup.get(identifier) ?? -1;
+          if (!existing.email || (item.submittedMs > 0 && item.submittedMs >= prevEmailMs)) {
+            existing.email = item.email;
+            latestEmailMsByGroup.set(identifier, item.submittedMs);
+          }
+        }
+        if (item.submittedMs > 0) {
+          if (existing.firstSubmissionMs === 0 || item.submittedMs < existing.firstSubmissionMs) existing.firstSubmissionMs = item.submittedMs;
+          if (item.submittedMs > existing.latestSubmissionMs) existing.latestSubmissionMs = item.submittedMs;
         }
       } else {
         userSubmissionsMap.set(identifier, {
           identifier,
-          displayName: displayNameRaw ? toTitleCase(displayNameRaw) : email,
-          email,
+          displayName: item.displayNameRaw ? toTitleCase(item.displayNameRaw) : (item.email || cleanVrm(item.record.vrm)),
+          email: item.email,
           count: 1,
-          firstSubmissionMs: submittedMs > 0 ? submittedMs : 0,
-          latestSubmissionMs: submittedMs > 0 ? submittedMs : 0,
-          records: [record]
+          firstSubmissionMs: item.submittedMs > 0 ? item.submittedMs : 0,
+          latestSubmissionMs: item.submittedMs > 0 ? item.submittedMs : 0,
+          records: [item.record]
         });
+        if (item.email) {
+          latestEmailMsByGroup.set(identifier, item.submittedMs);
+        }
       }
 
-      recordToUserMap.set(recordKey, identifier);
-    });
+      recordToUserMap.set(item.recordKey, identifier);
+    }
 
     return { userSubmissionsMap, recordToUserMap };
   }, [database]);
