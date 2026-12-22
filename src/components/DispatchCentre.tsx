@@ -2192,7 +2192,11 @@ function DispatchCentreComponent({
           unsentKeysSet
         );
         const sendRes: any = await onSendRecord(record, clipboardSession);
-        if (sendRes !== false && !isCancelledForAction && !isBlockedRow && onSaveRecord) {
+        if (sendRes === false) {
+          const label = String(record.formId || record.id || record.vrm || "permit").trim();
+          setAssignmentError(`Dispatch status was not saved for #${label}. Please refresh or retry before sending again.`);
+          setTimeout(() => setAssignmentError(null), 8000);
+        } else if (!isCancelledForAction && !isBlockedRow && onSaveRecord) {
           const autoDuplicates = findAutoNoEmailDuplicatesForSentPermit(
             record,
             vrmIndexMap,

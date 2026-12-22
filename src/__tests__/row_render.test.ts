@@ -1587,4 +1587,142 @@ describe('DispatchCentre Row Render & Replacement Lock Test Suite (row_render.te
     }
   });
 
+  it('Scenario N: #3212 (Hassan, GF71CBX) stays SENT across stale dispatched_history snapshots, keeps pagination ordered by key, and surfaces an explicit error when onSendRecord returns false', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const { mergeDispatchedSnapshotWithRecentKeys, checkIsRecordDispatched, getRecordKeys } = await import('../utils/dispatchUtils');
+
+    const p3212 = {
+      ...permitBase,
+      id: '3212',
+      formId: '3212',
+      vrm: 'GF71CBX',
+      driverName: 'Hassan',
+      email: 'hassanminhal12@gmail.com',
+      dateRequired: '2026-12-22',
+      validFrom: '2026-12-22',
+      validTo: '2026-12-28',
+      submissionTime: '2026-12-22T08:50:00Z',
+      voucherCode: 'VCH_3212',
+      status: 'PENDING'
+    };
+    const sibling3213 = {
+      ...permitBase,
+      id: '3213',
+      formId: '3213',
+      vrm: 'GF71CBX',
+      driverName: 'Hassan',
+      email: 'hassanminhal12@gmail.com',
+      dateRequired: '2026-12-22',
+      validFrom: '2026-12-22',
+      validTo: '2026-12-28',
+      submissionTime: '2026-12-22T09:05:00Z',
+      voucherCode: 'VCH_3213',
+      status: 'PENDING'
+    };
+
+    // 1. Stale snapshot missing #3212 must NOT revert recently-dispatched #3212 back to PENDING
+    const nowMs = Date.UTC(2026, 11, 22, 8, 58, 5);
+    const recentMap = new Map<string, number>();
+    for (const k of getRecordKeys(p3212)) recentMap.set(k, nowMs - 2000);
+    const mergedStale = mergeDispatchedSnapshotWithRecentKeys({
+      snapshotKeys: ['3200'],
+      snapshotDates: { '3200': '2026-12-21' },
+      snapshotBy: { '3200': 'Admin' },
+      unsentKeys: [],
+      recentDispatchedAtByKey: recentMap,
+      localDates: { '3212': '2026-12-22' },
+      localBy: { '3212': 'Admin' },
+      nowMs
+    });
+    assert.equal(checkIsRecordDispatched(p3212, p3212.vrm, p3212.driverName, p3212.dateRequired, mergedStale.dispatchedKeys, []), true, '#3212 must remain SENT despite stale snapshot');
+    assert.equal(mergedStale.dispatchDates['3212'], '2026-12-22');
+    assert.equal(checkIsRecordDispatched(sibling3213, sibling3213.vrm, sibling3213.driverName, sibling3213.dateRequired, mergedStale.dispatchedKeys, []), false, 'Dispatch-key isolation: #3213 must stay PENDING');
+
+    // 2. Once confirmed in DB snapshot, recent entry is pruned
+    const confirmedMap = new Map<string, number>([['3212', nowMs - 2000]]);
+    mergeDispatchedSnapshotWithRecentKeys({
+      snapshotKeys: ['3212'],
+      snapshotDates: { '3212': '2026-12-22' },
+      snapshotBy: { '3212': 'Admin' },
+      unsentKeys: [],
+      recentDispatchedAtByKey: confirmedMap,
+      localDates: {},
+      localBy: {},
+      nowMs
+    });
+    assert.equal(confirmedMap.has('3212'), false, 'Confirmed key must be pruned from recentDispatchedAtByKey');
+
+    // 3. Explicit UNSEND still wins immediately over recentDispatchedAtByKey
+    const unsentTestMap = new Map<string, number>([['3212', nowMs - 1000]]);
+    const mergedAfterUnsend = mergeDispatchedSnapshotWithRecentKeys({
+      snapshotKeys: ['3212'],
+      snapshotDates: { '3212': '2026-12-22' },
+      snapshotBy: { '3212': 'Admin' },
+      unsentKeys: ['3212'],
+      recentDispatchedAtByKey: unsentTestMap,
+      localDates: {},
+      localBy: {},
+      nowMs
+    });
+    assert.equal(checkIsRecordDispatched(p3212, p3212.vrm, p3212.driverName, p3212.dateRequired, mergedAfterUnsend.dispatchedKeys, ['3212']), false, 'Explicit Unsend must override recent dispatch');
+    assert.equal(unsentTestMap.has('3212'), false);
+
+    // 4. Deterministic dispatched_history pagination ordering check in src/lib/supabase.ts
+    const supaSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/lib/supabase.ts'), 'utf8');
+    const orderMatches = supaSrc.match(/\.from\('dispatched_history'\)[\s\S]*?\.range\(from, to\)\s*\.order\('key', \{ ascending: true \}\)/g) || [];
+    assert.ok(orderMatches.length >= 2, 'Both primary and fallback dispatched_history queries must order by key ascending');
+
+    // 5. Failed/partial save (onSendRecord returning false) surfaces explicit visible error banner in DispatchCentre
+    setupJsdom();
+    const React = await import('react');
+    const ReactDOMClient = await import('react-dom/client');
+    const { act } = await import('react');
+    const { DispatchCentre } = await import('../components/DispatchCentre');
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = ReactDOMClient.createRoot(container);
+
+    try {
+      await act(async () => {
+        root.render(
+          React.createElement(DispatchCentre, {
+            database: [p3212],
+            vouchersDatabase: [{ code: 'VCH_3212', validFrom: '2026-12-22', validTo: '2026-12-28', status: 'active' }] as any,
+            dispatchedKeys: [],
+            unsentKeys: [],
+            dateRangeFilter: 'all',
+            processingDate: '2026-12-22',
+            onSelectRecord: () => {},
+            onSendRecord: async () => false,
+            onResendRecord: () => {},
+            onUnsendRecord: () => {}
+          })
+        );
+      });
+
+      const sendBtn = Array.from(container.querySelectorAll('tbody tr button')).find(
+        b => b.textContent?.trim() === 'Send'
+      ) as HTMLButtonElement | undefined;
+      assert.ok(sendBtn, 'Blue Send button must render for unsent #3212');
+
+      await act(async () => {
+        sendBtn.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+      });
+      await act(async () => {
+        await new Promise(r => setTimeout(r, 20));
+      });
+
+      assert.ok(
+        container.textContent?.includes('Dispatch status was not saved for #3212'),
+        'DispatchCentre must display an explicit inline error when onSendRecord returns false'
+      );
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
 });
+

@@ -2383,8 +2383,9 @@ function PermitCardInner({
             ...dup,
             noEmailResolvedAt: new Date().toISOString()
           });
-        } catch (err) {
+        } catch (err: any) {
           console.error("Failed to auto-apply Cancel – no email to duplicate:", err);
+          showToast(`⚠️ Email sent, but failed to auto-mark duplicate #${dup.formId || dup.id || dup.vrm} as Cancel – no email: ${err?.message || "save failed"}`);
         }
       }
     }

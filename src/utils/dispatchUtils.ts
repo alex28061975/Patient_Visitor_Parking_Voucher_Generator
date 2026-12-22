@@ -196,6 +196,52 @@ export function checkIsRecordDispatched(
   return false;
 }
 
+export const RECENT_DISPATCH_PROTECT_MS = 15000;
+
+/**
+ * Merges a fetched dispatched_history snapshot with recently confirmed local sends
+ * so an in-flight/stale read cannot flip a just-sent permit back to PENDING.
+ * Explicit unsent overrides always take precedence and prune stale entries.
+ */
+export function mergeDispatchedSnapshotWithRecentKeys(params: {
+  snapshotKeys: string[];
+  snapshotDates: Record<string, string>;
+  snapshotBy: Record<string, string>;
+  unsentKeys: Iterable<string>;
+  recentDispatchedAtByKey: Map<string, number>;
+  localDates: Record<string, string>;
+  localBy: Record<string, string>;
+  nowMs?: number;
+  ttlMs?: number;
+}): {
+  dispatchedKeys: string[];
+  dispatchDates: Record<string, string>;
+  dispatchBy: Record<string, string>;
+} {
+  const nowMs = params.nowMs ?? Date.now();
+  const ttlMs = params.ttlMs ?? RECENT_DISPATCH_PROTECT_MS;
+  const unsentSet = new Set(params.unsentKeys);
+  const keySet = new Set(params.snapshotKeys.filter((k) => !unsentSet.has(k)));
+  const dispatchDates = { ...params.snapshotDates };
+  const dispatchBy = { ...params.snapshotBy };
+
+  for (const [key, markedAt] of Array.from(params.recentDispatchedAtByKey.entries())) {
+    if (unsentSet.has(key) || keySet.has(key) || nowMs - markedAt >= ttlMs) {
+      params.recentDispatchedAtByKey.delete(key);
+      continue;
+    }
+    keySet.add(key);
+    if (!dispatchDates[key] && params.localDates[key]) dispatchDates[key] = params.localDates[key];
+    if (!dispatchBy[key] && params.localBy[key]) dispatchBy[key] = params.localBy[key];
+  }
+
+  return {
+    dispatchedKeys: Array.from(keySet),
+    dispatchDates,
+    dispatchBy
+  };
+}
+
 /**
  * Async check if a record is dispatched by querying Supabase directly by Form ID
  */

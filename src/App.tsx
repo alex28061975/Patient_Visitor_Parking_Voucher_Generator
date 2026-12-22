@@ -25,6 +25,7 @@ import {
   resolveEditRecordStatus,
   areSupabasePermitSnapshotsEqual,
   areReconciledPermitsEquivalent,
+  mergeDispatchedSnapshotWithRecentKeys,
   type ClipboardWriteSession
 } from "./utils/dispatchUtils";
 
@@ -2002,6 +2003,7 @@ export default function App() {
   const refreshInFlightRef = useRef<boolean>(false);
   const refreshPendingRef = useRef<boolean>(false);
   const refreshRequestIdRef = useRef<number>(0);
+  const recentDispatchedKeysRef = useRef<Map<string, number>>(new Map());
   const refreshDatabaseRef = useRef<any>(null);
   const lastOfflineDbRawRef = useRef<string | null>(null);
   const lastRefreshCompletedAtRef = useRef<number>(0);
@@ -2246,6 +2248,11 @@ export default function App() {
       return true;
     }
 
+    // Discard any in-flight refresh started before this send so a stale snapshot cannot flip it back to PENDING
+    refreshRequestIdRef.current += 1;
+    const markedAtMs = Date.now();
+    combinedKeys.forEach(k => { recentDispatchedKeysRef.current.set(k, markedAtMs); });
+
     // Optimistically update React state immediately so UI changes to Sent instantly with zero lag
     setDispatchedKeys(prev => {
       const next = Array.from(new Set([...prev, ...combinedKeys]));
@@ -2281,6 +2288,7 @@ export default function App() {
       if (!result.success) {
         const errMsg = result.error || 'Failed to save dispatch status in database.';
         console.error("❌ [Supabase Dispatch Write Error]:", errMsg);
+        combinedKeys.forEach(k => { recentDispatchedKeysRef.current.delete(k); });
         rollbackState();
         setCloudSyncError(errMsg);
         showToast(`❌ Database Error: ${errMsg}`, "error");
@@ -2288,6 +2296,10 @@ export default function App() {
       }
 
       console.log("✅ [Supabase Dispatch Write Success] Record marked as dispatched in database");
+
+      const confirmedAtMs = Date.now();
+      combinedKeys.forEach(k => { recentDispatchedKeysRef.current.set(k, confirmedAtMs); });
+      refreshRequestIdRef.current += 1;
 
       // 2. Persist local dispatch state/ref immediately (known success, avoids re-downloading entire dispatched_history)
       safeLocalStorage.setItem("concessions_dispatched_keys", JSON.stringify(dispatchedKeysRef.current));
@@ -2301,6 +2313,7 @@ export default function App() {
     } catch (err: any) {
       const errMsg = err?.message || 'Unknown database error';
       console.error("❌ [Supabase Dispatch Exception]:", err);
+      combinedKeys.forEach(k => { recentDispatchedKeysRef.current.delete(k); });
       rollbackState();
       setCloudSyncError(errMsg);
       showToast(`❌ Dispatch Exception: ${errMsg}`, "error");
@@ -2347,6 +2360,10 @@ export default function App() {
       setUnsentKeys(prevUnsent);
       safeLocalStorage.setItem("concessions_unsent_keys", JSON.stringify(prevUnsent));
     };
+
+    // Clear recent-send protection and discard stale in-flight refreshes on explicit Unsend
+    combinedKeys.forEach(k => { recentDispatchedKeysRef.current.delete(k); });
+    refreshRequestIdRef.current += 1;
 
     // Optimistically update React state immediately in both offline and cloud modes
     setDispatchedKeys(prev => {
@@ -2659,7 +2676,7 @@ export default function App() {
           return false;
         };
 
-        const currentUnsent = new Set(unsentKeysRef.current || []);
+        const currentUnsent = new Set<string>(unsentKeysRef.current || []);
         const validKeys = dbDispatchedData.dispatchedKeys
           .filter(k => !isCorrupted(k))
           .filter(k => !currentUnsent.has(k));
@@ -2674,29 +2691,39 @@ export default function App() {
           Object.entries(dbDispatchedData.dispatchBy || {}).filter(([k]) => !currentUnsent.has(k))
         );
 
-        nextDispatchedKeys = validKeys;
-        isDispatchedEqual = areStringSetsEqual(dispatchedKeysRef.current, validKeys);
+        const mergedDispatch = mergeDispatchedSnapshotWithRecentKeys({
+          snapshotKeys: validKeys,
+          snapshotDates: filteredDates,
+          snapshotBy: filteredDispatchBy,
+          unsentKeys: currentUnsent,
+          recentDispatchedAtByKey: recentDispatchedKeysRef.current,
+          localDates: dispatchDatesRef.current,
+          localBy: dispatchByRef.current
+        });
+
+        nextDispatchedKeys = mergedDispatch.dispatchedKeys;
+        isDispatchedEqual = areStringSetsEqual(dispatchedKeysRef.current, mergedDispatch.dispatchedKeys);
         if (!isDispatchedEqual) {
-          dispatchedKeysRef.current = validKeys;
-          setDispatchedKeys(validKeys);
-          safeLocalStorage.setItem("concessions_dispatched_keys", JSON.stringify(validKeys));
+          dispatchedKeysRef.current = mergedDispatch.dispatchedKeys;
+          setDispatchedKeys(mergedDispatch.dispatchedKeys);
+          safeLocalStorage.setItem("concessions_dispatched_keys", JSON.stringify(mergedDispatch.dispatchedKeys));
         }
 
         nextDispatchHistoryLoaded = true;
         updateDispatchHistoryLoaded(true);
 
-        const isDatesEqual = areRecordStringMapsEqual(dispatchDatesRef.current, filteredDates);
+        const isDatesEqual = areRecordStringMapsEqual(dispatchDatesRef.current, mergedDispatch.dispatchDates);
         if (!isDatesEqual) {
-          dispatchDatesRef.current = filteredDates;
-          setDispatchDates(filteredDates);
-          safeLocalStorage.setItem("concessions_dispatch_dates", JSON.stringify(filteredDates));
+          dispatchDatesRef.current = mergedDispatch.dispatchDates;
+          setDispatchDates(mergedDispatch.dispatchDates);
+          safeLocalStorage.setItem("concessions_dispatch_dates", JSON.stringify(mergedDispatch.dispatchDates));
         }
 
-        const isByEqual = areRecordStringMapsEqual(dispatchByRef.current, filteredDispatchBy);
+        const isByEqual = areRecordStringMapsEqual(dispatchByRef.current, mergedDispatch.dispatchBy);
         if (!isByEqual) {
-          dispatchByRef.current = filteredDispatchBy;
-          setDispatchBy(filteredDispatchBy);
-          safeLocalStorage.setItem("concessions_dispatch_by", JSON.stringify(filteredDispatchBy));
+          dispatchByRef.current = mergedDispatch.dispatchBy;
+          setDispatchBy(mergedDispatch.dispatchBy);
+          safeLocalStorage.setItem("concessions_dispatch_by", JSON.stringify(mergedDispatch.dispatchBy));
         }
       } else {
         nextDispatchHistoryLoaded = false;
@@ -4114,7 +4141,12 @@ export default function App() {
       const pk = getRecordPrimaryKey(updatedRecord);
       const keys = Array.from(new Set([pk, ...getRecordKeys(updatedRecord)].filter(Boolean)));
       if (updatedRecord.status === "SENT") {
-        setDispatchedKeys(prev => Array.from(new Set([...prev, ...keys])));
+        setDispatchedKeys(prev => {
+          const next = Array.from(new Set([...prev, ...keys]));
+          dispatchedKeysRef.current = next;
+          safeLocalStorage.setItem("concessions_dispatched_keys", JSON.stringify(next));
+          return next;
+        });
         setUnsentKeys(prev => {
           const next = prev.filter(k => !keys.includes(k));
           if (next.length === prev.length) return prev;

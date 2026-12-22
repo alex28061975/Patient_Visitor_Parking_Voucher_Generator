@@ -1204,7 +1204,8 @@ export const fetchDispatchedFromSupabase = async (): Promise<{
       const initial = await client
         .from('dispatched_history')
         .select('key, dispatch_date, dispatch_by, vrm, email')
-        .range(from, to);
+        .range(from, to)
+        .order('key', { ascending: true });
       let data: any[] | null = initial.data;
       let error = initial.error;
 
@@ -1212,7 +1213,8 @@ export const fetchDispatchedFromSupabase = async (): Promise<{
         const retry = await client
           .from('dispatched_history')
           .select('key, dispatch_date, dispatch_by')
-          .range(from, to);
+          .range(from, to)
+          .order('key', { ascending: true });
         data = retry.data;
         error = retry.error;
       }
