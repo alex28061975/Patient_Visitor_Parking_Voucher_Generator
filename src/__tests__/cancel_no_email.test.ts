@@ -428,10 +428,12 @@ describe('Cancel – no email Test Suite (cancel_no_email.test.ts)', () => {
       statusSelect.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
     });
 
-    // Verify EXPIRED non-duplicate keeps "No email" + "Undo"
+    // Verify EXPIRED non-duplicate shows CANCELLED badge only (no "No email" label) and red "Unsend" button
     const expiredRow = getRowByDriver('Grace Expired Cancel')!;
-    assert.ok(expiredRow.querySelector('[data-testid="no-email-label"]'), 'EXPIRED row keeps No email label');
-    assert.ok(expiredRow.querySelectorAll('td')[12].textContent?.includes('Undo'), 'EXPIRED row keeps Undo button');
+    assert.equal(expiredRow.querySelector('[data-testid="no-email-label"]'), null, 'EXPIRED row must not show No email label');
+    assert.equal(expiredRow.querySelectorAll('td')[11].textContent?.trim(), 'CANCELLED', 'EXPIRED row shows only CANCELLED badge');
+    assert.ok(expiredRow.querySelectorAll('td')[12].textContent?.includes('Unsend'), 'EXPIRED row shows Unsend button');
+    assert.equal(expiredRow.querySelectorAll('td')[12].textContent?.includes('Undo'), false, 'EXPIRED row must not show Undo button');
 
     // 2. Dispatched cancelled row must NOT expose "Cancel – no email" in its dropdown
     const dispCancelRow = getRowByDriver('Alice Dispatched Cancel')!;
@@ -443,7 +445,7 @@ describe('Cancel – no email Test Suite (cancel_no_email.test.ts)', () => {
     assert.ok(dispMenuItems.includes('Unsend'));
     assert.equal(dispMenuItems.includes('Cancel – no email'), false, 'Dispatched row must not show Cancel – no email');
 
-    // 3. Normal "Send" (Send cancellation fallback) rows: MANUAL and DUPLICATE_VRM with UNSENT original keep "No email" + "Undo"
+    // 3. Normal "Send" (Send cancellation fallback) rows: MANUAL and DUPLICATE_VRM with UNSENT original show CANCELLED badge only + red "Unsend"
     const standaloneRow = getRowByDriver('Charlie Manual Cancel')!;
     assert.equal(standaloneRow.querySelectorAll('td')[12].querySelectorAll('button')[1].textContent?.trim(), 'Send');
     const standaloneChevron = standaloneRow.querySelectorAll('td')[12].querySelector('button[data-action-dropdown-trigger]') as HTMLButtonElement;
@@ -458,8 +460,10 @@ describe('Cancel – no email Test Suite (cancel_no_email.test.ts)', () => {
     });
     assert.equal(saveCalls.length, 2);
     assert.equal(saveCalls[1].cancellationReason, 'MANUAL');
-    assert.ok(getRowByDriver('Charlie Manual Cancel')?.textContent?.includes('No email'));
-    assert.ok(getRowByDriver('Charlie Manual Cancel')?.textContent?.includes('Undo'));
+    assert.equal(getRowByDriver('Charlie Manual Cancel')?.querySelector('[data-testid="no-email-label"]'), null);
+    assert.equal(getRowByDriver('Charlie Manual Cancel')?.querySelectorAll('td')[11].textContent?.trim(), 'CANCELLED');
+    assert.ok(getRowByDriver('Charlie Manual Cancel')?.querySelectorAll('td')[12].textContent?.includes('Unsend'));
+    assert.equal(getRowByDriver('Charlie Manual Cancel')?.querySelectorAll('td')[12].textContent?.includes('Undo'), false);
 
     const unsentDupRow = getRowByDriver('Eve Dup Unsent')!;
     const unsentDupChevron = unsentDupRow.querySelectorAll('td')[12].querySelector('button[data-action-dropdown-trigger]') as HTMLButtonElement;
@@ -474,8 +478,10 @@ describe('Cancel – no email Test Suite (cancel_no_email.test.ts)', () => {
     });
     assert.equal(saveCalls.length, 3);
     const unsentDupAfter = getRowByDriver('Eve Dup Unsent')!;
-    assert.ok(unsentDupAfter.querySelector('[data-testid="no-email-label"]'), 'DUPLICATE_VRM with unsent original must keep No email label');
-    assert.ok(unsentDupAfter.querySelectorAll('td')[12].textContent?.includes('Undo'), 'DUPLICATE_VRM with unsent original must keep Undo button');
+    assert.equal(unsentDupAfter.querySelector('[data-testid="no-email-label"]'), null, 'DUPLICATE_VRM with unsent original must not show No email label');
+    assert.equal(unsentDupAfter.querySelectorAll('td')[11].textContent?.trim(), 'CANCELLED');
+    assert.ok(unsentDupAfter.querySelectorAll('td')[12].textContent?.includes('Unsend'), 'DUPLICATE_VRM with unsent original shows Unsend button');
+    assert.equal(unsentDupAfter.querySelectorAll('td')[12].textContent?.includes('Undo'), false);
 
     // 4. Click enabled red "Unsend" on REPLACED Alice Reapplied -> opens red REPLACED popup and changes nothing
     const unsendDuplicateBtn = Array.from(getRowByDriver('Alice Reapplied')!.querySelectorAll('td')[12].querySelectorAll('button')).find(
@@ -514,19 +520,20 @@ describe('Cancel – no email Test Suite (cancel_no_email.test.ts)', () => {
     assert.ok(getRowByDriver('Alice Reapplied')!.textContent?.includes('→ #9100'), 'Arrow must remain unchanged');
     assert.equal(dbState.find((r) => r.id === '9101')!.noEmailResolvedAt !== undefined, true, 'noEmailResolvedAt must stay set');
 
-    // 5. Undo on non-duplicate MANUAL row opens Popup 3, and clicking Yes clears noEmailResolvedAt and returns to Send
-    const manualUndoBtn = Array.from(getRowByDriver('Charlie Manual Cancel')!.querySelectorAll('td')[12].querySelectorAll('button')).find(
-      (b) => b.textContent?.trim() === 'Undo'
+    // 5. Red "Unsend" on non-duplicate MANUAL row opens new popup, and clicking Yes clears noEmailResolvedAt and returns to Send
+    const manualUnsendBtn = Array.from(getRowByDriver('Charlie Manual Cancel')!.querySelectorAll('td')[12].querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === 'Unsend'
     ) as HTMLButtonElement;
-    assert.ok(manualUndoBtn);
+    assert.ok(manualUnsendBtn);
+    assert.ok(manualUnsendBtn.className.includes('bg-[#dc2626]'), 'Unsend button must be red');
     await act(async () => {
-      manualUndoBtn.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+      manualUnsendBtn.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
     });
     const undoDialog = dom.window.document.body.querySelector('[role="dialog"]') as HTMLElement | null;
-    assert.ok(undoDialog, 'Undo on non-REPLACED Cancel - no email row must open confirmation popup');
+    assert.ok(undoDialog, 'Unsend on non-REPLACED Cancel - no email row must open confirmation popup');
     assert.ok(
-      undoDialog.textContent?.includes('Undo Cancel - no email on #9102? It will return to pending.'),
-      'Popup must show exact Undo Cancel - no email message'
+      undoDialog.textContent?.includes('Unsend #9102? No email was sent. The permit will return to pending.'),
+      'Popup must show exact new no-email Unsend message'
     );
     const undoYesBtn = Array.from(undoDialog.querySelectorAll('button')).find(
       (b) => b.textContent?.trim() === 'Yes'

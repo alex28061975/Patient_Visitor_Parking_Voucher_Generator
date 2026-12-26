@@ -1926,7 +1926,7 @@ function DispatchCentreComponent({
           const isCanc = getIsCancelled(r, i);
           const isDisp = checkIsRecordDispatched(r, r?.vrm, r?.driverName, r?.dateRequired, dispatchedKeysSet, unsentKeysSet);
           const isNoEmail = Boolean(isCanc && !isDisp && r?.noEmailResolvedAt && String(r.noEmailResolvedAt).trim() !== "" && !getNoEmailReplacedOriginalPermit(r));
-          keyVal = isNoEmail ? "Undo" : (isCanc ? "Unsend" : (isReplacementPending(r) ? "Resend" : (isDisp ? "Unsend" : "Send")));
+          keyVal = isNoEmail ? "Unsend" : (isCanc ? "Unsend" : (isReplacementPending(r) ? "Resend" : (isDisp ? "Unsend" : "Send")));
           break;
         }
         default:
@@ -2185,6 +2185,16 @@ function DispatchCentreComponent({
           rowId: actionReplacedInfo.rowId || String(record.formId ?? record.id ?? "").trim(),
           replacedById: actionReplacedInfo.replacedById,
           targetRecord: actionReplacedInfo.replacedByPermit || null
+        });
+        return;
+      }
+      const noEmailVal = record?.noEmailResolvedAt || (record as any)?.no_email_resolved_at;
+      if (isCancelledForAction && noEmailVal && String(noEmailVal).trim() !== "") {
+        existingClipboardSession?.rejectBlob(new Error("Confirmation required"));
+        setUnsendConfirmModal({
+          kind: "undo_no_email",
+          record,
+          rowId: String(record.formId ?? record.id ?? "").trim()
         });
         return;
       }
@@ -3543,24 +3553,9 @@ function DispatchCentreComponent({
                           REPLACED
                         </span>
                       ) : isCancelledRow ? (
-                        hasManualNoEmailResolved ? (
-                          <div className="inline-flex items-center justify-center gap-1 flex-wrap">
-                            <span className="border border-red-300 dark:border-red-800/60 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-400 font-bold px-2 py-0.5 rounded text-[9px] tracking-wider uppercase inline-flex items-center justify-center whitespace-nowrap">
-                              CANCELLED
-                            </span>
-                            <span
-                              data-testid="no-email-label"
-                              title={`Cancelled without sending email (${record.noEmailResolvedAt})`}
-                              className="border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300 font-semibold px-1.5 py-0.5 rounded text-[9px] whitespace-nowrap"
-                            >
-                              No email
-                            </span>
-                          </div>
-                        ) : (
-                          <span className="border border-red-300 dark:border-red-800/60 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-400 font-bold px-2 py-0.5 rounded text-[9px] tracking-wider uppercase inline-flex items-center justify-center whitespace-nowrap">
-                            CANCELLED
-                          </span>
-                        )
+                        <span className="border border-red-300 dark:border-red-800/60 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-400 font-bold px-2 py-0.5 rounded text-[9px] tracking-wider uppercase inline-flex items-center justify-center whitespace-nowrap">
+                          CANCELLED
+                        </span>
                       ) : replacementPending ? (
                         <span className="bg-amber-500/15 text-amber-400 border-amber-500/30 border font-bold px-2 py-0.5 rounded text-[9px] tracking-wider uppercase inline-flex items-center justify-center gap-1.5 whitespace-nowrap">
                           <RefreshCw className="h-2.5 w-2.5" aria-hidden="true" />
@@ -3640,8 +3635,7 @@ function DispatchCentreComponent({
                           <span>Edit</span>
                         </button>
                         {(() => {
-                          const showUndoNoEmailButton = Boolean(hasManualNoEmailResolved && !isManualNoEmailReplaced);
-                          const baseActionLabel = (showUnsendReplacementSent || isManualNoEmailReplaced)
+                          const baseActionLabel = (showUnsendReplacementSent || isManualNoEmailReplaced || hasManualNoEmailResolved)
                             ? "Unsend"
                             : getRowState({ isBlocked, isCancelled, isDispatched, replacementPending }).actionLabel;
                           const isActionBusy = busyKey === rowKey || (Boolean(origBusyKey) && busyKey === origBusyKey);
@@ -3682,7 +3676,7 @@ function DispatchCentreComponent({
                                     chevron: "cursor-pointer bg-amber-600 hover:bg-amber-700 text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-amber-200",
                                     divider: "border-l border-amber-700",
                                   }
-                                : (showUnsendReplacementSent || isManualNoEmailReplaced || isDispatched)
+                                : (showUnsendReplacementSent || isManualNoEmailReplaced || hasManualNoEmailResolved || isDispatched)
                                   ? {
                                       main: "cursor-pointer bg-[#dc2626] hover:bg-[#b91c1c] text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-red-200",
                                       chevron: "cursor-pointer bg-[#dc2626] hover:bg-[#b91c1c] text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-red-200",
@@ -3698,62 +3692,53 @@ function DispatchCentreComponent({
 
                           return (
                             <div className="relative inline-flex items-center gap-1.5">
-                              {showUndoNoEmailButton ? (
-                                <button
-                                  type="button"
-                                  disabled={isActionBusy}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    handleUndoNoEmail(record);
-                                  }}
-                                  title="Undo 'Cancel – no email' and return this cancelled permit to pending"
-                                  className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-medium text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded shadow-xs hover:bg-slate-200 dark:hover:bg-slate-700 cursor-pointer transition-colors disabled:opacity-50 whitespace-nowrap"
-                                >
-                                  <RotateCcw className="w-2.5 h-2.5" aria-hidden="true" />
-                                  <span>Undo</span>
-                                </button>
-                              ) : (
-                                <div className="inline-flex items-stretch justify-center rounded-md overflow-hidden shadow-xs">
-                                  <button 
-                                    type="button" 
-                                    disabled={isActionBusy || isBlocked || showUnsendReplacementSent || showSendOrderBlockedAction} 
-                                    onClick={() => {
-                                      if (isBlocked || showUnsendReplacementSent || showSendOrderBlockedAction) return;
-                                      if (isManualNoEmailReplaced) {
-                                        const replacedInfo = getReplacedRowInfo(
-                                          record,
-                                          vrmIndexMap,
-                                          dispatchedKeysSet,
-                                          unsentKeysSet,
-                                          customIsDispatchedLookup,
-                                          isCancelledRow,
-                                          emailTracking
-                                        );
-                                        setReplacedEditModalInfo({
-                                          rowId: replacedInfo?.rowId || excelId,
-                                          replacedById: replacedInfo?.replacedById || replacedOriginalId,
-                                          targetRecord:
-                                            replacedInfo?.replacedByPermit ||
-                                            noEmailReplacedOriginal ||
-                                            noEmailResolution?.relatedPermit ||
-                                            origSentPermit ||
-                                            null
-                                        });
-                                        return;
-                                      }
-                                      if (showSendReplacementAction && origSentPermit) {
-                                        setOpenActionDropdownKey(null);
-                                        setActionDropdownAnchorRect(null);
-                                        handleSendReplacement(origSentPermit);
-                                        return;
-                                      }
-                                      handleAction(record, isDispatched, replacementPending, isCancelled);
-                                    }} 
-                                    title={
-                                      isBlocked
-                                        ? "This VRM is on the Manage Blocklist — dispatch disabled"
-                                        : isManualNoEmailReplaced
-                                          ? "Unsend – restores this row to how it was before Cancel – no email"
+                              <div className="inline-flex items-stretch justify-center rounded-md overflow-hidden shadow-xs">
+                                <button 
+                                  type="button" 
+                                  disabled={isActionBusy || isBlocked || showUnsendReplacementSent || showSendOrderBlockedAction} 
+                                  onClick={() => {
+                                    if (isBlocked || showUnsendReplacementSent || showSendOrderBlockedAction) return;
+                                    if (isManualNoEmailReplaced) {
+                                      const replacedInfo = getReplacedRowInfo(
+                                        record,
+                                        vrmIndexMap,
+                                        dispatchedKeysSet,
+                                        unsentKeysSet,
+                                        customIsDispatchedLookup,
+                                        isCancelledRow,
+                                        emailTracking
+                                      );
+                                      setReplacedEditModalInfo({
+                                        rowId: replacedInfo?.rowId || excelId,
+                                        replacedById: replacedInfo?.replacedById || replacedOriginalId,
+                                        targetRecord:
+                                          replacedInfo?.replacedByPermit ||
+                                          noEmailReplacedOriginal ||
+                                          noEmailResolution?.relatedPermit ||
+                                          origSentPermit ||
+                                          null
+                                      });
+                                      return;
+                                    }
+                                    if (hasManualNoEmailResolved) {
+                                      handleUndoNoEmail(record);
+                                      return;
+                                    }
+                                    if (showSendReplacementAction && origSentPermit) {
+                                      setOpenActionDropdownKey(null);
+                                      setActionDropdownAnchorRect(null);
+                                      handleSendReplacement(origSentPermit);
+                                      return;
+                                    }
+                                    handleAction(record, isDispatched, replacementPending, isCancelled);
+                                  }} 
+                                  title={
+                                    isBlocked
+                                      ? "This VRM is on the Manage Blocklist — dispatch disabled"
+                                      : isManualNoEmailReplaced
+                                        ? "Unsend – restores this row to how it was before Cancel – no email"
+                                        : hasManualNoEmailResolved
+                                          ? "Unsend – removes 'Cancel – no email' and returns this permit to pending"
                                           : showUnsendReplacementSent
                                             ? disabledRedUnsendTooltip
                                             : showSendOrderBlockedAction
@@ -3761,23 +3746,23 @@ function DispatchCentreComponent({
                                               : showSendReplacementAction && origSentPermit
                                                 ? `Send replacement email for original permit #${origSentPermit.formId || origSentPermit.id}`
                                                 : undefined
-                                    }
-                                    className={`flex items-center gap-1 px-2 py-0.5 text-[10px] font-medium transition-colors ${(showUnsendReplacementSent || showSendOrderBlockedAction) ? "" : "disabled:opacity-50 "}whitespace-nowrap ${splitActionStyle.main}`}
-                                  >
-                                    {isActionBusy ? (
-                                      <RefreshCw className="w-2.5 h-2.5 animate-spin" />
+                                  }
+                                  className={`flex items-center gap-1 px-2 py-0.5 text-[10px] font-medium transition-colors ${(showUnsendReplacementSent || showSendOrderBlockedAction) ? "" : "disabled:opacity-50 "}whitespace-nowrap ${splitActionStyle.main}`}
+                                >
+                                  {isActionBusy ? (
+                                    <RefreshCw className="w-2.5 h-2.5 animate-spin" />
+                                  ) : (
+                                    (showSendReplacementAction || replacementPending) ? (
+                                      <RefreshCw className="w-2.5 h-2.5" aria-hidden="true" />
                                     ) : (
-                                      (showSendReplacementAction || replacementPending) ? (
-                                        <RefreshCw className="w-2.5 h-2.5" aria-hidden="true" />
-                                      ) : (
-                                        <Mail className="w-2.5 h-2.5" />
-                                      )
-                                    )}
-                                    <span>{showSendOrderBlockedAction ? `Send #${earlierUnsentId} first` : showSendReplacementAction ? "Send replacement" : baseActionLabel}</span>
-                                  </button>
-                                  <button 
-                                    type="button" 
-                                    disabled={isBlocked || isActionBusy || showUnsendReplacementSent} 
+                                      <Mail className="w-2.5 h-2.5" />
+                                    )
+                                  )}
+                                  <span>{showSendOrderBlockedAction ? `Send #${earlierUnsentId} first` : showSendReplacementAction ? "Send replacement" : baseActionLabel}</span>
+                                </button>
+                                <button 
+                                  type="button" 
+                                  disabled={isBlocked || isActionBusy || showUnsendReplacementSent} 
                                     data-action-dropdown-trigger={canOpenActionDropdown ? rowKey : undefined}
                                     aria-haspopup={canOpenActionDropdown ? "menu" : undefined}
                                     aria-expanded={canOpenActionDropdown ? isDropdownOpen : undefined}
@@ -3796,13 +3781,12 @@ function DispatchCentreComponent({
                                       }
                                       onSelectRecord(record);
                                     }} 
-                                    className={`flex items-center justify-center px-1.5 py-0.5 text-[10px] transition-colors ${showUnsendReplacementSent ? "" : "disabled:opacity-50 "}${splitActionStyle.chevron} ${splitActionStyle.divider}`}
-                                    title={isBlocked ? "Disabled" : showUnsendReplacementSent ? disabledRedUnsendTooltip : canOpenActionDropdown ? "More actions" : "Select Record"}
-                                  >
-                                    <ChevronDown className="w-2.5 h-2.5" />
-                                  </button>
-                                </div>
-                              )}
+                                  className={`flex items-center justify-center px-1.5 py-0.5 text-[10px] transition-colors ${showUnsendReplacementSent ? "" : "disabled:opacity-50 "}${splitActionStyle.chevron} ${splitActionStyle.divider}`}
+                                  title={isBlocked ? "Disabled" : showUnsendReplacementSent ? disabledRedUnsendTooltip : canOpenActionDropdown ? "More actions" : "Select Record"}
+                                >
+                                  <ChevronDown className="w-2.5 h-2.5" />
+                                </button>
+                              </div>
                               {isDropdownOpen && actionDropdownAnchorRect && createPortal(
                                 <div
                                   ref={actionDropdownRef}
@@ -4169,7 +4153,7 @@ function DispatchCentreComponent({
         <RedConfirmModal
           title={
             unsendConfirmModal.kind === "undo_no_email"
-              ? "Undo Cancel - no email"
+              ? "Unsend"
               : "Mark as not sent"
           }
           message={
@@ -4177,7 +4161,7 @@ function DispatchCentreComponent({
               ? `Mark #${unsendConfirmModal.rowId} as not sent? The email cannot be recalled, so the driver still has the code. The row will go back to Send with the same code.`
               : unsendConfirmModal.kind === "cancelled_unsend"
                 ? `Mark the cancellation on #${unsendConfirmModal.rowId} as not sent? Any email already received cannot be recalled.`
-                : `Undo Cancel - no email on #${unsendConfirmModal.rowId}? It will return to pending.`
+                : `Unsend #${unsendConfirmModal.rowId}? No email was sent. The permit will return to pending.`
           }
           primaryLabel="No"
           secondaryLabel="Yes"

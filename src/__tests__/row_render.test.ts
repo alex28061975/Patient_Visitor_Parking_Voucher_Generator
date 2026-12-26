@@ -2754,20 +2754,36 @@ describe('DispatchCentre Row Render & Replacement Lock Test Suite (row_render.te
       assert.equal(dispatchedKeys.includes('3303'), false);
 
       // --- 3b. CANCELLED (not REPLACED) Cancel - no email #3304 ---
-      saveReturn = false;
+      const row3304 = getRow('3304');
+      assert.equal(row3304.querySelector('[data-testid="no-email-label"]'), null, '#3304 must not show No email label');
+      assert.equal(row3304.querySelectorAll('td')[11].textContent?.trim(), 'CANCELLED', '#3304 status cell must show CANCELLED only');
+      const unsend3304Btn = getBtnIn(row3304, 'Unsend')!;
+      assert.ok(unsend3304Btn, '#3304 must show Unsend button instead of Undo');
+      assert.ok(unsend3304Btn.className.includes('bg-[#dc2626]'), '#3304 Unsend button must use red style');
+      assert.equal(getBtnIn(row3304, 'Undo'), undefined, '#3304 must not show Undo button');
+      const chevron3304 = row3304.querySelectorAll('td')[12].querySelectorAll('button')[2] as HTMLButtonElement | undefined;
+      assert.ok(chevron3304 && chevron3304.className.includes('bg-[#dc2626]'), '#3304 must render red dropdown arrow matching other CANCELLED rows');
+      // Dropdown arrow must not bypass confirmation popup
       await act(async () => {
-        getBtnIn(getRow('3304'), 'Undo')!.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+        chevron3304.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+      });
+      assert.equal(document.body.querySelector('[role="menu"]'), null, '#3304 chevron must not open a menu that bypasses the popup');
+
+      saveReturn = false;
+      const unsendCallsBefore3304 = unsendCalls.length;
+      await act(async () => {
+        unsend3304Btn.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
       });
       const noEmailDialog = getDialog()!;
       assert.ok(noEmailDialog.innerHTML.includes('bg-red-700') && noEmailDialog.innerHTML.includes('text-white'));
-      assert.ok(noEmailDialog.textContent?.includes('Undo Cancel - no email on #3304? It will return to pending.'));
+      assert.ok(noEmailDialog.textContent?.includes('Unsend #3304? No email was sent. The permit will return to pending.'));
       assert.equal(document.activeElement, getBtnIn(noEmailDialog, 'No'));
       await act(async () => {
         getBtnIn(noEmailDialog, 'Yes')!.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
         await new Promise(r => setTimeout(r, 15));
       });
-      assert.ok(container.textContent?.includes('Failed to undo'), 'Failed Undo save must show error');
-      assert.ok(db.find(r => r.id === '3304').noEmailResolvedAt, 'Failed Undo save must leave row unchanged');
+      assert.ok(container.textContent?.includes('Failed to undo'), 'Failed Unsend save must show error');
+      assert.ok(db.find(r => r.id === '3304').noEmailResolvedAt, 'Failed Unsend save must leave row unchanged');
 
       saveReturn = true;
       await act(async () => {
@@ -2776,6 +2792,7 @@ describe('DispatchCentre Row Render & Replacement Lock Test Suite (row_render.te
       });
       await renderTable();
       assert.equal(db.find(r => r.id === '3304').noEmailResolvedAt, undefined);
+      assert.equal(unsendCalls.length, unsendCallsBefore3304, 'No-email Unsend must not trigger email/onUnsendRecord');
       assert.equal(JSON.stringify(vouchers), stockBefore, 'No popup button may consume stock');
     } finally {
       await act(async () => root.unmount());
