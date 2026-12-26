@@ -538,6 +538,20 @@ describe('Re-application and Replacement Flow Tests', () => {
     await act(async () => {
       unsendMenuItem.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
     });
+    const unsendConfirmDialog = win.document.body.querySelector('[role="dialog"]') as HTMLElement | null;
+    assert.ok(unsendConfirmDialog, 'Cancelled row Unsend must open red confirmation popup');
+    assert.ok(
+      unsendConfirmDialog.textContent?.includes('Mark the cancellation on #202 as not sent? Any email already received cannot be recalled.'),
+      'Popup must show exact cancellation Unsend message for #202'
+    );
+    const confirmYesBtn = Array.from(unsendConfirmDialog.querySelectorAll('button')).find(
+      (b: any) => b.textContent?.trim() === 'Yes'
+    ) as HTMLButtonElement | undefined;
+    assert.ok(confirmYesBtn, 'Popup must have Yes button');
+    await act(async () => {
+      confirmYesBtn.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+      await Promise.resolve();
+    });
     assert.equal(unsendCalls.length, 1);
     assert.equal(String(unsendCalls[0].formId), '202');
 
@@ -5176,12 +5190,21 @@ describe('Re-application and Replacement Flow Tests', () => {
     assert.equal(dbState.find(r => r.id === '3401')?.noEmailResolvedAt, undefined);
     assert.equal(getRow('Dup After Sent').querySelectorAll('td')[12].querySelectorAll('button')[1].textContent?.trim(), 'Send replacement');
 
-    // Clicking Unsend on #3301 clears ONLY noEmailResolvedAt and restores Send replacement
+    // Clicking Unsend on REPLACED #3301 opens the red warning popup and changes nothing
     const unsend3301Btn = getRow('Dup One Dual').querySelectorAll('td')[12].querySelectorAll('button')[1] as HTMLButtonElement;
     await clickAndFlush(unsend3301Btn);
-    assert.equal(dbState.find(r => r.id === '3301')?.noEmailResolvedAt, undefined, 'Unsend must clear noEmailResolvedAt');
-    assert.equal(dbState.find(r => r.id === '3301')?.cancellationReason, 'DUPLICATE_VRM');
-    assert.equal(getRow('Dup One Dual').querySelectorAll('td')[12].querySelectorAll('button')[1].textContent?.trim(), 'Send replacement');
+    const rep3301Dialog = win.document.body.querySelector('[role="dialog"]') as HTMLElement | null;
+    assert.ok(rep3301Dialog, 'Clicking Unsend on REPLACED #3301 must open the red replaced warning popup');
+    assert.ok(
+      rep3301Dialog.textContent?.includes('#3301 was replaced by #3300. A new code here will not work and will be wasted. Change the code on #3300 instead.'),
+      'Popup must show exact REPLACED message for #3301 -> #3300'
+    );
+    const rep3301Cancel = Array.from(rep3301Dialog.querySelectorAll('button')).find(
+      (b: any) => b.textContent?.trim() === 'Cancel'
+    ) as HTMLButtonElement;
+    await clickAndFlush(rep3301Cancel);
+    assert.ok(dbState.find(r => r.id === '3301')?.noEmailResolvedAt, 'REPLACED #3301 must keep noEmailResolvedAt unchanged');
+    assert.equal(getRow('Dup One Dual').querySelectorAll('td')[11].textContent?.trim(), 'REPLACED', '#3301 remains REPLACED');
     assert.equal(getRow('Dup Two Dual').querySelectorAll('td')[11].textContent?.trim(), 'REPLACED', '#3302 remains REPLACED');
 
     // Also test failure during auto-save: error toast fires and duplicate remains unchanged without noEmailResolvedAt

@@ -2355,88 +2355,60 @@ export default function App() {
     const allKeys = getRecordKeys(targetRecord);
     const combinedKeys = Array.from(new Set([pk, ...allKeys].filter(Boolean)));
 
-    const prevDispatched = [...dispatchedKeysRef.current];
-    const prevDates = { ...dispatchDatesRef.current };
-    const prevBy = { ...dispatchByRef.current };
-    const prevUnsent = [...unsentKeysRef.current];
+    const applyLocalUnsend = () => {
+      // Clear recent-send protection and discard stale in-flight refreshes on explicit Unsend
+      combinedKeys.forEach(k => { recentDispatchedKeysRef.current.delete(k); });
+      refreshRequestIdRef.current += 1;
 
-    const rollbackState = () => {
-      dispatchedKeysRef.current = prevDispatched;
-      setDispatchedKeys(prevDispatched);
-      safeLocalStorage.setItem("concessions_dispatched_keys", JSON.stringify(prevDispatched));
+      const nextDispatched = (dispatchedKeysRef.current || []).filter(k => !combinedKeys.includes(k));
+      dispatchedKeysRef.current = nextDispatched;
+      setDispatchedKeys(nextDispatched);
+      safeLocalStorage.setItem("concessions_dispatched_keys", JSON.stringify(nextDispatched));
 
-      dispatchDatesRef.current = prevDates;
-      setDispatchDates(prevDates);
-      safeLocalStorage.setItem("concessions_dispatch_dates", JSON.stringify(prevDates));
+      const nextDates = { ...(dispatchDatesRef.current || {}) };
+      combinedKeys.forEach(k => { delete nextDates[k]; });
+      dispatchDatesRef.current = nextDates;
+      setDispatchDates(nextDates);
+      safeLocalStorage.setItem("concessions_dispatch_dates", JSON.stringify(nextDates));
 
-      dispatchByRef.current = prevBy;
-      setDispatchBy(prevBy);
-      safeLocalStorage.setItem("concessions_dispatch_by", JSON.stringify(prevBy));
+      const nextBy = { ...(dispatchByRef.current || {}) };
+      combinedKeys.forEach(k => { delete nextBy[k]; });
+      dispatchByRef.current = nextBy;
+      setDispatchBy(nextBy);
+      safeLocalStorage.setItem("concessions_dispatch_by", JSON.stringify(nextBy));
 
-      unsentKeysRef.current = prevUnsent;
-      setUnsentKeys(prevUnsent);
-      safeLocalStorage.setItem("concessions_unsent_keys", JSON.stringify(prevUnsent));
+      // Update the ref BEFORE scheduling React state so a background refresh
+      // that starts immediately after Unsend can never miss the override.
+      const nextUnsentKeys = Array.from(new Set([...(unsentKeysRef.current || []), ...combinedKeys]));
+      unsentKeysRef.current = nextUnsentKeys;
+      setUnsentKeys(nextUnsentKeys);
+      safeLocalStorage.setItem("concessions_unsent_keys", JSON.stringify(nextUnsentKeys));
     };
 
-    // Clear recent-send protection and discard stale in-flight refreshes on explicit Unsend
-    combinedKeys.forEach(k => { recentDispatchedKeysRef.current.delete(k); });
-    refreshRequestIdRef.current += 1;
-
-    // Optimistically update React state immediately in both offline and cloud modes
-    setDispatchedKeys(prev => {
-      const next = prev.filter(k => !combinedKeys.includes(k));
-      dispatchedKeysRef.current = next;
-      safeLocalStorage.setItem("concessions_dispatched_keys", JSON.stringify(next));
-      return next;
-    });
-    setDispatchDates(prev => {
-      const updated = { ...prev };
-      combinedKeys.forEach(k => { delete updated[k]; });
-      dispatchDatesRef.current = updated;
-      safeLocalStorage.setItem("concessions_dispatch_dates", JSON.stringify(updated));
-      return updated;
-    });
-    setDispatchBy(prev => {
-      const updated = { ...prev };
-      combinedKeys.forEach(k => { delete updated[k]; });
-      dispatchByRef.current = updated;
-      safeLocalStorage.setItem("concessions_dispatch_by", JSON.stringify(updated));
-      return updated;
-    });
-    // Update the ref BEFORE scheduling React state so a background refresh
-    // that starts immediately after Unsend can never miss the override.
-    const nextUnsentKeys = Array.from(new Set([...(unsentKeysRef.current || []), ...combinedKeys]));
-    unsentKeysRef.current = nextUnsentKeys;
-    setUnsentKeys(nextUnsentKeys);
-    safeLocalStorage.setItem("concessions_unsent_keys", JSON.stringify(nextUnsentKeys));
-
-    // If in Offline Local Storage mode, state and storage are already updated
+    // If in Offline Local Storage mode, update state and storage directly
     if (storageModeRef.current === "offline") {
+      applyLocalUnsend();
       console.log("💾 [Offline Storage] Record unmarked as dispatched locally");
       return true;
     }
 
-    // 1. Remove from Supabase FIRST
+    // 1. Remove from Supabase FIRST — change local status only after save succeeds
     try {
       const result = await unmarkRecordAsDispatched(targetRecord);
       if (!result.success) {
         const errMsg = result.error || 'Failed to remove dispatch status.';
         console.error("❌ [Supabase Unmark Error]:", errMsg);
-        rollbackState();
         setCloudSyncError(errMsg);
         showToast(`❌ Database Error: ${errMsg}`, "error");
         return false;
       }
 
+      applyLocalUnsend();
       console.log("✅ [Supabase Unmark Success] Record unmarked as dispatched");
-
-      // Local optimistic state is already updated and persisted cleanly.
-      // Do NOT run immediate background refreshes that could overwrite local Unsend overrides.
       return true;
     } catch (err: any) {
       const errMsg = err?.message || 'Failed to remove dispatch status.';
       console.error("❌ [Supabase Unmark Exception]:", err);
-      rollbackState();
       setCloudSyncError(errMsg);
       showToast(`❌ Database Error: ${errMsg}`, "error");
       return false;
@@ -4706,14 +4678,28 @@ export default function App() {
     }
   }, [handleResendRecord, handleSelectRecord, markAsDispatched, showToast]);
 
-  const handleUnsendRecord = useCallback(async (record: CsvPermitRecord) => {
+  const handleUnsendRecord = useCallback(async (record: CsvPermitRecord): Promise<boolean> => {
+    const replacedInfo = getReplacedRowInfo(
+      record,
+      databaseRef.current || [],
+      dispatchedKeysRef.current,
+      unsentKeysRef.current,
+      (rec) => checkIsRecordDispatched(rec, rec.vrm, rec.driverName, rec.dateRequired, dispatchedKeysRef.current, unsentKeysRef.current),
+      undefined,
+      emailTrackingRef.current
+    );
+    if (replacedInfo) {
+      showToast(getReplacedRowBlockedMessage(replacedInfo), "error");
+      return false;
+    }
     handleSelectRecord(record);
     if (permitCardRef.current?.unsend) {
-      await permitCardRef.current.unsend(record);
+      const ok = await permitCardRef.current.unsend(record);
+      return ok !== false;
     } else {
-      await unmarkAsDispatched(record.vrm, record.email, record);
+      return await unmarkAsDispatched(record.vrm, record.email, record);
     }
-  }, [handleSelectRecord, unmarkAsDispatched]);
+  }, [handleSelectRecord, unmarkAsDispatched, showToast]);
 
   const handleBrowseConcessions = useCallback(() => {
     csvPanelRef.current?.browseConcessions();

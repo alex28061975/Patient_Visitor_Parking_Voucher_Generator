@@ -2454,8 +2454,8 @@ describe('DispatchCentre Row Render & Replacement Lock Test Suite (row_render.te
       'PermitCard must check recipient choice in both handleSendClick and handleSendWithOutlook (Enter/Space)'
     );
     assert.ok(
-      permitCardSrc.includes('if (showPendingModal || showUnsendConfirm || recipientChoiceModal)'),
-      'PermitCard keyboard shortcut handler must pause while RecipientChoiceModal is open'
+      permitCardSrc.includes('if (showPendingModal || showUnsendConfirm || recipientChoiceModal || replacedPopupInfo)'),
+      'PermitCard keyboard shortcut handler must pause while RecipientChoiceModal or REPLACED popup is open'
     );
     assert.equal(
       (dispatchSrc.match(/findNewestReplacedRecipientForLiveRow\(/g) || []).length,
@@ -2464,4 +2464,380 @@ describe('DispatchCentre Row Render & Replacement Lock Test Suite (row_render.te
     );
   });
 
+  it('Scenario Q: Red confirmation popups (REPLACED Edit/Unsend, SENT Unsend, CANCELLED Unsend & Undo Cancel - no email), default focus, Escape, failed save leaves row unchanged, unchanged code stock, and dispatched_history loaded ordered by key', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const React = await import('react');
+    const { createRoot } = await import('react-dom/client');
+    const { act } = React;
+    const { DispatchCentre } = await import('../components/DispatchCentre');
+
+    setupJsdom();
+    (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+
+    const liveSent: any = {
+      id: '3301',
+      formId: '3301',
+      vrm: 'RED01AB',
+      driverName: 'Live Sent',
+      email: 'live@example.com',
+      dateRequired: '2026-12-22',
+      validFrom: '2026-12-22',
+      validTo: '2026-12-28',
+      submissionDate: '2026-12-22T08:00:00.000Z',
+      createdAt: '2026-12-22T08:00:00.000Z',
+      hospital: 'Whipps Cross Hospital',
+      ward: 'Acorn Ward',
+      status: 'SENT',
+      isDispatched: true,
+      voucherCode: 'CODE_LIVE_3301',
+      prePaidCode: 'CODE_LIVE_3301'
+    };
+
+    const replacedRow: any = {
+      id: '3302',
+      formId: '3302',
+      vrm: 'RED01AB',
+      driverName: 'Replaced Dup',
+      email: 'dup@example.com',
+      dateRequired: '2026-12-22',
+      validFrom: '2026-12-22',
+      validTo: '2026-12-28',
+      submissionDate: '2026-12-22T09:00:00.000Z',
+      createdAt: '2026-12-22T09:00:00.000Z',
+      hospital: 'Whipps Cross Hospital',
+      ward: 'Acorn Ward',
+      status: 'CANCELLED',
+      isCancelled: true,
+      cancellationReason: 'DUPLICATE_VRM',
+      noEmailResolvedAt: '2026-12-22T09:05:00.000Z',
+      voucherCode: 'CANCELLED',
+      prePaidCode: 'CANCELLED'
+    };
+
+    const cancelledSent: any = {
+      id: '3303',
+      formId: '3303',
+      vrm: 'CAN03CD',
+      driverName: 'Cancelled Emailed',
+      email: 'cancel@example.com',
+      dateRequired: '2026-12-22',
+      validFrom: '2026-12-22',
+      validTo: '2026-12-28',
+      submissionDate: '2026-12-22T10:00:00.000Z',
+      createdAt: '2026-12-22T10:00:00.000Z',
+      hospital: 'Whipps Cross Hospital',
+      ward: 'Acorn Ward',
+      status: 'CANCELLED',
+      isCancelled: true,
+      cancellationReason: 'MANUAL',
+      voucherCode: 'CANCELLED',
+      prePaidCode: 'CANCELLED'
+    };
+
+    const cancelledNoEmail: any = {
+      id: '3304',
+      formId: '3304',
+      vrm: 'NOE04EF',
+      driverName: 'Cancelled NoEmail',
+      email: 'noemail@example.com',
+      dateRequired: '2026-12-22',
+      validFrom: '2026-12-22',
+      validTo: '2026-12-28',
+      submissionDate: '2026-12-22T11:00:00.000Z',
+      createdAt: '2026-12-22T11:00:00.000Z',
+      hospital: 'Whipps Cross Hospital',
+      ward: 'Acorn Ward',
+      status: 'CANCELLED',
+      isCancelled: true,
+      cancellationReason: 'MANUAL',
+      noEmailResolvedAt: '2026-12-22T11:05:00.000Z',
+      voucherCode: 'CANCELLED',
+      prePaidCode: 'CANCELLED'
+    };
+
+    const vouchers: any[] = [
+      { code: 'CODE_LIVE_3301', validFrom: '2026-12-22', validTo: '2026-12-28', status: 'used', isUsed: true },
+      { code: 'STOCK_FREE_9', validFrom: '2026-12-22', validTo: '2026-12-28', status: 'active', isUsed: false }
+    ];
+    const stockBefore = JSON.stringify(vouchers);
+
+    let unsendReturn: boolean = true;
+    let saveReturn: boolean = true;
+    let db: any[] = [liveSent, replacedRow, cancelledSent, cancelledNoEmail];
+    let dispatchedKeys: string[] = ['3301', '3303'];
+    const unsendCalls: any[] = [];
+    const saveCalls: any[] = [];
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    const renderTable = async () => {
+      await act(async () => {
+        root.render(
+          React.createElement(DispatchCentre, {
+            database: db,
+            vouchersDatabase: vouchers,
+            dispatchedKeys,
+            unsentKeys: [],
+            dateRangeFilter: 'all',
+            processingDate: '2026-12-22',
+            onSelectRecord: () => {},
+            onSendRecord: async () => {},
+            onUnsendRecord: async (rec: any) => {
+              unsendCalls.push(rec);
+              if (!unsendReturn) return false;
+              dispatchedKeys = dispatchedKeys.filter(k => k !== String(rec.formId));
+              return true;
+            },
+            onSaveRecord: async (rec: any) => {
+              saveCalls.push(rec);
+              if (!saveReturn) return false;
+              db = db.map(r => (String(r.formId) === String(rec.formId) ? rec : r));
+              return true;
+            }
+          })
+        );
+      });
+    };
+
+    const getDialog = () => document.body.querySelector('[role="dialog"]') as HTMLElement | null;
+    const getBtnIn = (rootEl: Element, label: string) =>
+      Array.from(rootEl.querySelectorAll('button')).find(b => b.textContent?.trim() === label) as HTMLButtonElement | undefined;
+    const getRow = (id: string) => container.querySelector(`tbody tr[data-row-id="${id}"]`) as HTMLTableRowElement;
+
+    try {
+      await renderTable();
+
+      // --- 1. REPLACED row #3302: Unsend opens red popup, Go to #3301 default focus, Cancel/Escape no-op, Go to scrolls & highlights ---
+      await act(async () => {
+        getBtnIn(getRow('3302'), 'Unsend')!.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+      });
+      const repDialog = getDialog()!;
+      assert.ok(repDialog, 'REPLACED Unsend must open popup');
+      assert.ok(repDialog.innerHTML.includes('bg-red-700') && repDialog.innerHTML.includes('text-white'), 'Popup must have red background and white text');
+      assert.ok(repDialog.textContent?.includes('#3302 was replaced by #3301. A new code here will not work and will be wasted. Change the code on #3301 instead.'));
+      const goToBtn = getBtnIn(repDialog, 'Go to #3301')!;
+      const repCancelBtn = getBtnIn(repDialog, 'Cancel')!;
+      assert.ok(goToBtn.className.includes('bg-white') && goToBtn.className.includes('text-red-800'), 'Go to button must be solid white with dark red text');
+      assert.ok(repCancelBtn.className.includes('border-white'), 'Cancel button must be outlined white');
+      assert.equal(document.activeElement, goToBtn, 'Go to #<live> must receive default focus');
+
+      // Escape closes popup with no changes
+      await act(async () => {
+        document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      });
+      assert.equal(getDialog(), null, 'Escape must dismiss REPLACED popup');
+      assert.equal(unsendCalls.length, 0);
+      assert.equal(saveCalls.length, 0);
+
+      // Cancel button closes popup with no changes
+      await act(async () => {
+        getBtnIn(getRow('3302'), 'Edit')!.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+      });
+      assert.ok(getDialog()?.textContent?.includes('#3302 was replaced by #3301'));
+      await act(async () => {
+        getBtnIn(getDialog()!, 'Cancel')!.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+      });
+      assert.equal(getDialog(), null);
+      assert.equal(unsendCalls.length, 0);
+      assert.equal(saveCalls.length, 0);
+
+      // Go to #3301 highlights live row and scrolls without touching stock
+      const scrolledIds: string[] = [];
+      const origScroll = (window.HTMLElement.prototype as any).scrollIntoView;
+      (window.HTMLElement.prototype as any).scrollIntoView = function (this: HTMLElement) {
+        const id = this.getAttribute?.('data-row-id');
+        if (id) scrolledIds.push(id);
+      };
+      try {
+        await act(async () => {
+          getBtnIn(getRow('3302'), 'Unsend')!.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+        });
+        await act(async () => {
+          getBtnIn(getDialog()!, 'Go to #3301')!.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+        });
+        await act(async () => { await new Promise(r => setTimeout(r, 15)); });
+      } finally {
+        (window.HTMLElement.prototype as any).scrollIntoView = origScroll;
+      }
+      assert.equal(getRow('3301').getAttribute('data-highlighted'), 'true');
+      assert.ok(scrolledIds.includes('3301'));
+      assert.equal(JSON.stringify(vouchers), stockBefore);
+
+      // --- 2. SENT row #3301: exact text, Yes/No only, No default focus, Escape/No no-op, failed save leaves row unchanged, Yes succeeds ---
+      await act(async () => {
+        getBtnIn(getRow('3301'), 'Unsend')!.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+      });
+      const sentDialog = getDialog()!;
+      assert.ok(sentDialog.innerHTML.includes('bg-red-700') && sentDialog.innerHTML.includes('text-white'));
+      assert.ok(sentDialog.textContent?.includes('Mark #3301 as not sent? The email cannot be recalled, so the driver still has the code. The row will go back to Send with the same code.'));
+      const sentButtons = Array.from(sentDialog.querySelectorAll('button')).map(b => b.textContent?.trim());
+      assert.deepEqual(sentButtons.sort(), ['No', 'Yes'], 'SENT popup must have Yes and No only');
+      const sentNoBtn = getBtnIn(sentDialog, 'No')!;
+      const sentYesBtn = getBtnIn(sentDialog, 'Yes')!;
+      assert.ok(sentNoBtn.className.includes('bg-white') && sentNoBtn.className.includes('text-red-800'));
+      assert.ok(sentYesBtn.className.includes('border-white'));
+      assert.equal(document.activeElement, sentNoBtn, 'No must receive default focus on SENT popup');
+
+      // Escape = No
+      await act(async () => {
+        document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      });
+      assert.equal(getDialog(), null);
+      assert.equal(unsendCalls.length, 0);
+
+      // No button = no-op
+      await act(async () => {
+        getBtnIn(getRow('3301'), 'Unsend')!.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+      });
+      await act(async () => {
+        getBtnIn(getDialog()!, 'No')!.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+      });
+      assert.equal(getDialog(), null);
+      assert.equal(unsendCalls.length, 0);
+
+      // Failed save on Yes -> shows error and leaves row SENT
+      unsendReturn = false;
+      await act(async () => {
+        getBtnIn(getRow('3301'), 'Unsend')!.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+      });
+      await act(async () => {
+        getBtnIn(getDialog()!, 'Yes')!.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+        await new Promise(r => setTimeout(r, 15));
+      });
+      assert.equal(unsendCalls.length, 1);
+      assert.ok(container.textContent?.includes('Could not unsend #3301'), 'Failed save must display error');
+      assert.ok(dispatchedKeys.includes('3301'), 'Failed save must leave #3301 dispatched');
+      // Dismiss open dialog with No before next step
+      if (getDialog()) {
+        await act(async () => {
+          getBtnIn(getDialog()!, 'No')!.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+        });
+      }
+
+      // Successful save on Yes -> unsends #3301
+      unsendReturn = true;
+      await act(async () => {
+        getBtnIn(getRow('3301'), 'Unsend')!.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+      });
+      await act(async () => {
+        getBtnIn(getDialog()!, 'Yes')!.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+        await new Promise(r => setTimeout(r, 15));
+      });
+      await renderTable();
+      assert.equal(getDialog(), null);
+      assert.equal(dispatchedKeys.includes('3301'), false);
+      assert.equal(JSON.stringify(vouchers), stockBefore, 'Unsend must never touch voucher stock');
+
+      // --- 3a. CANCELLED (not REPLACED) cancellation email sent #3303 ---
+      await act(async () => {
+        getBtnIn(getRow('3303'), 'Unsend')!.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+      });
+      const canDialog = getDialog()!;
+      assert.ok(canDialog.innerHTML.includes('bg-red-700') && canDialog.innerHTML.includes('text-white'));
+      assert.ok(canDialog.textContent?.includes('Mark the cancellation on #3303 as not sent? Any email already received cannot be recalled.'));
+      assert.equal(document.activeElement, getBtnIn(canDialog, 'No'));
+      await act(async () => {
+        document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      });
+      assert.equal(dispatchedKeys.includes('3303'), true, 'Escape must leave #3303 unchanged');
+      await act(async () => {
+        getBtnIn(getRow('3303'), 'Unsend')!.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+      });
+      await act(async () => {
+        getBtnIn(getDialog()!, 'Yes')!.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+        await new Promise(r => setTimeout(r, 15));
+      });
+      await renderTable();
+      assert.equal(dispatchedKeys.includes('3303'), false);
+
+      // --- 3b. CANCELLED (not REPLACED) Cancel - no email #3304 ---
+      saveReturn = false;
+      await act(async () => {
+        getBtnIn(getRow('3304'), 'Undo')!.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+      });
+      const noEmailDialog = getDialog()!;
+      assert.ok(noEmailDialog.innerHTML.includes('bg-red-700') && noEmailDialog.innerHTML.includes('text-white'));
+      assert.ok(noEmailDialog.textContent?.includes('Undo Cancel - no email on #3304? It will return to pending.'));
+      assert.equal(document.activeElement, getBtnIn(noEmailDialog, 'No'));
+      await act(async () => {
+        getBtnIn(noEmailDialog, 'Yes')!.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+        await new Promise(r => setTimeout(r, 15));
+      });
+      assert.ok(container.textContent?.includes('Failed to undo'), 'Failed Undo save must show error');
+      assert.ok(db.find(r => r.id === '3304').noEmailResolvedAt, 'Failed Undo save must leave row unchanged');
+
+      saveReturn = true;
+      await act(async () => {
+        getBtnIn(getDialog()!, 'Yes')!.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+        await new Promise(r => setTimeout(r, 15));
+      });
+      await renderTable();
+      assert.equal(db.find(r => r.id === '3304').noEmailResolvedAt, undefined);
+      assert.equal(JSON.stringify(vouchers), stockBefore, 'No popup button may consume stock');
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+
+    // --- 4. Verify save-before-status-change in App.tsx unmarkAsDispatched ---
+    const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+    const unmarkBlock = appSrc.slice(appSrc.indexOf('const unmarkAsDispatched'), appSrc.indexOf('const clearDispatchedHistory'));
+    const awaitIdx = unmarkBlock.indexOf('await unmarkRecordAsDispatched(targetRecord)');
+    const applyIdx = unmarkBlock.indexOf('applyLocalUnsend()', awaitIdx);
+    assert.ok(awaitIdx > 0 && applyIdx > awaitIdx, 'unmarkAsDispatched must await Supabase delete BEFORE applying local status change');
+
+    // --- 5. dispatched_history loading ordered by key ascending ---
+    const supaSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/lib/supabase.ts'), 'utf8');
+    const orderMatches = supaSrc.match(/\.from\('dispatched_history'\)[\s\S]*?\.range\(from, to\)\s*\.order\('key', \{ ascending: true \}\)/g) || [];
+    assert.ok(orderMatches.length >= 2, 'Primary and column-fallback dispatched_history queries must order by key ascending');
+    const { fetchDispatchedFromSupabase, setSupabaseClientOverride } = await import('../lib/supabase');
+    const queryCalls: Array<{ selectCols: string; from: number; to: number; orderCol: string; asc: boolean }> = [];
+    const mockRows = [
+      { key: '100', dispatch_date: '2026-12-20', dispatch_by: 'Alice' },
+      { key: '200', dispatch_date: '2026-12-21', dispatch_by: 'Bob' },
+      { key: '300', dispatch_date: '2026-12-22', dispatch_by: 'Carol' }
+    ];
+    if (typeof setSupabaseClientOverride === 'function') {
+      const mockClient: any = {
+        from: (table: string) => {
+          assert.equal(table, 'dispatched_history');
+          let selectCols = '';
+          let from = 0;
+          let to = 0;
+          return {
+            select: (cols: string) => {
+              selectCols = cols;
+              return {
+                range: (f: number, t: number) => {
+                  from = f;
+                  to = t;
+                  return {
+                    order: async (col: string, opts: { ascending: boolean }) => {
+                      queryCalls.push({ selectCols, from, to, orderCol: col, asc: opts.ascending });
+                      return { data: mockRows.slice(from, to + 1), error: null };
+                    }
+                  };
+                }
+              };
+            }
+          };
+        }
+      };
+      setSupabaseClientOverride(mockClient);
+      try {
+        const res = await fetchDispatchedFromSupabase();
+        assert.deepEqual(res?.dispatchedKeys, ['100', '200', '300']);
+        assert.equal(queryCalls.length, 1);
+        assert.equal(queryCalls[0].orderCol, 'key');
+        assert.equal(queryCalls[0].asc, true);
+      } finally {
+        setSupabaseClientOverride(null);
+      }
+    }
+  });
+
 });
+

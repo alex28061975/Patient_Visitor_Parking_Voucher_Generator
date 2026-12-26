@@ -82,6 +82,7 @@ import { safeLocalStorage } from "../utils/safeLocalStorage";
 import { isVrmSilentBlockedSync } from "../lib/blocklist";
 import { VoucherCodePicker } from "./VoucherCodePicker";
 import { RecipientChoiceModal } from "./RecipientChoiceModal";
+import { RedConfirmModal } from "./RedConfirmModal";
 import {
   isVoucherForPermitDateRange,
   getVoucherValidFromISO,
@@ -122,7 +123,7 @@ interface DispatchCentreProps {
   onSearchQueryChange?: (query: string) => void;
   onSelectRecord: (record: CsvPermitRecord) => void;
   onSendRecord?: (record: CsvPermitRecord, clipboardSession?: ClipboardWriteSession, recipientOverride?: RecipientOverride) => Promise<void> | void;
-  onUnsendRecord?: (record: CsvPermitRecord) => Promise<void> | void;
+  onUnsendRecord?: (record: CsvPermitRecord) => Promise<boolean | void> | boolean | void;
   onSaveRecord?: (record: CsvPermitRecord) => Promise<boolean | void> | boolean | void;
   onBulkEmail?: () => void;
   onClear?: () => void;
@@ -1678,6 +1679,12 @@ function DispatchCentreComponent({
     replacedById: string;
     targetRecord: CsvPermitRecord | null;
   } | null>(null);
+  const [unsendConfirmModal, setUnsendConfirmModal] = useState<{
+    kind: "sent_unsend" | "cancelled_unsend" | "undo_no_email";
+    record: CsvPermitRecord;
+    rowId: string;
+  } | null>(null);
+  const [unsendConfirmBusy, setUnsendConfirmBusy] = useState<boolean>(false);
   const [recipientChoiceModal, setRecipientChoiceModal] = useState<{
     candidate: ReplacedRecipientCandidate;
     mode: "action" | "sendReplacement";
@@ -1702,17 +1709,6 @@ function DispatchCentreComponent({
       }
     };
   }, []);
-
-  useEffect(() => {
-    if (!replacedEditModalInfo) return;
-    const handleEsc = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setReplacedEditModalInfo(null);
-      }
-    };
-    document.addEventListener("keydown", handleEsc);
-    return () => document.removeEventListener("keydown", handleEsc);
-  }, [replacedEditModalInfo]);
 
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
@@ -2155,21 +2151,41 @@ function DispatchCentreComponent({
     recipientOverride?: RecipientOverride
   ) => {
     const isCancelledForAction = Boolean(cancelled || recordCancellationMap.get(record) || record.isCancelled || (record.status && String(record.status).trim().toUpperCase() === "CANCELLED"));
-    if (!sent) {
-      const actionReplacedInfo = getReplacedRowInfo(
+    const actionReplacedInfo = getReplacedRowInfo(
+      record,
+      vrmIndexMap,
+      dispatchedKeysSet,
+      unsentKeysSet,
+      customIsDispatchedLookup,
+      isCancelledForAction,
+      emailTracking
+    );
+    if (sent && !replacement) {
+      existingClipboardSession?.rejectBlob(new Error("Confirmation required"));
+      if (actionReplacedInfo) {
+        setReplacedEditModalInfo({
+          rowId: actionReplacedInfo.rowId || String(record.formId ?? record.id ?? "").trim(),
+          replacedById: actionReplacedInfo.replacedById,
+          targetRecord: actionReplacedInfo.replacedByPermit || null
+        });
+        return;
+      }
+      setUnsendConfirmModal({
+        kind: isCancelledForAction ? "cancelled_unsend" : "sent_unsend",
         record,
-        vrmIndexMap,
-        dispatchedKeysSet,
-        unsentKeysSet,
-        customIsDispatchedLookup,
-        isCancelledForAction,
-        emailTracking
-      );
+        rowId: String(record.formId ?? record.id ?? "").trim()
+      });
+      return;
+    }
+    if (!sent) {
       if (actionReplacedInfo && (replacement || !isCancelledForAction || actionReplacedInfo.reason === "manual_no_email")) {
         const blockedMsg = getReplacedRowBlockedMessage(actionReplacedInfo);
         existingClipboardSession?.rejectBlob(new Error(blockedMsg));
-        setAssignmentError(blockedMsg);
-        setTimeout(() => setAssignmentError(null), 6000);
+        setReplacedEditModalInfo({
+          rowId: actionReplacedInfo.rowId || String(record.formId ?? record.id ?? "").trim(),
+          replacedById: actionReplacedInfo.replacedById,
+          targetRecord: actionReplacedInfo.replacedByPermit || null
+        });
         return;
       }
     }
@@ -2458,23 +2474,81 @@ function DispatchCentreComponent({
     }
   }, [onSaveRecord]);
 
-  const handleUndoNoEmail = useCallback(async (record: CsvPermitRecord) => {
+  const executeConfirmedUnsend = useCallback(async (record: CsvPermitRecord) => {
     if (!record) return;
     const key = String(record.formId ?? record.id ?? record.vrm);
     setBusyKey(key);
+    setUnsendConfirmBusy(true);
+    try {
+      const res: any = await onUnsendRecord?.(record);
+      if (res === false) {
+        const label = String(record.formId || record.id || record.vrm || "permit").trim();
+        setAssignmentError(`Could not unsend #${label}. The row was left unchanged.`);
+        setTimeout(() => setAssignmentError(null), 6000);
+        return;
+      }
+      setUnsendConfirmModal(null);
+    } catch (err: any) {
+      setAssignmentError(err?.message || "Failed to unsend permit. The row was left unchanged.");
+      setTimeout(() => setAssignmentError(null), 6000);
+    } finally {
+      setBusyKey(null);
+      setUnsendConfirmBusy(false);
+    }
+  }, [onUnsendRecord]);
+
+  const executeConfirmedUndoNoEmail = useCallback(async (record: CsvPermitRecord) => {
+    if (!record) return;
+    const key = String(record.formId ?? record.id ?? record.vrm);
+    setBusyKey(key);
+    setUnsendConfirmBusy(true);
     try {
       const updatedRecord: CsvPermitRecord = {
         ...record,
         noEmailResolvedAt: undefined
       };
-      await onSaveRecord?.(updatedRecord);
+      const res: any = await onSaveRecord?.(updatedRecord);
+      if (res === false) {
+        const label = String(record.formId || record.id || record.vrm || "permit").trim();
+        setAssignmentError(`Failed to undo 'Cancel – no email' for #${label}. The row was left unchanged.`);
+        setTimeout(() => setAssignmentError(null), 6000);
+        return;
+      }
+      setUnsendConfirmModal(null);
     } catch (err: any) {
-      setAssignmentError(err?.message || "Failed to undo 'Cancel – no email'");
+      setAssignmentError(err?.message || "Failed to undo 'Cancel – no email'. The row was left unchanged.");
       setTimeout(() => setAssignmentError(null), 6000);
     } finally {
       setBusyKey(null);
+      setUnsendConfirmBusy(false);
     }
   }, [onSaveRecord]);
+
+  const handleUndoNoEmail = useCallback((record: CsvPermitRecord) => {
+    if (!record) return;
+    const replacedInfo = getReplacedRowInfo(
+      record,
+      vrmIndexMap,
+      dispatchedKeysSet,
+      unsentKeysSet,
+      customIsDispatchedLookup,
+      true,
+      emailTracking
+    );
+    if (replacedInfo) {
+      setReplacedEditModalInfo({
+        rowId: replacedInfo.rowId || String(record.formId ?? record.id ?? "").trim(),
+        replacedById: replacedInfo.replacedById,
+        targetRecord: replacedInfo.replacedByPermit || null
+      });
+      return;
+    }
+    setUnsendConfirmModal({
+      kind: "undo_no_email",
+      record,
+      rowId: String(record.formId ?? record.id ?? "").trim()
+    });
+  }, [vrmIndexMap, dispatchedKeysSet, unsentKeysSet, customIsDispatchedLookup, emailTracking]);
 
   const handleGoToReplacedTarget = useCallback((info: { rowId: string; replacedById: string; targetRecord: CsvPermitRecord | null }) => {
     setReplacedEditModalInfo(null);
@@ -3646,7 +3720,25 @@ function DispatchCentreComponent({
                                     onClick={() => {
                                       if (isBlocked || showUnsendReplacementSent || showSendOrderBlockedAction) return;
                                       if (isManualNoEmailReplaced) {
-                                        handleUndoNoEmail(record);
+                                        const replacedInfo = getReplacedRowInfo(
+                                          record,
+                                          vrmIndexMap,
+                                          dispatchedKeysSet,
+                                          unsentKeysSet,
+                                          customIsDispatchedLookup,
+                                          isCancelledRow,
+                                          emailTracking
+                                        );
+                                        setReplacedEditModalInfo({
+                                          rowId: replacedInfo?.rowId || excelId,
+                                          replacedById: replacedInfo?.replacedById || replacedOriginalId,
+                                          targetRecord:
+                                            replacedInfo?.replacedByPermit ||
+                                            noEmailReplacedOriginal ||
+                                            noEmailResolution?.relatedPermit ||
+                                            origSentPermit ||
+                                            null
+                                        });
                                         return;
                                       }
                                       if (showSendReplacementAction && origSentPermit) {
@@ -4061,46 +4153,46 @@ function DispatchCentreComponent({
           </div>
         )}
       </div>
-      {replacedEditModalInfo && createPortal(
-        <div
-          className="fixed inset-0 z-[100000] flex items-center justify-center p-4 bg-slate-900/70 backdrop-blur-xs"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="replaced-row-modal-title"
-          onClick={() => setReplacedEditModalInfo(null)}
-        >
-          <div
-            className="w-full max-w-md bg-white dark:bg-[#071b30] border border-slate-200 dark:border-[#1e436c] rounded-xl shadow-2xl p-5 text-left"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <h3
-              id="replaced-row-modal-title"
-              className="text-sm font-bold text-slate-900 dark:text-white mb-2"
-            >
-              {`#${replacedEditModalInfo.rowId} was replaced`}
-            </h3>
-            <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-200 leading-relaxed mb-5">
-              {getReplacedRowBlockedMessage(replacedEditModalInfo)}
-            </p>
-            <div className="flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setReplacedEditModalInfo(null)}
-                className="px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer transition-colors"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={() => handleGoToReplacedTarget(replacedEditModalInfo)}
-                className="px-3 py-1.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg shadow-sm cursor-pointer transition-colors"
-              >
-                {`Go to #${replacedEditModalInfo.replacedById}`}
-              </button>
-            </div>
-          </div>
-        </div>,
-        document.body
+      {replacedEditModalInfo && (
+        <RedConfirmModal
+          title={`#${replacedEditModalInfo.rowId} was replaced`}
+          message={getReplacedRowBlockedMessage(replacedEditModalInfo)}
+          primaryLabel={`Go to #${replacedEditModalInfo.replacedById}`}
+          secondaryLabel="Cancel"
+          primaryFirst
+          onPrimary={() => handleGoToReplacedTarget(replacedEditModalInfo)}
+          onSecondary={() => setReplacedEditModalInfo(null)}
+          onDismiss={() => setReplacedEditModalInfo(null)}
+        />
+      )}
+      {unsendConfirmModal && (
+        <RedConfirmModal
+          title={
+            unsendConfirmModal.kind === "undo_no_email"
+              ? "Undo Cancel - no email"
+              : "Mark as not sent"
+          }
+          message={
+            unsendConfirmModal.kind === "sent_unsend"
+              ? `Mark #${unsendConfirmModal.rowId} as not sent? The email cannot be recalled, so the driver still has the code. The row will go back to Send with the same code.`
+              : unsendConfirmModal.kind === "cancelled_unsend"
+                ? `Mark the cancellation on #${unsendConfirmModal.rowId} as not sent? Any email already received cannot be recalled.`
+                : `Undo Cancel - no email on #${unsendConfirmModal.rowId}? It will return to pending.`
+          }
+          primaryLabel="No"
+          secondaryLabel="Yes"
+          busy={unsendConfirmBusy}
+          onPrimary={() => setUnsendConfirmModal(null)}
+          onSecondary={() => {
+            const target = unsendConfirmModal;
+            if (target.kind === "undo_no_email") {
+              void executeConfirmedUndoNoEmail(target.record);
+            } else {
+              void executeConfirmedUnsend(target.record);
+            }
+          }}
+          onDismiss={() => setUnsendConfirmModal(null)}
+        />
       )}
       {recipientChoiceModal && (
         <RecipientChoiceModal

@@ -477,7 +477,7 @@ describe('Cancel – no email Test Suite (cancel_no_email.test.ts)', () => {
     assert.ok(unsentDupAfter.querySelector('[data-testid="no-email-label"]'), 'DUPLICATE_VRM with unsent original must keep No email label');
     assert.ok(unsentDupAfter.querySelectorAll('td')[12].textContent?.includes('Undo'), 'DUPLICATE_VRM with unsent original must keep Undo button');
 
-    // 4. Click enabled red "Unsend" on Alice Reapplied -> clears ONLY noEmailResolvedAt, returns to Send replacement, does NOT call onUnsendRecord or touch original
+    // 4. Click enabled red "Unsend" on REPLACED Alice Reapplied -> opens red REPLACED popup and changes nothing
     const unsendDuplicateBtn = Array.from(getRowByDriver('Alice Reapplied')!.querySelectorAll('td')[12].querySelectorAll('button')).find(
       (b) => b.textContent?.trim() === 'Unsend'
     ) as HTMLButtonElement;
@@ -487,48 +487,34 @@ describe('Cancel – no email Test Suite (cancel_no_email.test.ts)', () => {
       unsendDuplicateBtn.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
     });
 
-    assert.equal(unsendCalls.length, 0, 'Unsend on no-email REPLACED duplicate must NOT call onUnsendRecord / unmarkAsDispatched');
-    assert.equal(saveCalls.length, 4);
-    assert.equal(saveCalls[3].id, '9101', 'Only duplicate record is saved');
-    assert.equal(saveCalls[3].noEmailResolvedAt, undefined, 'Unsend must clear noEmailResolvedAt');
-    assert.equal(saveCalls[3].cancellationReason, 'DUPLICATE_VRM', 'Unsend keeps DUPLICATE_VRM unchanged');
-    assert.equal(saveCalls[3].status, 'CANCELLED');
-    assert.equal(saveCalls[3].replacementSentAt, undefined, 'replacementSentAt must never be written');
+    const replacedDialog = dom.window.document.body.querySelector('[role="dialog"]') as HTMLElement | null;
+    assert.ok(replacedDialog, 'Clicking Unsend on REPLACED row must open the red replaced warning popup');
+    assert.ok(
+      replacedDialog.textContent?.includes('#9101 was replaced by #9100. A new code here will not work and will be wasted. Change the code on #9100 instead.'),
+      'Popup must show exact REPLACED warning message with row numbers from data'
+    );
+    const replacedCancelBtn = Array.from(replacedDialog.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === 'Cancel'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      replacedCancelBtn.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+    });
 
-    // Original permit #9100 remains completely untouched & emailTracking untouched
+    assert.equal(dom.window.document.body.querySelector('[role="dialog"]'), null, 'Cancel must close popup');
+    assert.equal(unsendCalls.length, 0, 'Unsend on REPLACED duplicate must NOT call onUnsendRecord / unmarkAsDispatched');
+    assert.equal(saveCalls.length, 3, 'Unsend on REPLACED duplicate must NOT save or mutate any row');
+
+    // Original permit #9100 and duplicate #9101 remain completely untouched & emailTracking untouched
     const origAfter = dbState.find((r) => r.id === '9100')!;
     assert.equal(origAfter.status, 'SENT');
     assert.equal(origAfter.isDispatched, true);
     assert.equal(origAfter.replacementSentAt, undefined);
     assert.deepEqual(initialEmailTracking, {}, 'emailTracking must remain completely untouched');
+    assert.ok(getRowByDriver('Alice Reapplied')!.textContent?.includes('REPLACED'), 'REPLACED chip must remain unchanged');
+    assert.ok(getRowByDriver('Alice Reapplied')!.textContent?.includes('→ #9100'), 'Arrow must remain unchanged');
+    assert.equal(dbState.find((r) => r.id === '9101')!.noEmailResolvedAt !== undefined, true, 'noEmailResolvedAt must stay set');
 
-    // Duplicate record in state matches its exact state before Cancel – no email
-    const dupRestoredInDb = JSON.parse(JSON.stringify(dbState.find((r) => r.id === '9101')!));
-    assert.deepEqual(dupRestoredInDb, initialReappliedDupSnapshot, 'Unsend must restore duplicate record to exact state before Cancel – no email');
-
-    const restoredRow = getRowByDriver('Alice Reapplied')!;
-    assert.equal(restoredRow.textContent?.includes('REPLACED'), false, 'REPLACED chip disappears after Unsend');
-    assert.equal(restoredRow.textContent?.includes('→ #9100'), false, 'Arrow disappears after Unsend');
-    assert.ok(restoredRow.querySelectorAll('td')[12].textContent?.includes('Send replacement'), 'Row returns to Send replacement after Unsend');
-    assert.ok(container.textContent?.includes('Re-applied (2)'), 'Re-applied count restores after Unsend');
-
-    // Verify REPLACED filter excludes Alice Reapplied again, and REAPPLIED filter includes it again
-    await act(async () => {
-      statusSelect.value = 'REPLACED';
-      statusSelect.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
-    });
-    assert.equal(Boolean(getRowByDriver('Alice Reapplied')), false, 'REPLACED filter must exclude row after Unsend');
-    await act(async () => {
-      statusSelect.value = 'REAPPLIED';
-      statusSelect.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
-    });
-    assert.ok(getRowByDriver('Alice Reapplied'), 'REAPPLIED filter includes row again after Unsend');
-    await act(async () => {
-      statusSelect.value = 'ALL';
-      statusSelect.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
-    });
-
-    // 5. Undo on non-duplicate MANUAL row clears noEmailResolvedAt and returns to Send
+    // 5. Undo on non-duplicate MANUAL row opens Popup 3, and clicking Yes clears noEmailResolvedAt and returns to Send
     const manualUndoBtn = Array.from(getRowByDriver('Charlie Manual Cancel')!.querySelectorAll('td')[12].querySelectorAll('button')).find(
       (b) => b.textContent?.trim() === 'Undo'
     ) as HTMLButtonElement;
@@ -536,9 +522,22 @@ describe('Cancel – no email Test Suite (cancel_no_email.test.ts)', () => {
     await act(async () => {
       manualUndoBtn.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
     });
-    assert.equal(saveCalls.length, 5);
-    assert.equal(saveCalls[4].noEmailResolvedAt, undefined);
-    assert.equal(saveCalls[4].cancellationReason, 'MANUAL');
+    const undoDialog = dom.window.document.body.querySelector('[role="dialog"]') as HTMLElement | null;
+    assert.ok(undoDialog, 'Undo on non-REPLACED Cancel - no email row must open confirmation popup');
+    assert.ok(
+      undoDialog.textContent?.includes('Undo Cancel - no email on #9102? It will return to pending.'),
+      'Popup must show exact Undo Cancel - no email message'
+    );
+    const undoYesBtn = Array.from(undoDialog.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === 'Yes'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      undoYesBtn.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+      await Promise.resolve();
+    });
+    assert.equal(saveCalls.length, 4);
+    assert.equal(saveCalls[3].noEmailResolvedAt, undefined);
+    assert.equal(saveCalls[3].cancellationReason, 'MANUAL');
     assert.equal(getRowByDriver('Charlie Manual Cancel')?.querySelector('[data-testid="no-email-label"]'), null);
     assert.equal(getRowByDriver('Charlie Manual Cancel')?.querySelectorAll('td')[12].querySelectorAll('button')[1].textContent?.trim(), 'Send');
 

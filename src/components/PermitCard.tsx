@@ -37,6 +37,7 @@ import {
   type ReplacedRecipientCandidate
 } from "../utils/csvParser";
 import { RecipientChoiceModal } from "./RecipientChoiceModal";
+import { RedConfirmModal } from "./RedConfirmModal";
 import { getRecordKeys, checkIsRecordDispatched, getRecordPrimaryKey, startQrClipboardWrite, type ClipboardWriteSession } from "../utils/dispatchUtils";
 export { startQrClipboardWrite, type ClipboardWriteSession };
 import { 
@@ -187,6 +188,11 @@ function PermitCardInner({
   const [copyStatus, setCopyStatus] = useState<"idle" | "success" | "error">("idle");
   const [downloadStatus, setDownloadStatus] = useState<"idle" | "success">("idle");
   const [showUnsendConfirm, setShowUnsendConfirm] = useState<boolean>(false);
+  const [unsendBusy, setUnsendBusy] = useState<boolean>(false);
+  const [replacedPopupInfo, setReplacedPopupInfo] = useState<{
+    rowId: string;
+    replacedById: string;
+  } | null>(null);
   const cardRef = useRef<HTMLDivElement>(null);
   const lastQrPayloadRef = useRef<string>("");
 
@@ -1148,17 +1154,8 @@ function PermitCardInner({
     }
   };
 
-  const handleUnsendClick = () => {
-    if (!isCurrentDispatched) {
-      showToast(`ℹ️ ${data.name || "Driver"} is already set to SEND.`);
-      return;
-    }
-    setShowUnsendConfirm(true);
-  };
-
-  const handleConfirmUnsend = async () => {
-    setShowUnsendConfirm(false);
-    const matchedRecord = (activeIndex !== -1 && matchingPermits[activeIndex])
+  const getActivePermitRecord = (): CsvPermitRecord => {
+    return (activeIndex !== -1 && matchingPermits[activeIndex])
       ? matchingPermits[activeIndex]
       : (database ? database.find(r => (data.formId && (r.formId === data.formId || r.id === data.formId))) : undefined) || {
           id: data.id,
@@ -1167,21 +1164,65 @@ function PermitCardInner({
           driverName: data.name,
           dateRequired: data.validFrom || data.todayDate,
           email: data.email,
-          ward: data.ward
+          ward: data.ward,
+          hospital: data.site || "",
+          status: isCancelled ? "CANCELLED" : (isCurrentDispatched ? "SENT" : "PENDING"),
+          isCancelled
         };
-    const res = await unmarkAsDispatched?.(data.vrm, data.email, matchedRecord);
-    if (res !== false) {
+  };
+
+  const handleUnsendClick = () => {
+    const matchedRecord = getActivePermitRecord();
+    const replacedInfo = getReplacedRowInfo(
+      matchedRecord,
+      vrmIndexMap,
+      dispatchedKeysSet,
+      unsentKeysSet,
+      isRecordDispatched,
+      isCancelled,
+      emailTracking
+    );
+    if (replacedInfo) {
+      setReplacedPopupInfo({
+        rowId: replacedInfo.rowId || String(matchedRecord.formId ?? matchedRecord.id ?? "").trim(),
+        replacedById: replacedInfo.replacedById
+      });
+      return;
+    }
+    if (!isCurrentDispatched) {
+      showToast(`ℹ️ ${data.name || "Driver"} is already set to SEND.`);
+      return;
+    }
+    setShowUnsendConfirm(true);
+  };
+
+  const handleConfirmUnsend = async () => {
+    const matchedRecord = getActivePermitRecord();
+    setUnsendBusy(true);
+    try {
+      const res = await unmarkAsDispatched?.(data.vrm, data.email, matchedRecord);
+      if (res === false) {
+        showToast("❌ Failed to unsend. The row was left unchanged.", "error");
+        return;
+      }
+      setShowUnsendConfirm(false);
       setLastDispatchedCodeMap(prev => {
         const next = { ...prev };
         delete next[recordKeyStr];
         return next;
       });
       showToast(`✅ ${data.name || "Driver"} marked as SEND. Send button now available.`);
+    } catch (err: any) {
+      showToast(`❌ ${err?.message || "Failed to unsend. The row was left unchanged."}`, "error");
+    } finally {
+      setUnsendBusy(false);
     }
   };
 
   const handleCancelUnsend = () => {
-    setShowUnsendConfirm(false);
+    if (!unsendBusy) {
+      setShowUnsendConfirm(false);
+    }
   };
 
   const [showOutlookSettings, setShowOutlookSettings] = useState<boolean>(false);
@@ -2547,7 +2588,7 @@ function PermitCardInner({
   useEffect(() => {
     if (isOffscreen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (showPendingModal || showUnsendConfirm || recipientChoiceModal) {
+      if (showPendingModal || showUnsendConfirm || recipientChoiceModal || replacedPopupInfo) {
         return;
       }
       const activeElem = document.activeElement;
@@ -2585,7 +2626,7 @@ function PermitCardInner({
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOffscreen, showPendingModal, showUnsendConfirm, recipientChoiceModal, matchingPermits, activeIndex, qrUrlSmall, isCurrentDispatched, onSelectRecord, handleSendWithOutlook]);
+  }, [isOffscreen, showPendingModal, showUnsendConfirm, recipientChoiceModal, replacedPopupInfo, matchingPermits, activeIndex, qrUrlSmall, isCurrentDispatched, onSelectRecord, handleSendWithOutlook]);
 
   useImperativeHandle(ref, () => ({
     send: (record?: CsvPermitRecord, options?: { skipDispatch?: boolean; isReplacement?: boolean; clipboardSession?: ClipboardWriteSession; skipAutoNoEmail?: boolean; recipientOverride?: RecipientOverride }) => handleSendClick(record, options),
@@ -2594,13 +2635,26 @@ function PermitCardInner({
     unsend: async (record?: CsvPermitRecord) => {
       const matchedRecord = record || (activeIndex !== -1 && matchingPermits[activeIndex] ? matchingPermits[activeIndex] : null) || (database ? database.find(r => (data.formId && (r.formId === data.formId || r.id === data.formId))) : undefined) || record;
       if (!matchedRecord) return false;
+      const replacedInfo = getReplacedRowInfo(
+        matchedRecord,
+        vrmIndexMap,
+        dispatchedKeysSet,
+        unsentKeysSet,
+        isRecordDispatched,
+        undefined,
+        emailTracking
+      );
+      if (replacedInfo) {
+        showToast(getReplacedRowBlockedMessage(replacedInfo), "error");
+        return false;
+      }
       const targetVrm = record?.vrm || data.vrm;
       const targetEmail = record?.email || data.email;
       const result = await unmarkAsDispatched?.(targetVrm, targetEmail, matchedRecord);
       return result !== false;
     },
     print: handlePrint,
-  }), [handleSendClick, sendOne, bulkEmail, isCurrentDispatched, activeIndex, matchingPermits, database, data, unmarkAsDispatched, handlePrint]);
+  }), [handleSendClick, sendOne, bulkEmail, isCurrentDispatched, activeIndex, matchingPermits, database, data, unmarkAsDispatched, handlePrint, vrmIndexMap, dispatchedKeysSet, unsentKeysSet, isRecordDispatched, emailTracking]);
 
   return (
     <div className={`flex flex-col items-center ${previewOnly ? "gap-0" : "gap-4"} w-full`}>
@@ -3235,42 +3289,40 @@ function PermitCardInner({
         document.body
       )}
 
-      {showUnsendConfirm && (
-        <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-slate-900/60 dark:bg-slate-950/80 backdrop-blur-sm">
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-sm w-full p-5 shadow-2xl space-y-4 text-left">
-            <div className="flex items-start gap-3">
-              <div className="bg-rose-50 dark:bg-rose-950/30 p-2 rounded-full shrink-0">
-                <RotateCcw className="w-5 h-5 text-rose-600 dark:text-rose-400" />
-              </div>
-              <div className="space-y-1">
-                <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 font-sans">
-                  Confirm Action
-                </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400 leading-normal font-medium">
-                  Are you sure you want to Unsend this voucher?
-                </p>
-              </div>
-            </div>
-            
-            <div className="flex items-center gap-2.5 pt-1.5 justify-end">
-              <button
-                type="button"
-                onClick={handleCancelUnsend}
-                className="px-3.5 py-1.5 border border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-850 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-300 transition-colors cursor-pointer select-none"
-              >
-                No
-              </button>
-              <button
-                type="button"
-                onClick={handleConfirmUnsend}
-                className="px-4 py-1.5 bg-red-600 hover:bg-red-700 text-white rounded-xl text-xs font-bold transition-all cursor-pointer shadow-sm select-none"
-              >
-                Yes
-              </button>
-            </div>
-          </div>
-        </div>
+      {replacedPopupInfo && (
+        <RedConfirmModal
+          title={`#${replacedPopupInfo.rowId} was replaced`}
+          message={getReplacedRowBlockedMessage(replacedPopupInfo)}
+          primaryLabel={`Go to #${replacedPopupInfo.replacedById}`}
+          secondaryLabel="Cancel"
+          primaryFirst
+          onPrimary={() => setReplacedPopupInfo(null)}
+          onSecondary={() => setReplacedPopupInfo(null)}
+          onDismiss={() => setReplacedPopupInfo(null)}
+        />
       )}
+
+      {showUnsendConfirm && (() => {
+        const activeRow = getActivePermitRecord();
+        const activeRowId = String(activeRow.formId ?? activeRow.id ?? data.formId ?? data.id ?? "").trim();
+        const activeIsCancelled = Boolean(isCancelled || String(activeRow.status || "").trim().toUpperCase() === "CANCELLED");
+        return (
+          <RedConfirmModal
+            title="Mark as not sent"
+            message={
+              activeIsCancelled
+                ? `Mark the cancellation on #${activeRowId} as not sent? Any email already received cannot be recalled.`
+                : `Mark #${activeRowId} as not sent? The email cannot be recalled, so the driver still has the code. The row will go back to Send with the same code.`
+            }
+            primaryLabel="No"
+            secondaryLabel="Yes"
+            busy={unsendBusy}
+            onPrimary={handleCancelUnsend}
+            onSecondary={() => { void handleConfirmUnsend(); }}
+            onDismiss={handleCancelUnsend}
+          />
+        );
+      })()}
 
       {!previewOnly && showPendingModal && (
         <div 
