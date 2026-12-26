@@ -1724,5 +1724,348 @@ describe('DispatchCentre Row Render & Replacement Lock Test Suite (row_render.te
     }
   });
 
+  it('Scenario O: REPLACED row #3243 ("→ #3225") opens in-app popup on Edit, Go to #3225 reveals/scrolls/highlights live row, blocks code changes across all routes without consuming stock, and live row #3225 remains editable', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const React = await import('react');
+    const { createRoot } = await import('react-dom/client');
+    const { act } = React;
+    const {
+      getReplacedRowInfo,
+      getReplacedRowBlockedMessage,
+      isAssigningOrChangingVoucherCode
+    } = await import('../utils/csvParser');
+    const { executeReplacementResendTransaction } = await import('../App');
+    const { DispatchCentre } = await import('../components/DispatchCentre');
+    const { EditRecordModal } = await import('../components/EditRecordModal');
+
+    setupJsdom();
+    (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+
+    const p3225: any = {
+      id: '3225',
+      formId: '3225',
+      vrm: 'AB25XYZ',
+      driverName: 'Jane Live',
+      email: 'jane@example.com',
+      phone: '07700900123',
+      dateRequired: '2026-12-22',
+      validFrom: '2026-12-22',
+      validTo: '2026-12-28',
+      submissionDate: '2026-12-22T08:00:00.000Z',
+      createdAt: '2026-12-22T08:00:00.000Z',
+      hospital: 'Whipps Cross Hospital',
+      ward: 'Acorn Ward',
+      status: 'SENT',
+      isDispatched: true,
+      voucherCode: 'LIVE_CODE_1',
+      prePaidCode: 'LIVE_CODE_1'
+    };
+
+    const p3243: any = {
+      id: '3243',
+      formId: '3243',
+      vrm: 'AB25XYZ',
+      driverName: 'Jane Live',
+      email: 'jane@example.com',
+      phone: '07700900123',
+      dateRequired: '2026-12-22',
+      validFrom: '2026-12-22',
+      validTo: '2026-12-28',
+      submissionDate: '2026-12-22T09:00:00.000Z',
+      createdAt: '2026-12-22T09:00:00.000Z',
+      hospital: 'Whipps Cross Hospital',
+      ward: 'Acorn Ward',
+      status: 'CANCELLED',
+      isCancelled: true,
+      cancellationReason: 'DUPLICATE_VRM',
+      noEmailResolvedAt: '2026-12-22T09:05:00.000Z',
+      voucherCode: 'CANCELLED',
+      prePaidCode: 'CANCELLED'
+    };
+
+    const vouchers: any[] = [
+      { code: 'LIVE_CODE_1', validFrom: '2026-12-22', validTo: '2026-12-28', status: 'used', isUsed: true },
+      { code: 'FREE_CODE_99', validFrom: '2026-12-22', validTo: '2026-12-28', status: 'active', isUsed: false }
+    ];
+
+    const expectedMsg = '#3243 was replaced by #3225. A new code here will not work and will be wasted. Change the code on #3225 instead.';
+
+    // 1. Canonical helpers: #3243 is replaced by #3225; live #3225 is NOT replaced
+    const info3243 = getReplacedRowInfo(p3243, [p3225, p3243], ['3225'], [], undefined, undefined, {});
+    assert.ok(info3243, '#3243 must be detected as a REPLACED row');
+    assert.equal(info3243?.rowId, '3243');
+    assert.equal(info3243?.replacedById, '3225');
+    assert.equal(getReplacedRowBlockedMessage(info3243!), expectedMsg);
+    assert.equal(
+      getReplacedRowInfo(p3225, [p3225, p3243], ['3225'], [], undefined, undefined, {}),
+      null,
+      'Live row #3225 must NOT be detected as replaced'
+    );
+    assert.equal(
+      isAssigningOrChangingVoucherCode(p3243, { ...p3243, noEmailResolvedAt: undefined }),
+      false,
+      'Undo Cancel – no email toggle must not be treated as a voucher code change'
+    );
+    assert.equal(
+      isAssigningOrChangingVoucherCode(p3243, { ...p3243, replacementCode: 'FREE_CODE_99' }),
+      true,
+      'Setting replacementCode on #3243 must be detected as a voucher code change'
+    );
+
+    // 2. executeReplacementResendTransaction refuses #3243 with zero API calls and unchanged stock
+    let resendApiCalled = false;
+    let resendToast = '';
+    let stockAfterRefusedResend = vouchers.map(v => ({ ...v }));
+    const resendOk = await executeReplacementResendTransaction(
+      { ...p3243, replacementCode: 'FREE_CODE_99' },
+      undefined,
+      {
+        getFormData: () => ({ ...p3243, todayDate: '2026-12-22' } as any),
+        getDatabase: () => [p3225, p3243],
+        getVouchersDatabase: () => stockAfterRefusedResend,
+        getCustomVouchers: () => ({}),
+        getEmailTracking: () => ({}),
+        applyEmailTracking: () => {},
+        applyVouchersDatabase: (next) => { stockAfterRefusedResend = next; },
+        applyDatabase: () => { throw new Error('Database must not be mutated for REPLACED row'); },
+        applyCustomVouchers: () => { throw new Error('Custom vouchers must not be mutated for REPLACED row'); },
+        applyFormData: () => {},
+        storageMode: 'offline',
+        isSupabaseConfigured: () => false,
+        checkVrmBlocked: async () => false,
+        resendEmailApi: async () => { resendApiCalled = true; return { ok: true, status: 200 }; },
+        confirmEmailApi: async () => true,
+        revertEmailApi: async () => true,
+        updatePermitInSupabase: async () => true,
+        refreshFromSupabase: async () => true,
+        markAsDispatched: async () => true,
+        isRecordCurrentlyDispatched: (rec) => String(rec.formId) === '3225',
+        getDispatchSnapshot: () => ({ dispatchedKeys: ['3225'], dispatchDates: {}, dispatchBy: {}, unsentKeys: [] }),
+        selectRecord: () => {},
+        sendOne: async () => { throw new Error('sendOne must not be called for REPLACED row'); },
+        showToast: (msg) => { resendToast = msg; }
+      }
+    );
+    assert.equal(resendOk, false, 'executeReplacementResendTransaction must refuse REPLACED row #3243');
+    assert.equal(resendApiCalled, false, 'resendEmailApi must NOT be called for REPLACED row #3243');
+    assert.equal(resendToast, expectedMsg);
+    assert.equal(
+      stockAfterRefusedResend.find(v => v.code === 'FREE_CODE_99')?.isUsed,
+      false,
+      'FREE_CODE_99 stock must remain unused after refused resend'
+    );
+
+    // 3. DispatchCentre Edit popup, filter-clear + scroll + highlight on Go to #3225, Choose Code blocked, live row #3225 editable
+    const editedRecords: any[] = [];
+    const savedRecords: any[] = [];
+    const scrolledRows: string[] = [];
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(
+          React.createElement(DispatchCentre, {
+            database: [p3243, p3225],
+            vouchersDatabase: vouchers,
+            dispatchedKeys: ['3225'],
+            unsentKeys: [],
+            dateRangeFilter: 'all',
+            processingDate: '2026-12-22',
+            onSelectRecord: () => {},
+            onSendRecord: async () => {},
+            onResendRecord: async () => {},
+            onUnsendRecord: async () => {},
+            onSaveRecord: async (rec: any) => { savedRecords.push(rec); },
+            onEditRecord: (rec: any) => { editedRecords.push(rec); }
+          })
+        );
+      });
+
+      const getRowById = (id: string) =>
+        container.querySelector(`tbody tr[data-row-id="${id}"]`) as HTMLTableRowElement | null;
+
+      // Stub scrollIntoView on #3225
+      const row3225Initial = getRowById('3225');
+      assert.ok(row3225Initial, 'Live row #3225 should render');
+      (row3225Initial as any).scrollIntoView = () => { scrolledRows.push('3225'); };
+
+      // Filter table to Status: REPLACED so #3225 is hidden
+      const statusSelect = Array.from(container.querySelectorAll('select')).find(sel =>
+        Array.from(sel.options).some(o => o.value === 'REPLACED')
+      ) as HTMLSelectElement | undefined;
+      assert.ok(statusSelect, 'Status filter dropdown must exist');
+      await act(async () => {
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, 'value')?.set;
+        setter?.call(statusSelect, 'REPLACED');
+        statusSelect.dispatchEvent(new window.Event('change', { bubbles: true }));
+      });
+      assert.equal(getRowById('3225'), null, '#3225 should be hidden when filtered to REPLACED');
+      const row3243 = getRowById('3243');
+      assert.ok(row3243, '#3243 should be visible when filtered to REPLACED');
+
+      // Select #3243 and try Choose Code picker -> refused, onSaveRecord not called, error shown
+      await act(async () => {
+        row3243.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+      });
+      const pickerInput = container.querySelector('input[role="combobox"]') as HTMLInputElement | null;
+      assert.ok(pickerInput, 'Choose Code VoucherCodePicker must render');
+      await act(async () => {
+        pickerInput.focus();
+      });
+      const freeOption = Array.from(container.querySelectorAll('[role="option"]')).find(el =>
+        el.textContent?.includes('FREE_CODE_99')
+      ) as HTMLElement | undefined;
+      assert.ok(freeOption, 'FREE_CODE_99 option should appear in Choose Code picker');
+      await act(async () => {
+        freeOption.dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true }));
+        freeOption.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+      });
+      assert.equal(savedRecords.length, 0, 'Choose Code on REPLACED row #3243 must not call onSaveRecord');
+      assert.ok(
+        container.textContent?.includes(expectedMsg),
+        'Choose Code on REPLACED row #3243 must show the blocked error message'
+      );
+
+      // Click Edit on #3243 -> opens popup instead of editor
+      const editBtn3243 = Array.from(row3243.querySelectorAll('button')).find(
+        b => b.textContent?.trim() === 'Edit'
+      ) as HTMLButtonElement | undefined;
+      assert.ok(editBtn3243, 'Edit button must exist on #3243');
+      await act(async () => {
+        editBtn3243.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+      });
+      assert.equal(editedRecords.length, 0, 'Clicking Edit on REPLACED row #3243 must NOT call onEditRecord');
+      const dialog = document.body.querySelector('[role="dialog"]') as HTMLElement | null;
+      assert.ok(dialog, 'In-app replaced-row popup must open when clicking Edit on #3243');
+      assert.ok(dialog.textContent?.includes(expectedMsg), 'Popup must contain exact replacement warning text');
+
+      // Cancel closes popup cleanly
+      const cancelBtn = Array.from(dialog.querySelectorAll('button')).find(b => b.textContent?.trim() === 'Cancel') as HTMLButtonElement | undefined;
+      assert.ok(cancelBtn, 'Popup must have Cancel button');
+      await act(async () => {
+        cancelBtn.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+      });
+      assert.equal(document.body.querySelector('[role="dialog"]'), null, 'Cancel must close the popup');
+
+      // Reopen Edit popup and click "Go to #3225" -> clears filter, scrolls to #3225, highlights #3225
+      await act(async () => {
+        editBtn3243.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+      });
+      const dialog2 = document.body.querySelector('[role="dialog"]') as HTMLElement | null;
+      assert.ok(dialog2, 'Popup must reopen on second Edit click');
+      const goToBtn = Array.from(dialog2.querySelectorAll('button')).find(b => b.textContent?.trim() === 'Go to #3225') as HTMLButtonElement | undefined;
+      assert.ok(goToBtn, 'Popup must have "Go to #3225" button');
+
+      // Intercept scrollIntoView on newly mounted tr elements
+      const origScrollIntoView = (window.HTMLElement.prototype as any).scrollIntoView;
+      (window.HTMLElement.prototype as any).scrollIntoView = function (this: HTMLElement) {
+        const id = this.getAttribute?.('data-row-id');
+        if (id) scrolledRows.push(id);
+      };
+      try {
+        await act(async () => {
+          goToBtn.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+        });
+        await act(async () => {
+          await new Promise(r => setTimeout(r, 20));
+        });
+      } finally {
+        (window.HTMLElement.prototype as any).scrollIntoView = origScrollIntoView;
+      }
+
+      const row3225After = getRowById('3225');
+      assert.ok(row3225After, 'Live row #3225 must be shown after clicking Go to #3225');
+      assert.equal(row3225After.getAttribute('data-highlighted'), 'true', 'Live row #3225 must be highlighted after Go to #3225');
+      assert.ok(scrolledRows.includes('3225'), 'Go to #3225 must scroll to row #3225');
+
+      // (b) Live row #3225 can still be edited normally
+      const editBtn3225 = Array.from(row3225After.querySelectorAll('button')).find(
+        b => b.textContent?.trim() === 'Edit'
+      ) as HTMLButtonElement | undefined;
+      assert.ok(editBtn3225, 'Edit button must exist on live row #3225');
+      await act(async () => {
+        editBtn3225.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+      });
+      assert.equal(editedRecords.length, 1, 'Clicking Edit on live row #3225 must call onEditRecord');
+      assert.equal(String(editedRecords[0].formId), '3225');
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+
+    // 4. EditRecordModal defense-in-depth: refuses code change on #3243, allows on #3225
+    const modalSaves: any[] = [];
+    const modalContainer = document.createElement('div');
+    document.body.appendChild(modalContainer);
+    const modalRoot = createRoot(modalContainer);
+    try {
+      await act(async () => {
+        modalRoot.render(
+          React.createElement(EditRecordModal, {
+            isOpen: true,
+            record: p3243,
+            database: [p3225, p3243],
+            vouchersDatabase: vouchers,
+            dispatchedKeys: ['3225'],
+            unsentKeys: [],
+            onClose: () => {},
+            onSave: (rec: any) => { modalSaves.push(rec); }
+          })
+        );
+      });
+      const voucherInput = modalContainer.querySelector('input[placeholder*="5X7B"]') as HTMLInputElement | null;
+      assert.ok(voucherInput, 'Voucher input must render in EditRecordModal');
+      await act(async () => {
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
+        setter?.call(voucherInput, 'FREE_CODE_99');
+        voucherInput.dispatchEvent(new window.Event('input', { bubbles: true }));
+        voucherInput.dispatchEvent(new window.Event('change', { bubbles: true }));
+      });
+      const form = modalContainer.querySelector('form') as HTMLFormElement | null;
+      await act(async () => {
+        form?.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+      });
+      assert.equal(modalSaves.length, 0, 'EditRecordModal must refuse saving a new code on REPLACED row #3243');
+      assert.ok(modalContainer.textContent?.includes(expectedMsg), 'EditRecordModal must show blocked error text');
+
+      // Live row #3225 saves normally
+      await act(async () => {
+        modalRoot.render(
+          React.createElement(EditRecordModal, {
+            isOpen: true,
+            record: p3225,
+            database: [p3225, p3243],
+            vouchersDatabase: vouchers,
+            dispatchedKeys: ['3225'],
+            unsentKeys: [],
+            onClose: () => {},
+            onSave: (rec: any) => { modalSaves.push(rec); }
+          })
+        );
+      });
+      const liveForm = modalContainer.querySelector('form') as HTMLFormElement | null;
+      await act(async () => {
+        liveForm?.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+      });
+      assert.equal(modalSaves.length, 1, 'EditRecordModal must allow saving live row #3225');
+      assert.equal(String(modalSaves[0].formId), '3225');
+    } finally {
+      await act(async () => modalRoot.unmount());
+      modalContainer.remove();
+    }
+
+    // 5. Verify all backend/save/shortcut routes carry the shared REPLACED-row guard
+    const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+    const permitCardSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/PermitCard.tsx'), 'utf8');
+    const permitFormSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/PermitForm.tsx'), 'utf8');
+    assert.ok(appSrc.includes('isGuardCancelledNoEmailToggle && isAssigningOrChangingVoucherCode'), 'handleSaveRecord must guard REPLACED rows before mutating state/stock');
+    assert.ok(appSrc.includes('executeReplacementResendTransaction') && appSrc.includes('getReplacedRowBlockedMessage(replacedInfo)'), 'App.tsx must guard all code/send/edit routes');
+    assert.ok(permitCardSrc.includes('getReplacedRowBlockedMessage(replacedInfo)'), 'PermitCard.handleSendWithOutlook must block REPLACED rows (covers send, sendOne, bulkEmail, Enter/Space shortcuts)');
+    assert.ok(permitFormSrc.includes('getReplacedRowBlockedMessage(replacedInfo)'), 'PermitForm must guard voucher input and dropdown against REPLACED rows');
+  });
+
 });
+
 

@@ -8,7 +8,11 @@ import {
   formatPhoneNumber, 
   isVoucherCodeMatch,
   isRecordCancelled,
-  getRequestedPermitDateISO
+  getRequestedPermitDateISO,
+  getReplacedRowInfo,
+  getReplacedRowBlockedMessage,
+  isAssigningOrChangingVoucherCode,
+  type ReplacementEmailTrackingMap
 } from "../utils/csvParser";
 import { isVrmSilentBlockedSync } from "../lib/blocklist";
 import { isVoucherForPermitDateRange, cleanVoucherCodeValue, validateManualVoucherChange, getSelectableActiveDateCodes, buildAssignedCodeSet } from "../utils/voucherValidation";
@@ -23,6 +27,7 @@ interface EditRecordModalProps {
   dispatchedKeys?: string[] | Set<string>;
   unsentKeys?: string[] | Set<string>;
   dispatchHistoryLoaded?: boolean;
+  emailTracking?: ReplacementEmailTrackingMap | null;
   onClose: () => void;
   onSave: (updatedRecord: CsvPermitRecord) => void | Promise<any>;
   resolvedVoucherCode?: string;
@@ -37,6 +42,7 @@ function EditRecordModalComponent({
   dispatchedKeys,
   unsentKeys,
   dispatchHistoryLoaded = true,
+  emailTracking,
   onClose,
   onSave,
   resolvedVoucherCode,
@@ -234,11 +240,30 @@ function EditRecordModalComponent({
     });
   };
 
+  const getModalReplacedInfo = () => {
+    if (!record) return null;
+    return getReplacedRowInfo(
+      record,
+      database,
+      dispatchedKeys,
+      unsentKeys,
+      (rec) => checkIsRecordDispatched(rec, rec.vrm, rec.driverName, rec.dateRequired, dispatchedKeys, unsentKeys),
+      undefined,
+      emailTracking
+    );
+  };
+
   const handleActiveDateCodeChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
     setValidationError(null);
     const selectedCode = cleanVoucherCodeValue(e.target.value).toUpperCase();
     if (!selectedCode || selectedCode === "-" || selectedCode === "CANCELLED" || selectedCode === "BLOCKED") {
       setFormReplacementCode("");
+      return;
+    }
+
+    const replacedInfo = getModalReplacedInfo();
+    if (replacedInfo) {
+      setValidationError(getReplacedRowBlockedMessage(replacedInfo));
       return;
     }
 
@@ -472,6 +497,12 @@ function EditRecordModalComponent({
           emailType: "SEND_CONCESSION" as const,
           emailTemplate: "new" as const
         };
+
+    const replacedInfo = getModalReplacedInfo();
+    if (replacedInfo && isAssigningOrChangingVoucherCode(record, updatedRecord)) {
+      setValidationError(getReplacedRowBlockedMessage(replacedInfo));
+      return;
+    }
 
     setIsSaving(true);
     Promise.resolve(onSave(updatedRecord))

@@ -18,7 +18,9 @@ import {
   cleanVoucherCodeValue,
   isVoucherCodeMatch,
   isVoucherInValidityPeriod,
-  isRecordCancelledCanonical as isCancelled
+  isRecordCancelledCanonical as isCancelled,
+  getReplacedRowInfo,
+  getReplacedRowBlockedMessage
 } from "../utils/csvParser";
 import { 
   Building2, 
@@ -35,7 +37,7 @@ import {
 } from "lucide-react";
 import { isVrmSilentBlockedSync } from "../lib/blocklist";
 import { getSelectableActiveDateCodes, buildAssignedCodeSet, getPermitVoucherWindow, formatDateUK } from "../utils/voucherValidation";
-import { buildReplacementFormUpdate } from "../utils/dispatchUtils";
+import { buildReplacementFormUpdate, checkIsRecordDispatched } from "../utils/dispatchUtils";
 
 // Helper to format string to Title Case (capitalize each word)
 function toTitleCase(str: string): string {
@@ -438,12 +440,24 @@ export function PermitForm({
           <input
             type="text"
             value={data.voucherCodesText || (isSilentBlocked ? "BLOCKED" : "")}
-            onChange={(e) =>
+            onChange={(e) => {
+              const replacedInfo = getReplacedRowInfo(
+                canonicalRecord as CsvPermitRecord,
+                database,
+                dispatchedKeys,
+                unsentKeys,
+                (rec) => checkIsRecordDispatched(rec, rec.vrm, rec.driverName, rec.dateRequired, dispatchedKeys, unsentKeys)
+              );
+              if (replacedInfo) {
+                setAssignmentError(getReplacedRowBlockedMessage(replacedInfo));
+                setTimeout(() => setAssignmentError(null), 6000);
+                return;
+              }
               onChange({
                 voucherCodesText: e.target.value,
                 status: "Pending"
-              })
-            }
+              });
+            }}
             className={`w-full h-9 px-3 py-1.5 border rounded-md text-xs font-extrabold focus:outline-none transition-all ${
               !hasValidVoucherCode && (isSilentBlocked || isCancelled(canonicalRecord, data.todayDate, database) ||
               data.voucherCodesText === "-" || data.voucherCodesText === "CANCELLED" || data.voucherCodesText === "Cancelled" || data.voucherCodesText === "BLOCKED")
@@ -467,6 +481,19 @@ export function PermitForm({
                 onChange={(e) => {
                   const selectedCode = cleanVoucherCodeValue(e.target.value).toUpperCase();
                   if (!selectedCode || selectedCode === "-" || selectedCode === "CANCELLED") {
+                    return;
+                  }
+
+                  const replacedInfo = getReplacedRowInfo(
+                    canonicalRecord as CsvPermitRecord,
+                    database,
+                    dispatchedKeys,
+                    unsentKeys,
+                    (rec) => checkIsRecordDispatched(rec, rec.vrm, rec.driverName, rec.dateRequired, dispatchedKeys, unsentKeys)
+                  );
+                  if (replacedInfo) {
+                    setAssignmentError(getReplacedRowBlockedMessage(replacedInfo));
+                    setTimeout(() => setAssignmentError(null), 6000);
                     return;
                   }
 

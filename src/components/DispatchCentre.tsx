@@ -70,7 +70,9 @@ import {
   findEarlierUnsentPermit,
   hasReplacementBeenSent,
   isSubmittedBeforeReplacementCutoff,
-  getCancelledNoEmailResolution
+  getCancelledNoEmailResolution,
+  getReplacedRowInfo,
+  getReplacedRowBlockedMessage
 } from "../utils/csvParser";
 import { checkIsRecordDispatched, isRecordMatch, isPlaceholderVrm, getPrimaryDispatchKey, getRecordPrimaryKey, getRecordKeys, buildReplacementFormUpdate, getRowState, startQrClipboardWrite, ClipboardWriteSession, formatReappliedNoticeText } from "../utils/dispatchUtils";
 import { safeLocalStorage } from "../utils/safeLocalStorage";
@@ -117,7 +119,7 @@ interface DispatchCentreProps {
   onSelectRecord: (record: CsvPermitRecord) => void;
   onSendRecord?: (record: CsvPermitRecord, clipboardSession?: ClipboardWriteSession) => Promise<void> | void;
   onUnsendRecord?: (record: CsvPermitRecord) => Promise<void> | void;
-  onSaveRecord?: (record: CsvPermitRecord) => Promise<void> | void;
+  onSaveRecord?: (record: CsvPermitRecord) => Promise<boolean | void> | boolean | void;
   onBulkEmail?: () => void;
   onClear?: () => void;
   onChangeFormData?: (updates: any) => void;
@@ -921,6 +923,21 @@ function DispatchCentreComponent({
       return null;
     }
 
+    const replacedInfo = getReplacedRowInfo(
+      currentRec,
+      database,
+      dispatchedKeysSet,
+      unsentKeysSet,
+      (rec) => checkIsRecordDispatched(rec, rec.vrm, rec.driverName, rec.dateRequired, dispatchedKeysSet, unsentKeysSet),
+      undefined,
+      emailTracking
+    );
+    if (replacedInfo) {
+      setAssignmentError(getReplacedRowBlockedMessage(replacedInfo));
+      setTimeout(() => setAssignmentError(null), 6000);
+      return null;
+    }
+
     const assignedSet = buildAssignedCodeSet(database, currentRec);
     if (assignedSet.has(selectedCode)) {
       setAssignmentError(`${selectedCode} is no longer available`);
@@ -956,7 +973,22 @@ function DispatchCentreComponent({
     setSelectedRowRecord(updatedRecord);
 
     try {
-      await onSaveRecord?.(updatedRecord);
+      const saveRes = await onSaveRecord?.(updatedRecord);
+      if (saveRes === false) {
+        setSelectedRowRecord(currentRec);
+        if (draftKey) {
+          setReplacementDraftsByRecord(prev => {
+            const next = { ...prev };
+            if (previousDraft) {
+              next[draftKey] = previousDraft;
+            } else {
+              delete next[draftKey];
+            }
+            return next;
+          });
+        }
+        return null;
+      }
       return updatedRecord;
     } catch (err: any) {
       console.error("Failed to save replacement record:", err);
@@ -978,7 +1010,7 @@ function DispatchCentreComponent({
     } finally {
       setIsReplacingCode(false);
     }
-  }, [activeRecord, selectedRowRecord, database, onChangeFormData, getReplacementDraftKey, replacementDraftsByRecord, onSaveRecord]);
+  }, [activeRecord, selectedRowRecord, database, dispatchedKeysSet, unsentKeysSet, emailTracking, onChangeFormData, getReplacementDraftKey, replacementDraftsByRecord, onSaveRecord]);
 
   const handleActiveDateCodeChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
     handleActiveDateCodeSelect(e.target.value);
@@ -1637,6 +1669,38 @@ function DispatchCentreComponent({
   const [openActionDropdownKey, setOpenActionDropdownKey] = useState<string | null>(null);
   const [actionDropdownAnchorRect, setActionDropdownAnchorRect] = useState<DOMRect | null>(null);
   const actionDropdownRef = useRef<HTMLDivElement>(null);
+  const [replacedEditModalInfo, setReplacedEditModalInfo] = useState<{
+    rowId: string;
+    replacedById: string;
+    targetRecord: CsvPermitRecord | null;
+  } | null>(null);
+  const [highlightedRowKey, setHighlightedRowKey] = useState<string | null>(null);
+  const [pendingScrollToTarget, setPendingScrollToTarget] = useState<{
+    rowKey: string;
+    record: CsvPermitRecord;
+  } | null>(null);
+  const rowElementsRef = useRef<Map<string, HTMLTableRowElement>>(new Map());
+  const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current) {
+        clearTimeout(highlightTimerRef.current);
+        highlightTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!replacedEditModalInfo) return;
+    const handleEsc = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setReplacedEditModalInfo(null);
+      }
+    };
+    document.addEventListener("keydown", handleEsc);
+    return () => document.removeEventListener("keydown", handleEsc);
+  }, [replacedEditModalInfo]);
 
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
@@ -2072,6 +2136,24 @@ function DispatchCentreComponent({
 
   const handleAction = async (record: CsvPermitRecord, sent: boolean, replacement = false, cancelled = false, existingClipboardSession?: ClipboardWriteSession) => {
     const isCancelledForAction = Boolean(cancelled || recordCancellationMap.get(record) || record.isCancelled || (record.status && String(record.status).trim().toUpperCase() === "CANCELLED"));
+    if (!sent) {
+      const actionReplacedInfo = getReplacedRowInfo(
+        record,
+        vrmIndexMap,
+        dispatchedKeysSet,
+        unsentKeysSet,
+        customIsDispatchedLookup,
+        isCancelledForAction,
+        emailTracking
+      );
+      if (actionReplacedInfo && (replacement || !isCancelledForAction || actionReplacedInfo.reason === "manual_no_email")) {
+        const blockedMsg = getReplacedRowBlockedMessage(actionReplacedInfo);
+        existingClipboardSession?.rejectBlob(new Error(blockedMsg));
+        setAssignmentError(blockedMsg);
+        setTimeout(() => setAssignmentError(null), 6000);
+        return;
+      }
+    }
     if (!sent && isCancelledForAction) {
       const noEmailResolution = getCancelledNoEmailResolution(
         record,
@@ -2222,6 +2304,21 @@ function DispatchCentreComponent({
   };
 
   const handleSendReplacement = async (origPermit: CsvPermitRecord) => {
+    const replacedOrigInfo = getReplacedRowInfo(
+      origPermit,
+      vrmIndexMap,
+      dispatchedKeysSet,
+      unsentKeysSet,
+      customIsDispatchedLookup,
+      undefined,
+      emailTracking
+    );
+    if (replacedOrigInfo) {
+      setAssignmentError(getReplacedRowBlockedMessage(replacedOrigInfo));
+      setTimeout(() => setAssignmentError(null), 6000);
+      return;
+    }
+
     const clipboardSession = startQrClipboardWrite();
     setSelectedRowRecord(origPermit);
     onSelectRecord(origPermit);
@@ -2300,6 +2397,93 @@ function DispatchCentreComponent({
       setBusyKey(null);
     }
   }, [onSaveRecord]);
+
+  const handleGoToReplacedTarget = useCallback((info: { rowId: string; replacedById: string; targetRecord: CsvPermitRecord | null }) => {
+    setReplacedEditModalInfo(null);
+    const targetId = String(info.replacedById || "").trim();
+    const resolvedTarget =
+      (info.targetRecord && database.find(r => isRecordMatch(r, info.targetRecord!))) ||
+      info.targetRecord ||
+      (targetId
+        ? database.find(r =>
+            String(r?.formId ?? "").trim() === targetId ||
+            String(r?.id ?? "").trim() === targetId
+          )
+        : undefined) ||
+      null;
+
+    if (!resolvedTarget) {
+      if (targetId) {
+        setAssignmentError(`Could not find permit #${targetId} in the loaded list.`);
+        setTimeout(() => setAssignmentError(null), 6000);
+      }
+      return;
+    }
+
+    const isVisibleInFiltered = filteredRecords.some(r => isRecordMatch(r, resolvedTarget));
+    if (!isVisibleInFiltered) {
+      setLocalSearchInput("");
+      setDebouncedSearchQuery("");
+      if (isControlled && onSearchQueryChange && searchQueryProp !== "") {
+        onSearchQueryChange("");
+      }
+      setStatusFilter("ALL");
+      setHospitalFilter("ALL");
+      setWardFilter("ALL");
+      setDateFilter("ALL");
+      setCustomStartDate("");
+      setCustomEndDate("");
+      onDateRangeFilterChange?.("all");
+    }
+
+    const targetRowKey = String(resolvedTarget.formId ?? resolvedTarget.id ?? resolvedTarget.vrm);
+    setSelectedRowRecord(resolvedTarget);
+    onSelectRecord(resolvedTarget);
+    setHighlightedRowKey(targetRowKey);
+    if (highlightTimerRef.current) {
+      clearTimeout(highlightTimerRef.current);
+    }
+    highlightTimerRef.current = setTimeout(() => {
+      setHighlightedRowKey(prev => (prev === targetRowKey ? null : prev));
+      highlightTimerRef.current = null;
+    }, 3000);
+    setPendingScrollToTarget({ rowKey: targetRowKey, record: resolvedTarget });
+  }, [
+    database,
+    filteredRecords,
+    isControlled,
+    onSearchQueryChange,
+    searchQueryProp,
+    onDateRangeFilterChange,
+    onSelectRecord
+  ]);
+
+  useEffect(() => {
+    if (!pendingScrollToTarget) return;
+    const targetIndex = sortedRecords.findIndex(r => isRecordMatch(r, pendingScrollToTarget.record));
+    if (targetIndex === -1) return;
+
+    if (pageSize !== 0) {
+      const targetPage = Math.floor(targetIndex / effectivePageSize) + 1;
+      if (safePage !== targetPage) {
+        setCurrentPage(targetPage);
+        return;
+      }
+    }
+
+    const el = rowElementsRef.current.get(pendingScrollToTarget.rowKey);
+    if (!el) {
+      if (isAllMode && virtualizer.isVirtual && tableContainerRef.current) {
+        tableContainerRef.current.scrollTop = Math.max(0, targetIndex * 48 - 96);
+      }
+      return;
+    }
+
+    if (typeof el.scrollIntoView === "function") {
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+    setPendingScrollToTarget(null);
+  }, [pendingScrollToTarget, sortedRecords, pageSize, effectivePageSize, safePage, isAllMode, virtualizer.isVirtual, paginatedRecords]);
 
   const handleExportZip = () => {
     try {
@@ -3035,15 +3219,28 @@ function DispatchCentreComponent({
                 const isRowStockLow = totalForRow === 0 || remainingForRow <= 5 || percentRemainingRow <= 5;
 
                 const isSelectedRow = Boolean(activeRecord && isRecordMatch(record, activeRecord));
+                const isHighlightedRow = Boolean(highlightedRowKey && highlightedRowKey === rowKey);
 
                 return (
                   <tr 
                     key={`dispatch_${rowKey}_${index}`}
+                    ref={(el) => {
+                      if (el) {
+                        rowElementsRef.current.set(rowKey, el);
+                      } else {
+                        rowElementsRef.current.delete(rowKey);
+                      }
+                    }}
+                    data-row-key={rowKey}
+                    data-row-id={excelId}
+                    data-highlighted={isHighlightedRow ? "true" : undefined}
                     onClick={() => handleRowClick(record)}
                     className={`transition-colors cursor-pointer text-slate-800 dark:text-slate-200 ${
-                      isSelectedRow
-                        ? "bg-blue-50/80 dark:bg-[#0c2847]/90 font-medium ring-1 ring-inset ring-blue-500/30 dark:ring-blue-400/30"
-                        : "hover:bg-blue-50/50 dark:hover:bg-[#0b233d]/70"
+                      isHighlightedRow
+                        ? "bg-amber-100/90 dark:bg-amber-900/40 font-medium ring-2 ring-inset ring-amber-500"
+                        : isSelectedRow
+                          ? "bg-blue-50/80 dark:bg-[#0c2847]/90 font-medium ring-1 ring-inset ring-blue-500/30 dark:ring-blue-400/30"
+                          : "hover:bg-blue-50/50 dark:hover:bg-[#0b233d]/70"
                     }`}
                   >
                     <td className="py-3 px-3 text-center text-slate-500 dark:text-slate-400 font-mono font-normal border-r border-slate-100 dark:border-[#102947]/60 whitespace-nowrap text-[10px]">
@@ -3238,6 +3435,28 @@ function DispatchCentreComponent({
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
+                            if (isReplacedReapplicationRow) {
+                              const replacedInfo = getReplacedRowInfo(
+                                record,
+                                vrmIndexMap,
+                                dispatchedKeysSet,
+                                unsentKeysSet,
+                                customIsDispatchedLookup,
+                                isCancelledRow,
+                                emailTracking
+                              );
+                              setReplacedEditModalInfo({
+                                rowId: replacedInfo?.rowId || excelId,
+                                replacedById: replacedInfo?.replacedById || replacedOriginalId,
+                                targetRecord:
+                                  replacedInfo?.replacedByPermit ||
+                                  noEmailReplacedOriginal ||
+                                  noEmailResolution?.relatedPermit ||
+                                  origSentPermit ||
+                                  null
+                              });
+                              return;
+                            }
                             setSelectedRowRecord(record);
                             onSelectRecord(record);
                             if (onEditRecord) {
@@ -3764,6 +3983,47 @@ function DispatchCentreComponent({
           </div>
         )}
       </div>
+      {replacedEditModalInfo && createPortal(
+        <div
+          className="fixed inset-0 z-[100000] flex items-center justify-center p-4 bg-slate-900/70 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="replaced-row-modal-title"
+          onClick={() => setReplacedEditModalInfo(null)}
+        >
+          <div
+            className="w-full max-w-md bg-white dark:bg-[#071b30] border border-slate-200 dark:border-[#1e436c] rounded-xl shadow-2xl p-5 text-left"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3
+              id="replaced-row-modal-title"
+              className="text-sm font-bold text-slate-900 dark:text-white mb-2"
+            >
+              {`#${replacedEditModalInfo.rowId} was replaced`}
+            </h3>
+            <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-200 leading-relaxed mb-5">
+              {getReplacedRowBlockedMessage(replacedEditModalInfo)}
+            </p>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setReplacedEditModalInfo(null)}
+                className="px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => handleGoToReplacedTarget(replacedEditModalInfo)}
+                className="px-3 py-1.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg shadow-sm cursor-pointer transition-colors"
+              >
+                {`Go to #${replacedEditModalInfo.replacedById}`}
+              </button>
+            </div>
+          </div>
+        </div>,
+        document.body
+      )}
     </section>
   );
 }

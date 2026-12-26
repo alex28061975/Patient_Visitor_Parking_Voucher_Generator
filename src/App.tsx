@@ -32,7 +32,7 @@ import {
 // CSV Database Imports
 import { INITIAL_DEMO_CSV } from "./data/defaultCsv";
 import { isVrmSilentBlockedSync, isVrmBlocked, hydrateBlocklistFromServer } from "./lib/blocklist";
-import { CsvPermitRecord, parsePermitCsv, parseDateToISO, addDays, formatPhoneNumber, ParsedVoucherData, addDaysSafe, parseDateRange, getDatesInRange, cleanVoucherCodeValue, exportToExcel, isVoucherCodeMatch, sortRecordsByFormIdDesc, getMatchingPermits, isDateRequiredOutsideValidWindow, isPermitExpiredBackdate, MAX_DAYS_BACKDATED, getTodayISO, checkIsBlockedDuplicate, parseFullDateTimeMs, normalizeVouchersList, isRecordCancelled, getRequestedPermitDateISO, isVoucherExactPeriodEligible, isVoucherAvailableStatus, isVoucherVrmCompatible, clearDuplicateCheckCache, extractRecordSubmissionTimeMs, extractRecordNumericFormId, isPermitFuture, isRecordDispatchedForBackdate, getOriginalSubmissionDateISO, toFastStringSet, type BackdateCheckOptions } from "./utils/csvParser";
+import { CsvPermitRecord, parsePermitCsv, parseDateToISO, addDays, formatPhoneNumber, ParsedVoucherData, addDaysSafe, parseDateRange, getDatesInRange, cleanVoucherCodeValue, exportToExcel, isVoucherCodeMatch, sortRecordsByFormIdDesc, getMatchingPermits, isDateRequiredOutsideValidWindow, isPermitExpiredBackdate, MAX_DAYS_BACKDATED, getTodayISO, checkIsBlockedDuplicate, parseFullDateTimeMs, normalizeVouchersList, isRecordCancelled, getRequestedPermitDateISO, isVoucherExactPeriodEligible, isVoucherAvailableStatus, isVoucherVrmCompatible, clearDuplicateCheckCache, extractRecordSubmissionTimeMs, extractRecordNumericFormId, isPermitFuture, isRecordDispatchedForBackdate, getOriginalSubmissionDateISO, toFastStringSet, getReplacedRowInfo, getReplacedRowBlockedMessage, isAssigningOrChangingVoucherCode, type BackdateCheckOptions } from "./utils/csvParser";
 // ⭐ FIX: Import canonical voucher validation helper
 import { isVoucherForPermitDateRange, validateManualVoucherChange, getVoucherValidFromISO, getVoucherValidToISO, normalizeDateToISO, addDaysISO } from "./utils/voucherValidation";
 import { reconcileVoucherUpload } from "./utils/voucherReconcile";
@@ -298,6 +298,22 @@ export async function executeReplacementResendTransaction(
   const wasPreviouslyDispatched = deps.isRecordCurrentlyDispatched
     ? deps.isRecordCurrentlyDispatched(snapshotOriginalRecord)
     : Boolean(snapshotOriginalRecord.isDispatched);
+
+  const replacedInfo = getReplacedRowInfo(
+    snapshotOriginalRecord,
+    snapshotDb,
+    dispatchSnapshot?.dispatchedKeys,
+    dispatchSnapshot?.unsentKeys,
+    deps.isRecordCurrentlyDispatched,
+    undefined,
+    snapshotEmailTracking
+  );
+  if (replacedInfo) {
+    const blockedMsg = getReplacedRowBlockedMessage(replacedInfo);
+    clipboardSession?.rejectBlob(new Error(blockedMsg));
+    deps.showToast(blockedMsg, "error");
+    return false;
+  }
 
   const storageKeys = [
     "concessions_email_tracking",
@@ -3580,6 +3596,40 @@ export default function App() {
   }, [formData.todayDate, enrichedDatabase.length, dispatchedKeys, unsentKeys, lastProcessedDate, lastDbLength]);
 
   const handleUpdate = useCallback((updates: Partial<PermitData>) => {
+    if (updates.voucherCodesText !== undefined || updates.replacementCode !== undefined) {
+      const currentDb = databaseRef.current || [];
+      const currentForm = formDataRef.current;
+      const candidateTarget = {
+        id: updates.id ?? currentForm.id,
+        formId: updates.formId ?? currentForm.formId,
+        vrm: updates.vrm ?? currentForm.vrm,
+        validFrom: updates.validFrom ?? currentForm.validFrom,
+        dateRequired: updates.dateRequired ?? currentForm.dateRequired,
+        todayDate: updates.todayDate ?? currentForm.todayDate
+      };
+      const targetRec = currentDb.find(r => isRecordMatch(r, candidateTarget));
+      if (targetRec) {
+        const replacedInfo = getReplacedRowInfo(
+          targetRec,
+          currentDb,
+          dispatchedKeysRef.current,
+          unsentKeysRef.current,
+          (rec) => checkIsRecordDispatched(rec, rec.vrm, rec.driverName, rec.dateRequired, dispatchedKeysRef.current, unsentKeysRef.current),
+          undefined,
+          emailTrackingRef.current
+        );
+        const attemptedUpdate: Partial<CsvPermitRecord> = {
+          voucherCode: updates.voucherCodesText,
+          voucherCodesText: updates.voucherCodesText,
+          replacementCode: updates.replacementCode
+        };
+        if (replacedInfo && isAssigningOrChangingVoucherCode(targetRec, attemptedUpdate)) {
+          showToast(getReplacedRowBlockedMessage(replacedInfo), "error");
+          return;
+        }
+      }
+    }
+
     setFormData((prev) => {
       let next = { ...prev, ...updates };
 
@@ -3785,7 +3835,7 @@ export default function App() {
         }
       }
     }
-  }, []);
+  }, [showToast]);
 
   const handleProcessingDateChange = useCallback((dateISO: string) => {
     if (dateISO) {
@@ -3927,6 +3977,20 @@ export default function App() {
       unsentKeysRef.current
     );
 
+    const replacedInfo = getReplacedRowInfo(
+      target,
+      databaseRef.current || [],
+      dispatchedKeysRef.current,
+      unsentKeysRef.current,
+      (rec) => checkIsRecordDispatched(rec, rec.vrm, rec.driverName, rec.dateRequired, dispatchedKeysRef.current, unsentKeysRef.current),
+      undefined,
+      emailTrackingRef.current
+    );
+    if (replacedInfo) {
+      showToast(getReplacedRowBlockedMessage(replacedInfo), "error");
+      return;
+    }
+
     handleSelectRecord(target);
     const recordToEdit: CsvPermitRecord = {
       ...target,
@@ -3938,11 +4002,40 @@ export default function App() {
     setEditingRecord(recordToEdit);
     setEditingResolvedVoucherCode(resolvedCode || record.voucherCode || "");
     setIsEditModalOpen(true);
-  }, [handleSelectRecord]);
+  }, [handleSelectRecord, showToast]);
 
   const handleSaveRecord = useCallback(async (updatedRecord: CsvPermitRecord) => {
     // ⭐ Browser yield point to ensure "Saving..." state renders instantly in UI before heavy duplicate checks and storage writes
     await new Promise(r => requestAnimationFrame(() => setTimeout(r, 0)));
+
+    // Hard guard: never assign or change a voucher code on a REPLACED row.
+    // Must run before any stock, state, localStorage, or Supabase mutations.
+    const guardDb = databaseRef.current || [];
+    const guardPreviousRecord = guardDb.find(item => isRecordMatch(item, updatedRecord)) || null;
+    const isGuardCancelledNoEmailToggle = Boolean(
+      guardPreviousRecord &&
+      !editingRecord &&
+      (guardPreviousRecord.noEmailResolvedAt || "") !== (updatedRecord.noEmailResolvedAt || "") &&
+      !updatedRecord.replacementCode &&
+      guardPreviousRecord.voucherCode === updatedRecord.voucherCode &&
+      guardPreviousRecord.dateRequired === updatedRecord.dateRequired &&
+      guardPreviousRecord.vrm === updatedRecord.vrm
+    );
+    if (!isGuardCancelledNoEmailToggle && isAssigningOrChangingVoucherCode(guardPreviousRecord, updatedRecord)) {
+      const replacedInfo = getReplacedRowInfo(
+        guardPreviousRecord || updatedRecord,
+        guardDb,
+        dispatchedKeysRef.current,
+        unsentKeysRef.current,
+        (rec) => checkIsRecordDispatched(rec, rec.vrm, rec.driverName, rec.dateRequired, dispatchedKeysRef.current, unsentKeysRef.current),
+        undefined,
+        emailTrackingRef.current
+      );
+      if (replacedInfo) {
+        showToast(getReplacedRowBlockedMessage(replacedInfo), "error");
+        return false;
+      }
+    }
 
     // Defense-in-depth: Validate changed voucher code using canonical Active Date Code rules
     if (editingRecord && updatedRecord.voucherCode) {
@@ -4576,6 +4669,22 @@ export default function App() {
   }, [markAsDispatched, handleSelectRecord, showToast]);
 
   const handleDispatchRecord = useCallback(async (record: CsvPermitRecord, clipboardSession?: ClipboardWriteSession) => {
+    const replacedInfo = getReplacedRowInfo(
+      record,
+      databaseRef.current || [],
+      dispatchedKeysRef.current,
+      unsentKeysRef.current,
+      (rec) => checkIsRecordDispatched(rec, rec.vrm, rec.driverName, rec.dateRequired, dispatchedKeysRef.current, unsentKeysRef.current),
+      undefined,
+      emailTrackingRef.current
+    );
+    if (replacedInfo) {
+      const blockedMsg = getReplacedRowBlockedMessage(replacedInfo);
+      clipboardSession?.rejectBlob(new Error(blockedMsg));
+      showToast(blockedMsg, "error");
+      return false;
+    }
+
     const currentForm = formDataRef.current;
     const isRep = Boolean(
       record.replacementCode ||
@@ -4594,7 +4703,7 @@ export default function App() {
       clipboardSession?.rejectBlob(new Error("PermitCard unavailable"));
       return await markAsDispatched(record.vrm, record.email, record);
     }
-  }, [handleResendRecord, handleSelectRecord, markAsDispatched]);
+  }, [handleResendRecord, handleSelectRecord, markAsDispatched, showToast]);
 
   const handleUnsendRecord = useCallback(async (record: CsvPermitRecord) => {
     handleSelectRecord(record);
@@ -4953,6 +5062,7 @@ export default function App() {
         dispatchedKeys={dispatchedKeys}
         unsentKeys={unsentKeys}
         dispatchHistoryLoaded={dispatchHistoryLoaded}
+        emailTracking={emailTracking}
         onClose={() => {
           setIsEditModalOpen(false);
           setEditingRecord(null);

@@ -5023,3 +5023,110 @@ export function isReappliedReplacementSentUnsend(
   const res = getCancelledNoEmailResolution(record, vrmIndex, dispatchedKeys, unsentKeys, customIsDispatched, undefined, emailTracking);
   return res?.reason === "replacement_sent";
 }
+
+export interface ReplacedRowInfo {
+  isReplaced: true;
+  rowId: string;
+  replacedById: string;
+  replacedByPermit: CsvPermitRecord | null;
+  reason: "manual_no_email" | "replacement_sent" | "original_sent_after_request";
+}
+
+export function getReplacedRowInfo(
+  record?: CsvPermitRecord | null,
+  vrmIndex?: Map<string, CsvPermitRecord[]> | CsvPermitRecord[] | null,
+  dispatchedKeys?: string[] | Set<string>,
+  unsentKeys?: string[] | Set<string>,
+  customIsDispatched?: (rec: CsvPermitRecord) => boolean,
+  isCancelledOverride?: boolean,
+  emailTracking?: ReplacementEmailTrackingMap | null
+): ReplacedRowInfo | null {
+  if (!record) return null;
+  if (isVrmSilentBlockedSync(record.vrm) || String(record.status || "").trim().toUpperCase() === "BLOCKED") {
+    return null;
+  }
+  if (isPermitDispatchedForLookup(record, dispatchedKeys, customIsDispatched)) {
+    return null;
+  }
+  const statusUpper = String(record.status || "").trim().toUpperCase();
+  const isCancelledRow = Boolean(
+    isCancelledOverride ||
+    record.isCancelled === true ||
+    statusUpper === "CANCELLED" ||
+    String(record.voucherCode || "").trim().toUpperCase() === "CANCELLED" ||
+    String(record.voucherCodesText || "").trim().toUpperCase() === "CANCELLED" ||
+    String(record.prePaidCode || "").trim().toUpperCase() === "CANCELLED"
+  );
+  if (!isCancelledRow) return null;
+
+  const rowId = String(record.formId ?? record.id ?? "").trim();
+  const resolvedAt = record.noEmailResolvedAt || (record as any).no_email_resolved_at;
+  const cancelReason = String(record.cancellationReason || "").trim().toUpperCase();
+
+  if (resolvedAt && String(resolvedAt).trim() !== "" && cancelReason === "DUPLICATE_VRM") {
+    const manualOrig = findOriginalSentCandidate(record, vrmIndex, dispatchedKeys, customIsDispatched);
+    if (manualOrig) {
+      return {
+        isReplaced: true,
+        rowId,
+        replacedById: String(manualOrig.formId ?? manualOrig.id ?? "").trim(),
+        replacedByPermit: manualOrig,
+        reason: "manual_no_email"
+      };
+    }
+  }
+
+  const noEmailResolution = getCancelledNoEmailResolution(
+    record,
+    vrmIndex,
+    dispatchedKeys,
+    unsentKeys,
+    customIsDispatched,
+    true,
+    emailTracking
+  );
+  if (noEmailResolution?.reason === "replacement_sent" || noEmailResolution?.reason === "original_sent_after_request") {
+    const target = noEmailResolution.relatedPermit;
+    return {
+      isReplaced: true,
+      rowId,
+      replacedById: String(target?.formId ?? target?.id ?? "").trim(),
+      replacedByPermit: target || null,
+      reason: noEmailResolution.reason
+    };
+  }
+
+  return null;
+}
+
+export function getReplacedRowBlockedMessage(info: Pick<ReplacedRowInfo, "rowId" | "replacedById">): string {
+  const rowLabel = info.rowId ? `#${info.rowId}` : "This row";
+  const targetLabel = info.replacedById ? `#${info.replacedById}` : "the live permit";
+  return `${rowLabel} was replaced by ${targetLabel}. A new code here will not work and will be wasted. Change the code on ${targetLabel} instead.`;
+}
+
+export function isAssigningOrChangingVoucherCode(
+  previousRecord: Partial<CsvPermitRecord> | null | undefined,
+  updatedRecord: Partial<CsvPermitRecord>
+): boolean {
+  const isRealCode = (raw?: string | null): boolean => {
+    const clean = String(raw || "").trim().toUpperCase();
+    return Boolean(clean && clean !== "-" && clean !== "CANCELLED" && clean !== "BLOCKED" && clean !== "PENDING");
+  };
+
+  if (isRealCode(updatedRecord.replacementCode)) return true;
+
+  const newVoucher = String(updatedRecord.voucherCode || "").trim().toUpperCase();
+  const prevVoucher = String(previousRecord?.voucherCode || "").trim().toUpperCase();
+  if (isRealCode(newVoucher) && newVoucher !== prevVoucher) return true;
+
+  const newPrePaid = String(updatedRecord.prePaidCode || "").trim().toUpperCase();
+  const prevPrePaid = String(previousRecord?.prePaidCode || "").trim().toUpperCase();
+  if (isRealCode(newPrePaid) && newPrePaid !== prevPrePaid) return true;
+
+  const newText = String(updatedRecord.voucherCodesText || "").trim().toUpperCase();
+  const prevText = String(previousRecord?.voucherCodesText || "").trim().toUpperCase();
+  if (isRealCode(newText) && newText !== prevText) return true;
+
+  return false;
+}

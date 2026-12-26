@@ -29,7 +29,9 @@ import {
   findAutoNoEmailDuplicatesForSentPermit,
   findEarlierUnsentPermit,
   isReappliedReplacementSentUnsend,
-  isRecordDispatchedForBackdate
+  isRecordDispatchedForBackdate,
+  getReplacedRowInfo,
+  getReplacedRowBlockedMessage
 } from "../utils/csvParser";
 import { getRecordKeys, checkIsRecordDispatched, getRecordPrimaryKey, startQrClipboardWrite, type ClipboardWriteSession } from "../utils/dispatchUtils";
 export { startQrClipboardWrite, type ClipboardWriteSession };
@@ -2127,6 +2129,26 @@ function PermitCardInner({
       ? ((data.qrOverride || "").trim() || data.replacementCode || currentSelectedCode || activeVoucherCode || targetRec.replacementCode || targetRec.voucherCode || targetRec.voucherCodesText || targetRec.prePaidCode || "")
       : (targetRec.replacementCode || targetRec.voucherCode || targetRec.voucherCodesText || targetRec.prePaidCode || "")
     ).trim().toUpperCase();
+
+    const replacedInfo = getReplacedRowInfo(
+      targetRec,
+      vrmIndexMap,
+      dispatchedKeysSet,
+      unsentKeysSet,
+      isRecordDispatched,
+      targetIsCancelled,
+      emailTracking
+    );
+    if (replacedInfo) {
+      const blockedMsg = getReplacedRowBlockedMessage(replacedInfo);
+      options?.clipboardSession?.rejectBlob(new Error(blockedMsg));
+      if (!targetRecord) {
+        setQrUrl("");
+        setQrUrlSmall("");
+      }
+      showToast(blockedMsg);
+      return false;
+    }
 
     // 2. Consume pre-initiated clipboard session (or initiate synchronously if invoked directly) ONLY if permit is NOT cancelled!
     // If cancelled, reject any upstream session, skip navigator.clipboard.write(), and clear clipboard text.
