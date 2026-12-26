@@ -5130,3 +5130,108 @@ export function isAssigningOrChangingVoucherCode(
 
   return false;
 }
+
+export interface RecipientOverride {
+  driverName: string;
+  email: string;
+}
+
+export interface ReplacedRecipientCandidate {
+  liveRecord: CsvPermitRecord;
+  liveRowId: string;
+  liveName: string;
+  liveEmail: string;
+  newestReplacedRecord: CsvPermitRecord;
+  newestReplacedRowId: string;
+  newestReplacedName: string;
+  newestReplacedEmail: string;
+  resolvedReplacedName: string;
+  resolvedReplacedEmail: string;
+  differs: boolean;
+  replacedCount: number;
+}
+
+export function findNewestReplacedRecipientForLiveRow(
+  liveRecord?: CsvPermitRecord | null,
+  vrmIndex?: Map<string, CsvPermitRecord[]> | CsvPermitRecord[] | null,
+  dispatchedKeys?: string[] | Set<string>,
+  unsentKeys?: string[] | Set<string>,
+  customIsDispatched?: (rec: CsvPermitRecord) => boolean,
+  emailTracking?: ReplacementEmailTrackingMap | null
+): ReplacedRecipientCandidate | null {
+  if (!liveRecord) return null;
+  if (isVrmSilentBlockedSync(liveRecord.vrm) || String(liveRecord.status || "").trim().toUpperCase() === "BLOCKED") {
+    return null;
+  }
+
+  const candidates = getVrmLookupCandidates(liveRecord, vrmIndex);
+  if (candidates.length === 0) return null;
+
+  if (getReplacedRowInfo(liveRecord, candidates, dispatchedKeys, unsentKeys, customIsDispatched, undefined, emailTracking)) {
+    return null;
+  }
+
+  const liveRowId = String(liveRecord.formId ?? liveRecord.id ?? "").trim();
+
+  const matchingReplaced = candidates.filter((candidate) => {
+    if (!candidate || isSamePermitRecord(candidate, liveRecord)) return false;
+    const info = getReplacedRowInfo(
+      candidate,
+      candidates,
+      dispatchedKeys,
+      unsentKeys,
+      customIsDispatched,
+      undefined,
+      emailTracking
+    );
+    if (!info) return false;
+    if (info.replacedByPermit && isSamePermitRecord(info.replacedByPermit, liveRecord)) return true;
+    return Boolean(liveRowId && info.replacedById && info.replacedById === liveRowId);
+  });
+
+  if (matchingReplaced.length === 0) return null;
+
+  const sorted = [...matchingReplaced].sort((a, b) => {
+    const aMs = extractRecordSubmissionTimeMs(a);
+    const bMs = extractRecordSubmissionTimeMs(b);
+    const aValid = aMs !== null && !isNaN(aMs);
+    const bValid = bMs !== null && !isNaN(bMs);
+    if (aValid && bValid && bMs !== aMs) return bMs - aMs;
+    if (bValid && !aValid) return 1;
+    if (aValid && !bValid) return -1;
+    const aNum = extractRecordNumericFormId(a) ?? -1;
+    const bNum = extractRecordNumericFormId(b) ?? -1;
+    return bNum - aNum;
+  });
+
+  const newestReplacedRecord = sorted[0];
+  const newestReplacedRowId = String(newestReplacedRecord.formId ?? newestReplacedRecord.id ?? "").trim();
+  const liveName = String(liveRecord.driverName ?? liveRecord.name ?? "").trim();
+  const liveEmail = String(liveRecord.email ?? liveRecord.driverEmail ?? "").trim();
+  const newestReplacedName = String(newestReplacedRecord.driverName ?? newestReplacedRecord.name ?? "").trim();
+  const newestReplacedEmail = String(newestReplacedRecord.email ?? newestReplacedRecord.driverEmail ?? "").trim();
+
+  const resolvedReplacedName = newestReplacedName || liveName;
+  const resolvedReplacedEmail = newestReplacedEmail || liveEmail;
+
+  const normName = (s: string) => s.trim().toLowerCase().replace(/\s+/g, " ");
+  const normEmail = (s: string) => s.trim().toLowerCase();
+  const differs =
+    normName(resolvedReplacedName) !== normName(liveName) ||
+    normEmail(resolvedReplacedEmail) !== normEmail(liveEmail);
+
+  return {
+    liveRecord,
+    liveRowId,
+    liveName,
+    liveEmail,
+    newestReplacedRecord,
+    newestReplacedRowId,
+    newestReplacedName,
+    newestReplacedEmail,
+    resolvedReplacedName,
+    resolvedReplacedEmail,
+    differs,
+    replacedCount: sorted.length
+  };
+}

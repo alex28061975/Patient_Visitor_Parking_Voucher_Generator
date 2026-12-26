@@ -72,12 +72,16 @@ import {
   isSubmittedBeforeReplacementCutoff,
   getCancelledNoEmailResolution,
   getReplacedRowInfo,
-  getReplacedRowBlockedMessage
+  getReplacedRowBlockedMessage,
+  findNewestReplacedRecipientForLiveRow,
+  type RecipientOverride,
+  type ReplacedRecipientCandidate
 } from "../utils/csvParser";
 import { checkIsRecordDispatched, isRecordMatch, isPlaceholderVrm, getPrimaryDispatchKey, getRecordPrimaryKey, getRecordKeys, buildReplacementFormUpdate, getRowState, startQrClipboardWrite, ClipboardWriteSession, formatReappliedNoticeText } from "../utils/dispatchUtils";
 import { safeLocalStorage } from "../utils/safeLocalStorage";
 import { isVrmSilentBlockedSync } from "../lib/blocklist";
 import { VoucherCodePicker } from "./VoucherCodePicker";
+import { RecipientChoiceModal } from "./RecipientChoiceModal";
 import {
   isVoucherForPermitDateRange,
   getVoucherValidFromISO,
@@ -117,7 +121,7 @@ interface DispatchCentreProps {
   searchQuery?: string;
   onSearchQueryChange?: (query: string) => void;
   onSelectRecord: (record: CsvPermitRecord) => void;
-  onSendRecord?: (record: CsvPermitRecord, clipboardSession?: ClipboardWriteSession) => Promise<void> | void;
+  onSendRecord?: (record: CsvPermitRecord, clipboardSession?: ClipboardWriteSession, recipientOverride?: RecipientOverride) => Promise<void> | void;
   onUnsendRecord?: (record: CsvPermitRecord) => Promise<void> | void;
   onSaveRecord?: (record: CsvPermitRecord) => Promise<boolean | void> | boolean | void;
   onBulkEmail?: () => void;
@@ -130,7 +134,7 @@ interface DispatchCentreProps {
   onBrowseVouchers?: () => void;
   onResetVouchers?: () => Promise<any> | void;
   onEditRecord?: (record: CsvPermitRecord, resolvedCode?: string) => void;
-  onResendRecord?: (record: CsvPermitRecord, clipboardSession?: ClipboardWriteSession) => Promise<void> | void;
+  onResendRecord?: (record: CsvPermitRecord, clipboardSession?: ClipboardWriteSession, recipientOverride?: RecipientOverride) => Promise<void> | void;
   onPreviewRecord?: (record: CsvPermitRecord) => void;
   emailTracking?: Record<string, { status: "SENT"; sentAt?: string; trackingId?: string }>;
   onReappliedNoticesChange?: (notices: string[]) => void;
@@ -1674,6 +1678,14 @@ function DispatchCentreComponent({
     replacedById: string;
     targetRecord: CsvPermitRecord | null;
   } | null>(null);
+  const [recipientChoiceModal, setRecipientChoiceModal] = useState<{
+    candidate: ReplacedRecipientCandidate;
+    mode: "action" | "sendReplacement";
+    record: CsvPermitRecord;
+    sent: boolean;
+    replacement: boolean;
+    cancelled: boolean;
+  } | null>(null);
   const [highlightedRowKey, setHighlightedRowKey] = useState<string | null>(null);
   const [pendingScrollToTarget, setPendingScrollToTarget] = useState<{
     rowKey: string;
@@ -2134,7 +2146,14 @@ function DispatchCentreComponent({
 
   const availableWards = allWardsList;
 
-  const handleAction = async (record: CsvPermitRecord, sent: boolean, replacement = false, cancelled = false, existingClipboardSession?: ClipboardWriteSession) => {
+  const handleAction = async (
+    record: CsvPermitRecord,
+    sent: boolean,
+    replacement = false,
+    cancelled = false,
+    existingClipboardSession?: ClipboardWriteSession,
+    recipientOverride?: RecipientOverride
+  ) => {
     const isCancelledForAction = Boolean(cancelled || recordCancellationMap.get(record) || record.isCancelled || (record.status && String(record.status).trim().toUpperCase() === "CANCELLED"));
     if (!sent) {
       const actionReplacedInfo = getReplacedRowInfo(
@@ -2192,6 +2211,36 @@ function DispatchCentreComponent({
     // Initiate clipboard write synchronously on the click tick before any awaits
     const isBlockedRow = isVrmSilentBlockedSync(record?.vrm);
     const isCancelledRow = Boolean(cancelled || recordCancellationMap.get(record));
+    let effectiveRecipientOverride = recipientOverride;
+    if ((!sent || replacement) && !isBlockedRow && !isCancelledForAction && !effectiveRecipientOverride) {
+      const recipientCandidate = findNewestReplacedRecipientForLiveRow(
+        record,
+        vrmIndexMap,
+        dispatchedKeysSet,
+        unsentKeysSet,
+        customIsDispatchedLookup,
+        emailTracking
+      );
+      if (recipientCandidate) {
+        if (recipientCandidate.differs) {
+          existingClipboardSession?.rejectBlob(new Error("Awaiting recipient confirmation"));
+          setRecipientChoiceModal({
+            candidate: recipientCandidate,
+            mode: "action",
+            record,
+            sent,
+            replacement,
+            cancelled
+          });
+          return;
+        }
+        effectiveRecipientOverride = {
+          driverName: recipientCandidate.resolvedReplacedName,
+          email: recipientCandidate.resolvedReplacedEmail
+        };
+      }
+    }
+
     const shouldCopyQr = !isBlockedRow && !isCancelledRow && (replacement || !sent);
     const clipboardSession = shouldCopyQr
       ? (existingClipboardSession ?? startQrClipboardWrite())
@@ -2220,10 +2269,10 @@ function DispatchCentreComponent({
 
         let success = true;
         if (onResendRecord) {
-          const res: any = await onResendRecord(resendRecord, clipboardSession);
+          const res: any = await onResendRecord(resendRecord, clipboardSession, effectiveRecipientOverride);
           if (res === false) success = false;
         } else if (onSendRecord) {
-          const res: any = await onSendRecord(resendRecord, clipboardSession);
+          const res: any = await onSendRecord(resendRecord, clipboardSession, effectiveRecipientOverride);
           if (res === false) success = false;
         } else {
           clipboardSession?.rejectBlob(new Error("No resend handler available"));
@@ -2273,7 +2322,7 @@ function DispatchCentreComponent({
           dispatchedKeysSet,
           unsentKeysSet
         );
-        const sendRes: any = await onSendRecord(record, clipboardSession);
+        const sendRes: any = await onSendRecord(record, clipboardSession, effectiveRecipientOverride);
         if (sendRes === false) {
           const label = String(record.formId || record.id || record.vrm || "permit").trim();
           setAssignmentError(`Dispatch status was not saved for #${label}. Please refresh or retry before sending again.`);
@@ -2303,7 +2352,7 @@ function DispatchCentreComponent({
     }
   };
 
-  const handleSendReplacement = async (origPermit: CsvPermitRecord) => {
+  const handleSendReplacement = async (origPermit: CsvPermitRecord, recipientOverride?: RecipientOverride) => {
     const replacedOrigInfo = getReplacedRowInfo(
       origPermit,
       vrmIndexMap,
@@ -2319,13 +2368,42 @@ function DispatchCentreComponent({
       return;
     }
 
+    let effectiveRecipientOverride = recipientOverride;
+    if (!effectiveRecipientOverride) {
+      const recipientCandidate = findNewestReplacedRecipientForLiveRow(
+        origPermit,
+        vrmIndexMap,
+        dispatchedKeysSet,
+        unsentKeysSet,
+        customIsDispatchedLookup,
+        emailTracking
+      );
+      if (recipientCandidate) {
+        if (recipientCandidate.differs) {
+          setRecipientChoiceModal({
+            candidate: recipientCandidate,
+            mode: "sendReplacement",
+            record: origPermit,
+            sent: true,
+            replacement: true,
+            cancelled: false
+          });
+          return;
+        }
+        effectiveRecipientOverride = {
+          driverName: recipientCandidate.resolvedReplacedName,
+          email: recipientCandidate.resolvedReplacedEmail
+        };
+      }
+    }
+
     const clipboardSession = startQrClipboardWrite();
     setSelectedRowRecord(origPermit);
     onSelectRecord(origPermit);
 
     const pendingCode = getPendingReplacementCode(origPermit);
     if (pendingCode) {
-      await handleAction(origPermit, true, true, false, clipboardSession);
+      await handleAction(origPermit, true, true, false, clipboardSession, effectiveRecipientOverride);
       return;
     }
 
@@ -2352,7 +2430,7 @@ function DispatchCentreComponent({
           clipboardSession.rejectBlob(new Error("Failed to save pending replacement code"));
           return;
         }
-        await handleAction(savedPendingRecord, true, true, false, clipboardSession);
+        await handleAction(savedPendingRecord, true, true, false, clipboardSession, effectiveRecipientOverride);
         return;
       }
     }
@@ -4023,6 +4101,28 @@ function DispatchCentreComponent({
           </div>
         </div>,
         document.body
+      )}
+      {recipientChoiceModal && (
+        <RecipientChoiceModal
+          candidate={recipientChoiceModal.candidate}
+          onCancel={() => setRecipientChoiceModal(null)}
+          onChoose={(override) => {
+            const pending = recipientChoiceModal;
+            setRecipientChoiceModal(null);
+            if (pending.mode === "sendReplacement") {
+              void handleSendReplacement(pending.record, override);
+            } else {
+              void handleAction(
+                pending.record,
+                pending.sent,
+                pending.replacement,
+                pending.cancelled,
+                undefined,
+                override
+              );
+            }
+          }}
+        />
       )}
     </section>
   );

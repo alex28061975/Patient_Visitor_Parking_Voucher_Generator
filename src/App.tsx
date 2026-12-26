@@ -32,7 +32,7 @@ import {
 // CSV Database Imports
 import { INITIAL_DEMO_CSV } from "./data/defaultCsv";
 import { isVrmSilentBlockedSync, isVrmBlocked, hydrateBlocklistFromServer } from "./lib/blocklist";
-import { CsvPermitRecord, parsePermitCsv, parseDateToISO, addDays, formatPhoneNumber, ParsedVoucherData, addDaysSafe, parseDateRange, getDatesInRange, cleanVoucherCodeValue, exportToExcel, isVoucherCodeMatch, sortRecordsByFormIdDesc, getMatchingPermits, isDateRequiredOutsideValidWindow, isPermitExpiredBackdate, MAX_DAYS_BACKDATED, getTodayISO, checkIsBlockedDuplicate, parseFullDateTimeMs, normalizeVouchersList, isRecordCancelled, getRequestedPermitDateISO, isVoucherExactPeriodEligible, isVoucherAvailableStatus, isVoucherVrmCompatible, clearDuplicateCheckCache, extractRecordSubmissionTimeMs, extractRecordNumericFormId, isPermitFuture, isRecordDispatchedForBackdate, getOriginalSubmissionDateISO, toFastStringSet, getReplacedRowInfo, getReplacedRowBlockedMessage, isAssigningOrChangingVoucherCode, type BackdateCheckOptions } from "./utils/csvParser";
+import { CsvPermitRecord, parsePermitCsv, parseDateToISO, addDays, formatPhoneNumber, ParsedVoucherData, addDaysSafe, parseDateRange, getDatesInRange, cleanVoucherCodeValue, exportToExcel, isVoucherCodeMatch, sortRecordsByFormIdDesc, getMatchingPermits, isDateRequiredOutsideValidWindow, isPermitExpiredBackdate, MAX_DAYS_BACKDATED, getTodayISO, checkIsBlockedDuplicate, parseFullDateTimeMs, normalizeVouchersList, isRecordCancelled, getRequestedPermitDateISO, isVoucherExactPeriodEligible, isVoucherAvailableStatus, isVoucherVrmCompatible, clearDuplicateCheckCache, extractRecordSubmissionTimeMs, extractRecordNumericFormId, isPermitFuture, isRecordDispatchedForBackdate, getOriginalSubmissionDateISO, toFastStringSet, getReplacedRowInfo, getReplacedRowBlockedMessage, isAssigningOrChangingVoucherCode, type RecipientOverride, type BackdateCheckOptions } from "./utils/csvParser";
 // ⭐ FIX: Import canonical voucher validation helper
 import { isVoucherForPermitDateRange, validateManualVoucherChange, getVoucherValidFromISO, getVoucherValidToISO, normalizeDateToISO, addDaysISO } from "./utils/voucherValidation";
 import { reconcileVoucherUpload } from "./utils/voucherReconcile";
@@ -228,7 +228,7 @@ export interface ReplacementResendDeps {
   getDispatchSnapshot?: () => DispatchStateSnapshot;
   applyDispatchSnapshot?: (snap: DispatchStateSnapshot) => void;
   selectRecord: (rec: CsvPermitRecord) => void;
-  sendOne: (rec: CsvPermitRecord, opts: { skipDispatch?: boolean; isReplacement?: boolean; clipboardSession?: ClipboardWriteSession }) => Promise<boolean | void>;
+  sendOne: (rec: CsvPermitRecord, opts: { skipDispatch?: boolean; isReplacement?: boolean; clipboardSession?: ClipboardWriteSession; recipientOverride?: RecipientOverride }) => Promise<boolean | void>;
   showToast: (msg: string, type?: "success" | "info" | "warning" | "error") => void;
   storage?: {
     getItem: (k: string) => string | null;
@@ -240,7 +240,8 @@ export interface ReplacementResendDeps {
 export async function executeReplacementResendTransaction(
   record: CsvPermitRecord,
   clipboardSession: ClipboardWriteSession | undefined,
-  deps: ReplacementResendDeps
+  deps: ReplacementResendDeps,
+  recipientOverride?: RecipientOverride
 ): Promise<boolean> {
   const storage = deps.storage ?? safeLocalStorage;
   const currentForm = deps.getFormData();
@@ -363,8 +364,8 @@ export async function executeReplacementResendTransaction(
     const resendRes = await deps.resendEmailApi({
       recordKey: pk,
       vrm: record.vrm,
-      driverName: record.driverName,
-      email: record.email,
+      driverName: recipientOverride?.driverName ?? record.driverName,
+      email: recipientOverride?.email ?? record.email,
       requestedCode: newVoucherCode,
       validFrom: record.validFrom || record.dateRequired,
       validTo: record.validTo,
@@ -539,7 +540,7 @@ export async function executeReplacementResendTransaction(
   let sendResult: boolean | void = false;
   let sendErrMsg = "";
   try {
-    sendResult = await deps.sendOne(updatedRecord, { skipDispatch: true, isReplacement: true, clipboardSession });
+    sendResult = await deps.sendOne(updatedRecord, { skipDispatch: true, isReplacement: true, clipboardSession, recipientOverride });
   } catch (err: any) {
     sendResult = false;
     sendErrMsg = err?.message || "Email dispatch failed";
@@ -4550,7 +4551,7 @@ export default function App() {
     }));
   }, []);
 
-  const handleResendRecord = useCallback(async (record: CsvPermitRecord, clipboardSession?: ClipboardWriteSession) => {
+  const handleResendRecord = useCallback(async (record: CsvPermitRecord, clipboardSession?: ClipboardWriteSession, recipientOverride?: RecipientOverride) => {
     return executeReplacementResendTransaction(record, clipboardSession, {
       getFormData: () => formDataRef.current,
       getDatabase: () => databaseRef.current || [],
@@ -4665,10 +4666,10 @@ export default function App() {
         return permitCardRef.current.sendOne(rec, opts);
       },
       showToast
-    });
+    }, recipientOverride);
   }, [markAsDispatched, handleSelectRecord, showToast]);
 
-  const handleDispatchRecord = useCallback(async (record: CsvPermitRecord, clipboardSession?: ClipboardWriteSession) => {
+  const handleDispatchRecord = useCallback(async (record: CsvPermitRecord, clipboardSession?: ClipboardWriteSession, recipientOverride?: RecipientOverride) => {
     const replacedInfo = getReplacedRowInfo(
       record,
       databaseRef.current || [],
@@ -4691,14 +4692,14 @@ export default function App() {
       (isRecordMatch(record, currentForm) && currentForm.replacementCode)
     );
     if (isRep) {
-      return handleResendRecord(record, clipboardSession);
+      return handleResendRecord(record, clipboardSession, recipientOverride);
     }
 
     handleSelectRecord(record);
     if (permitCardRef.current?.sendOne) {
-      return await permitCardRef.current.sendOne(record, { clipboardSession, skipAutoNoEmail: true });
+      return await permitCardRef.current.sendOne(record, { clipboardSession, skipAutoNoEmail: true, recipientOverride });
     } else if (permitCardRef.current?.send) {
-      return await permitCardRef.current.send(record, { clipboardSession, skipAutoNoEmail: true });
+      return await permitCardRef.current.send(record, { clipboardSession, skipAutoNoEmail: true, recipientOverride });
     } else {
       clipboardSession?.rejectBlob(new Error("PermitCard unavailable"));
       return await markAsDispatched(record.vrm, record.email, record);

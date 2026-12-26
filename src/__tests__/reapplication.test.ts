@@ -1636,6 +1636,18 @@ describe('Re-application and Replacement Flow Tests', () => {
         await Promise.resolve();
       });
 
+      const recipientDialog = win.document.body.querySelector('[role="dialog"]');
+      if (recipientDialog) {
+        const useLiveBtn = Array.from(recipientDialog.querySelectorAll('button')).find(
+          (b: any) => b.textContent?.trim() === 'Use #600'
+        ) as HTMLButtonElement | undefined;
+        assert.ok(useLiveBtn, 'Recipient choice dialog should offer "Use #600"');
+        await act(async () => {
+          useLiveBtn.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+          await Promise.resolve();
+        });
+      }
+
       assert.equal(saveCalls.length, 0, 'Must not pick/save a new code when a pending replacement already exists');
       assert.equal(resendCalls.length, 1);
       assert.equal(resendCalls[0].replacementCode, 'VCH_ALT_600', 'Must reuse existing pending code VCH_ALT_600');

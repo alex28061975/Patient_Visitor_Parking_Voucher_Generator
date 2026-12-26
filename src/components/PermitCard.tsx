@@ -31,8 +31,12 @@ import {
   isReappliedReplacementSentUnsend,
   isRecordDispatchedForBackdate,
   getReplacedRowInfo,
-  getReplacedRowBlockedMessage
+  getReplacedRowBlockedMessage,
+  findNewestReplacedRecipientForLiveRow,
+  type RecipientOverride,
+  type ReplacedRecipientCandidate
 } from "../utils/csvParser";
+import { RecipientChoiceModal } from "./RecipientChoiceModal";
 import { getRecordKeys, checkIsRecordDispatched, getRecordPrimaryKey, startQrClipboardWrite, type ClipboardWriteSession } from "../utils/dispatchUtils";
 export { startQrClipboardWrite, type ClipboardWriteSession };
 import { 
@@ -73,8 +77,8 @@ import {
 } from "lucide-react";
 
 export interface PermitCardHandle {
-  send: (record?: CsvPermitRecord, options?: { skipDispatch?: boolean; isReplacement?: boolean; clipboardSession?: ClipboardWriteSession; skipAutoNoEmail?: boolean }) => Promise<boolean | void>;
-  sendOne: (record?: CsvPermitRecord, options?: { skipDispatch?: boolean; isReplacement?: boolean; clipboardSession?: ClipboardWriteSession; skipAutoNoEmail?: boolean }) => Promise<boolean | void>;
+  send: (record?: CsvPermitRecord, options?: { skipDispatch?: boolean; isReplacement?: boolean; clipboardSession?: ClipboardWriteSession; skipAutoNoEmail?: boolean; recipientOverride?: RecipientOverride }) => Promise<boolean | void>;
+  sendOne: (record?: CsvPermitRecord, options?: { skipDispatch?: boolean; isReplacement?: boolean; clipboardSession?: ClipboardWriteSession; skipAutoNoEmail?: boolean; recipientOverride?: RecipientOverride }) => Promise<boolean | void>;
   bulkEmail: (records?: CsvPermitRecord[]) => Promise<boolean | void>;
   unsend: (record?: CsvPermitRecord) => Promise<boolean | void>;
   print: () => void;
@@ -190,6 +194,12 @@ function PermitCardInner({
   const [batchDownloadType, setBatchDownloadType] = useState<"qr" | "card" | null>(null);
   const [currentCardIndex, setCurrentCardIndex] = useState<number>(0);
   const [showPendingModal, setShowPendingModal] = useState<boolean>(false);
+  const [recipientChoiceModal, setRecipientChoiceModal] = useState<{
+    candidate: ReplacedRecipientCandidate;
+    targetRecordArg?: CsvPermitRecord;
+    options?: { skipDispatch?: boolean; isReplacement?: boolean; clipboardSession?: ClipboardWriteSession; skipAutoNoEmail?: boolean };
+    directOutlook?: boolean;
+  } | null>(null);
 
   useEffect(() => {
     if (isOffscreen || !showPendingModal) return;
@@ -700,7 +710,7 @@ function PermitCardInner({
     }
   }, [toastMessage]);
 
-  const handleResendConcessionEmail = async (options?: { clipboardSession?: ClipboardWriteSession }) => {
+  const handleResendConcessionEmail = async (options?: { clipboardSession?: ClipboardWriteSession; recipientOverride?: RecipientOverride }) => {
     const resendTargetRecord = (activeIndex !== -1 && matchingPermits[activeIndex])
       ? matchingPermits[activeIndex]
       : (database ? database.find(r => (data.formId && (r.formId === data.formId || r.id === data.formId))) : undefined) || {
@@ -763,7 +773,7 @@ function PermitCardInner({
     const recValidTo = data.validTo || resendTargetRecord.validTo || (recValidFrom ? addDays(recValidFrom, 6) : "") || "";
     const params = {
       vrm: data.vrm,
-      driverName: data.name,
+      driverName: options?.recipientOverride?.driverName ?? data.name,
       duration: "7 days",
       validFrom: recValidFrom,
       validTo: recValidTo,
@@ -818,14 +828,15 @@ function PermitCardInner({
       setLastDispatchedCodeMap(prev => ({ ...prev, [recordKeyStr]: currentSelectedCode }));
     }
 
+    const effectiveResendRecipient = (options?.recipientOverride?.email ?? recipientEmail).toLowerCase().trim();
     const formattedMailBody = mailBody.replace(/\r?\n/g, "\r\n");
     let url = "";
     if (outlookClientType === "web") {
-      url = `https://outlook.office.com/mail/deeplink/compose?to=${encodeURIComponent(recipientEmail)}&subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(formattedMailBody)}`;
+      url = `https://outlook.office.com/mail/deeplink/compose?to=${encodeURIComponent(effectiveResendRecipient)}&subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(formattedMailBody)}`;
     } else if (outlookClientType === "live") {
-      url = `https://outlook.live.com/owa/?path=/mail/action/compose&to=${encodeURIComponent(recipientEmail)}&subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(formattedMailBody)}`;
+      url = `https://outlook.live.com/owa/?path=/mail/action/compose&to=${encodeURIComponent(effectiveResendRecipient)}&subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(formattedMailBody)}`;
     } else {
-      url = `mailto:${encodeURIComponent(recipientEmail)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(formattedMailBody)}`;
+      url = `mailto:${encodeURIComponent(effectiveResendRecipient)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(formattedMailBody)}`;
     }
 
     // Generate QR code data URL on demand if not cancelled
@@ -932,7 +943,7 @@ function PermitCardInner({
     return true;
   };
 
-  const handleSendClick = async (targetRecordArg?: CsvPermitRecord | any, options?: { skipDispatch?: boolean; isReplacement?: boolean; clipboardSession?: ClipboardWriteSession; skipAutoNoEmail?: boolean }) => {
+  const handleSendClick = async (targetRecordArg?: CsvPermitRecord | any, options?: { skipDispatch?: boolean; isReplacement?: boolean; clipboardSession?: ClipboardWriteSession; skipAutoNoEmail?: boolean; recipientOverride?: RecipientOverride }) => {
     const isRealRecord = (r: any): r is CsvPermitRecord => {
       return Boolean(r && typeof r === 'object' && !('nativeEvent' in r) && !('isTrusted' in r) && !('preventDefault' in r) && (r.vrm || r.formId || r.id || r.driverName || r.email));
     };
@@ -1035,6 +1046,50 @@ function PermitCardInner({
       }
     }
 
+    const clickReplacedInfo = getReplacedRowInfo(
+      record,
+      vrmIndexMap,
+      dispatchedKeysSet,
+      unsentKeysSet,
+      isRecordDispatched,
+      isCancelledRow,
+      emailTracking
+    );
+    if (clickReplacedInfo) {
+      const blockedMsg = getReplacedRowBlockedMessage(clickReplacedInfo);
+      options?.clipboardSession?.rejectBlob(new Error(blockedMsg));
+      showToast(blockedMsg);
+      return false;
+    }
+
+    let resolvedRecipientOverride = options?.recipientOverride;
+    if (!isCancelledRec && !resolvedRecipientOverride) {
+      const recipientCandidate = findNewestReplacedRecipientForLiveRow(
+        record,
+        vrmIndexMap,
+        dispatchedKeysSet,
+        unsentKeysSet,
+        isRecordDispatched,
+        emailTracking
+      );
+      if (recipientCandidate) {
+        if (recipientCandidate.differs) {
+          options?.clipboardSession?.rejectBlob(new Error("Awaiting recipient confirmation"));
+          setRecipientChoiceModal({
+            candidate: recipientCandidate,
+            targetRecordArg: targetRecord,
+            options,
+            directOutlook: false
+          });
+          return false;
+        }
+        resolvedRecipientOverride = {
+          driverName: recipientCandidate.resolvedReplacedName,
+          email: recipientCandidate.resolvedReplacedEmail
+        };
+      }
+    }
+
     // Start clipboard session synchronously on this tick if not already started upstream
     if (isCancelledRec) {
       options?.clipboardSession?.rejectBlob(new Error("Permit is cancelled"));
@@ -1042,9 +1097,11 @@ function PermitCardInner({
     const clipboardSession = !isCancelledRec
       ? (options?.clipboardSession ?? startQrClipboardWrite())
       : undefined;
-    const effectiveOptions = clipboardSession
-      ? { ...options, clipboardSession }
-      : options;
+    const effectiveOptions = {
+      ...options,
+      ...(clipboardSession ? { clipboardSession } : {}),
+      ...(resolvedRecipientOverride ? { recipientOverride: resolvedRecipientOverride } : {})
+    };
 
     const hasExplicitReplacement = Boolean(data.replacementCode || rec?.replacementCode);
     const shouldResendConcession = hasExplicitReplacement;
@@ -2042,7 +2099,7 @@ function PermitCardInner({
   // - Red text for non-refundable
   // - Blue clickable email link
   // ============================================
-  const handleSendWithOutlook = async (targetRecordArg?: CsvPermitRecord | any, options?: { skipDispatch?: boolean; isReplacement?: boolean; clipboardSession?: ClipboardWriteSession; skipAutoNoEmail?: boolean }) => {
+  const handleSendWithOutlook = async (targetRecordArg?: CsvPermitRecord | any, options?: { skipDispatch?: boolean; isReplacement?: boolean; clipboardSession?: ClipboardWriteSession; skipAutoNoEmail?: boolean; recipientOverride?: RecipientOverride }) => {
     setOutlookQrDataUrl("");
     setOutlookCopyStatus("idle");
     let qrImageCopied = false;
@@ -2150,6 +2207,37 @@ function PermitCardInner({
       return false;
     }
 
+    let effectiveRecipientOverride = options?.recipientOverride;
+    if (!targetIsCancelled && !effectiveRecipientOverride) {
+      const recipientCandidate = findNewestReplacedRecipientForLiveRow(
+        targetRec,
+        vrmIndexMap,
+        dispatchedKeysSet,
+        unsentKeysSet,
+        isRecordDispatched,
+        emailTracking
+      );
+      if (recipientCandidate) {
+        if (recipientCandidate.differs) {
+          options?.clipboardSession?.rejectBlob(new Error("Awaiting recipient confirmation"));
+          setRecipientChoiceModal({
+            candidate: recipientCandidate,
+            targetRecordArg: targetRecord,
+            options,
+            directOutlook: true
+          });
+          return false;
+        }
+        effectiveRecipientOverride = {
+          driverName: recipientCandidate.resolvedReplacedName,
+          email: recipientCandidate.resolvedReplacedEmail
+        };
+      }
+    }
+
+    const emailDriverName = (effectiveRecipientOverride?.driverName ?? targetDriverName).trim();
+    const emailRecipient = (effectiveRecipientOverride?.email ?? targetEmail).toLowerCase().trim();
+
     // 2. Consume pre-initiated clipboard session (or initiate synchronously if invoked directly) ONLY if permit is NOT cancelled!
     // If cancelled, reject any upstream session, skip navigator.clipboard.write(), and clear clipboard text.
     let resolveQrBlob: ((blob: Blob) => void) | undefined;
@@ -2190,7 +2278,7 @@ function PermitCardInner({
 
     const params = {
       vrm: targetVrm,
-      driverName: targetDriverName,
+      driverName: emailDriverName,
       duration: "7 days",
       validFrom: targetValidFrom,
       validTo: targetValidTo,
@@ -2272,7 +2360,7 @@ function PermitCardInner({
 
     // 6. Build compose link based on client type selection
     const formattedMailBody = mailBody.replace(/\r?\n/g, "\r\n");
-    const sendRecipient = targetEmail || (targetRecord ? "" : recipientEmail) || "recipient@nhs.net";
+    const sendRecipient = emailRecipient || (targetRecord ? "" : recipientEmail) || "recipient@nhs.net";
     let url = "";
     if (outlookClientType === "web") {
       url = `https://outlook.office.com/mail/deeplink/compose?to=${encodeURIComponent(sendRecipient)}&subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(formattedMailBody)}`;
@@ -2415,7 +2503,7 @@ function PermitCardInner({
     return true;
   };
 
-  const sendOne = async (record?: CsvPermitRecord, options?: { skipDispatch?: boolean; isReplacement?: boolean; clipboardSession?: ClipboardWriteSession; skipAutoNoEmail?: boolean }) => {
+  const sendOne = async (record?: CsvPermitRecord, options?: { skipDispatch?: boolean; isReplacement?: boolean; clipboardSession?: ClipboardWriteSession; skipAutoNoEmail?: boolean; recipientOverride?: RecipientOverride }) => {
     if (record) {
       onSelectRecord?.(record);
       await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
@@ -2459,7 +2547,7 @@ function PermitCardInner({
   useEffect(() => {
     if (isOffscreen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (showPendingModal || showUnsendConfirm) {
+      if (showPendingModal || showUnsendConfirm || recipientChoiceModal) {
         return;
       }
       const activeElem = document.activeElement;
@@ -2497,10 +2585,10 @@ function PermitCardInner({
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOffscreen, matchingPermits, activeIndex, qrUrlSmall, isCurrentDispatched, onSelectRecord, handleSendWithOutlook]);
+  }, [isOffscreen, showPendingModal, showUnsendConfirm, recipientChoiceModal, matchingPermits, activeIndex, qrUrlSmall, isCurrentDispatched, onSelectRecord, handleSendWithOutlook]);
 
   useImperativeHandle(ref, () => ({
-    send: (record?: CsvPermitRecord, options?: { skipDispatch?: boolean; isReplacement?: boolean; clipboardSession?: ClipboardWriteSession; skipAutoNoEmail?: boolean }) => handleSendClick(record, options),
+    send: (record?: CsvPermitRecord, options?: { skipDispatch?: boolean; isReplacement?: boolean; clipboardSession?: ClipboardWriteSession; skipAutoNoEmail?: boolean; recipientOverride?: RecipientOverride }) => handleSendClick(record, options),
     sendOne,
     bulkEmail,
     unsend: async (record?: CsvPermitRecord) => {
@@ -3332,6 +3420,26 @@ function PermitCardInner({
           {toastType === "error" && <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />}
           <span>{toastMessage}</span>
         </div>
+      )}
+      {recipientChoiceModal && (
+        <RecipientChoiceModal
+          candidate={recipientChoiceModal.candidate}
+          onCancel={() => setRecipientChoiceModal(null)}
+          onChoose={(override) => {
+            const pending = recipientChoiceModal;
+            setRecipientChoiceModal(null);
+            const nextOpts = {
+              ...pending.options,
+              clipboardSession: undefined,
+              recipientOverride: override
+            };
+            if (pending.directOutlook) {
+              void handleSendWithOutlook(pending.targetRecordArg, nextOpts);
+            } else {
+              void handleSendClick(pending.targetRecordArg, nextOpts);
+            }
+          }}
+        />
       )}
     </div>
   );

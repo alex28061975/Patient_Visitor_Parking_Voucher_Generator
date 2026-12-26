@@ -2066,6 +2066,402 @@ describe('DispatchCentre Row Render & Replacement Lock Test Suite (row_render.te
     assert.ok(permitFormSrc.includes('getReplacedRowBlockedMessage(replacedInfo)'), 'PermitForm must guard voucher input and dropdown against REPLACED rows');
   });
 
+  it('Scenario P: Live row (#3225) send/resend uses newest REPLACED row (#3243) recipient details with diff popup, same-email skip, Cancel no-op, blank fallback, email-only override, unchanged stock, and REPLACED row still blocked', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const React = await import('react');
+    const { createRoot } = await import('react-dom/client');
+    const { act } = React;
+    const {
+      findNewestReplacedRecipientForLiveRow,
+      getReplacedRowInfo,
+      getReplacedRowBlockedMessage
+    } = await import('../utils/csvParser');
+    const { executeReplacementResendTransaction } = await import('../App');
+    const { DispatchCentre } = await import('../components/DispatchCentre');
+
+    setupJsdom();
+    (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+
+    const live3225: any = {
+      id: '3225',
+      formId: '3225',
+      vrm: 'AB25XYZ',
+      driverName: 'Jane Live',
+      email: 'jane.live@example.com',
+      phone: '07700900123',
+      dateRequired: '2026-12-22',
+      validFrom: '2026-12-22',
+      validTo: '2026-12-28',
+      submissionDate: '2026-12-22T08:00:00.000Z',
+      createdAt: '2026-12-22T08:00:00.000Z',
+      hospital: 'Whipps Cross Hospital',
+      ward: 'Acorn Ward',
+      status: 'SENT',
+      isDispatched: true,
+      voucherCode: 'LIVE_CODE_1',
+      prePaidCode: 'LIVE_CODE_1',
+      replacementCode: 'PENDING_REP_1',
+      isResend: true,
+      emailTemplate: 'replacement'
+    };
+
+    const replaced3240Older: any = {
+      id: '3240',
+      formId: '3240',
+      vrm: 'AB25XYZ',
+      driverName: 'Older Driver',
+      email: 'older@example.com',
+      phone: '07700900123',
+      dateRequired: '2026-12-22',
+      validFrom: '2026-12-22',
+      validTo: '2026-12-28',
+      submissionDate: '2026-12-22T08:30:00.000Z',
+      createdAt: '2026-12-22T08:30:00.000Z',
+      hospital: 'Whipps Cross Hospital',
+      ward: 'Acorn Ward',
+      status: 'CANCELLED',
+      isCancelled: true,
+      cancellationReason: 'DUPLICATE_VRM',
+      noEmailResolvedAt: '2026-12-22T08:35:00.000Z',
+      voucherCode: 'CANCELLED',
+      prePaidCode: 'CANCELLED'
+    };
+
+    const replaced3243NewestDiff: any = {
+      id: '3243',
+      formId: '3243',
+      vrm: 'AB25XYZ',
+      driverName: 'Janet Corrected',
+      email: 'janet.corrected@example.com',
+      phone: '07700900123',
+      dateRequired: '2026-12-22',
+      validFrom: '2026-12-22',
+      validTo: '2026-12-28',
+      submissionDate: '2026-12-22T09:00:00.000Z',
+      createdAt: '2026-12-22T09:00:00.000Z',
+      hospital: 'Whipps Cross Hospital',
+      ward: 'Acorn Ward',
+      status: 'CANCELLED',
+      isCancelled: true,
+      cancellationReason: 'DUPLICATE_VRM',
+      noEmailResolvedAt: '2026-12-22T09:05:00.000Z',
+      voucherCode: 'CANCELLED',
+      prePaidCode: 'CANCELLED'
+    };
+
+    const replaced3243Same: any = {
+      ...replaced3243NewestDiff,
+      driverName: '  jane   live ',
+      email: 'JANE.LIVE@EXAMPLE.COM'
+    };
+
+    const replaced3243BlankName: any = {
+      ...replaced3243NewestDiff,
+      driverName: '   ',
+      email: ''
+    };
+
+    const vouchers: any[] = [
+      { code: 'LIVE_CODE_1', validFrom: '2026-12-22', validTo: '2026-12-28', status: 'used', isUsed: true },
+      { code: 'PENDING_REP_1', validFrom: '2026-12-22', validTo: '2026-12-28', status: 'active', isUsed: false },
+      { code: 'FREE_STOCK_2', validFrom: '2026-12-22', validTo: '2026-12-28', status: 'active', isUsed: false }
+    ];
+
+    // 1. Helper: picks newest (#3243 over #3240), detects diff, falls back on blanks, returns null for REPLACED row
+    const diffCandidate = findNewestReplacedRecipientForLiveRow(
+      live3225,
+      [live3225, replaced3240Older, replaced3243NewestDiff],
+      ['3225'],
+      [],
+      (rec) => String(rec.formId) === '3225',
+      {}
+    );
+    assert.ok(diffCandidate, 'Should detect newest replaced row pointing to #3225');
+    assert.equal(diffCandidate?.replacedCount, 2);
+    assert.equal(diffCandidate?.newestReplacedRowId, '3243', 'Must pick newest replaced row by submissionDate');
+    assert.equal(diffCandidate?.liveRowId, '3225');
+    assert.equal(diffCandidate?.liveRecord.voucherCode, 'LIVE_CODE_1', 'Voucher code must stay from live row #3225');
+    assert.equal(diffCandidate?.liveRecord.vrm, 'AB25XYZ');
+    assert.equal(diffCandidate?.resolvedReplacedName, 'Janet Corrected');
+    assert.equal(diffCandidate?.resolvedReplacedEmail, 'janet.corrected@example.com');
+    assert.equal(diffCandidate?.differs, true);
+
+    const sameCandidate = findNewestReplacedRecipientForLiveRow(
+      live3225,
+      [live3225, replaced3243Same],
+      ['3225'],
+      [],
+      (rec) => String(rec.formId) === '3225',
+      {}
+    );
+    assert.ok(sameCandidate);
+    assert.equal(sameCandidate?.differs, false, 'Normalized matching name/email must not trigger diff popup');
+
+    const blankCandidate = findNewestReplacedRecipientForLiveRow(
+      live3225,
+      [live3225, replaced3243BlankName],
+      ['3225'],
+      [],
+      (rec) => String(rec.formId) === '3225',
+      {}
+    );
+    assert.ok(blankCandidate);
+    assert.equal(blankCandidate?.resolvedReplacedName, 'Jane Live', 'Blank replaced name must fall back to live row');
+    assert.equal(blankCandidate?.resolvedReplacedEmail, 'jane.live@example.com', 'Blank replaced email must fall back to live row');
+    assert.equal(blankCandidate?.differs, false, 'Fallback to live values must not show diff popup');
+
+    assert.equal(
+      findNewestReplacedRecipientForLiveRow(
+        replaced3243NewestDiff,
+        [live3225, replaced3243NewestDiff],
+        ['3225'],
+        [],
+        (rec) => String(rec.formId) === '3225',
+        {}
+      ),
+      null,
+      'REPLACED row must not resolve as a live row recipient candidate'
+    );
+
+    // 2. DispatchCentre: different email opens popup, Cancel changes nothing, choosing #3243 passes override only, same email skips popup
+    const resendCalls: Array<{ record: any; override: any }> = [];
+    const sendCalls: Array<{ record: any; override: any }> = [];
+    const saveCalls: any[] = [];
+    const stockSnapshot = JSON.stringify(vouchers);
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(
+          React.createElement(DispatchCentre, {
+            database: [live3225, replaced3240Older, replaced3243NewestDiff],
+            vouchersDatabase: vouchers,
+            dispatchedKeys: ['3225'],
+            unsentKeys: [],
+            dateRangeFilter: 'all',
+            processingDate: '2026-12-22',
+            onSelectRecord: () => {},
+            onSendRecord: async (rec: any, _clip: any, override: any) => { sendCalls.push({ record: rec, override }); },
+            onResendRecord: async (rec: any, _clip: any, override: any) => { resendCalls.push({ record: rec, override }); },
+            onUnsendRecord: async () => {},
+            onSaveRecord: async (rec: any) => { saveCalls.push(rec); }
+          })
+        );
+      });
+
+      const getResendBtn3225 = () => {
+        const row = container.querySelector('tbody tr[data-row-id="3225"]') as HTMLElement | null;
+        assert.ok(row, 'Live row #3225 must render');
+        const btn = Array.from(row.querySelectorAll('button')).find(b =>
+          /resend|send/i.test(b.textContent || '')
+        ) as HTMLButtonElement | undefined;
+        assert.ok(btn, 'Action send/resend button must exist on #3225');
+        return btn;
+      };
+
+      // Different email -> opens popup
+      await act(async () => {
+        getResendBtn3225().dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+      });
+      const dialog = document.body.querySelector('[role="dialog"]') as HTMLElement | null;
+      assert.ok(dialog, 'RecipientChoiceModal must open when newest replaced row has different email');
+      assert.ok(dialog.textContent?.includes('Janet Corrected'));
+      assert.ok(dialog.textContent?.includes('janet.corrected@example.com'));
+      assert.ok(dialog.textContent?.includes('Jane Live'));
+      assert.ok(dialog.textContent?.includes('jane.live@example.com'));
+
+      const btnCancel = Array.from(dialog.querySelectorAll('button')).find(b => b.textContent?.trim() === 'Cancel') as HTMLButtonElement | undefined;
+      const btnUse3243 = Array.from(dialog.querySelectorAll('button')).find(b => b.textContent?.trim() === 'Use #3243 (newest)') as HTMLButtonElement | undefined;
+      const btnUse3225 = Array.from(dialog.querySelectorAll('button')).find(b => b.textContent?.trim() === 'Use #3225') as HTMLButtonElement | undefined;
+      assert.ok(btnCancel && btnUse3243 && btnUse3225, 'All three choice buttons must be rendered with exact labels');
+
+      // Cancel must change nothing
+      await act(async () => {
+        btnCancel.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+      });
+      assert.equal(document.body.querySelector('[role="dialog"]'), null, 'Cancel must close popup');
+      assert.equal(resendCalls.length, 0, 'Cancel must not call onResendRecord');
+      assert.equal(sendCalls.length, 0, 'Cancel must not call onSendRecord');
+      assert.equal(saveCalls.length, 0, 'Cancel must not overwrite any saved row');
+      assert.equal(JSON.stringify(vouchers), stockSnapshot, 'Cancel must leave voucher stock unchanged');
+
+      // Reopen and choose #3243 (newest)
+      await act(async () => {
+        getResendBtn3225().dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+      });
+      const dialog2 = document.body.querySelector('[role="dialog"]') as HTMLElement | null;
+      const use3243Again = Array.from(dialog2!.querySelectorAll('button')).find(b => b.textContent?.trim() === 'Use #3243 (newest)') as HTMLButtonElement;
+      await act(async () => {
+        use3243Again.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+      });
+      await act(async () => {
+        await new Promise(r => setTimeout(r, 15));
+      });
+      assert.equal(resendCalls.length, 1, 'Choosing #3243 must invoke onResendRecord once');
+      assert.deepEqual(resendCalls[0].override, {
+        driverName: 'Janet Corrected',
+        email: 'janet.corrected@example.com'
+      });
+      assert.equal(resendCalls[0].record.driverName, 'Jane Live', 'Live record passed in must retain saved driverName');
+      assert.equal(resendCalls[0].record.email, 'jane.live@example.com', 'Live record passed in must retain saved email');
+      assert.equal(live3225.driverName, 'Jane Live');
+      assert.equal(live3225.email, 'jane.live@example.com');
+      assert.equal(replaced3243NewestDiff.driverName, 'Janet Corrected');
+      assert.equal(replaced3243NewestDiff.email, 'janet.corrected@example.com');
+      assert.equal(saveCalls.length, 0, 'Choosing recipient must not save/overwrite either row');
+      assert.equal(JSON.stringify(vouchers), stockSnapshot, 'Choosing recipient must not alter stock');
+
+      // Same email & name -> no popup, sends immediately
+      await act(async () => {
+        root.render(
+          React.createElement(DispatchCentre, {
+            database: [live3225, replaced3243Same],
+            vouchersDatabase: vouchers,
+            dispatchedKeys: ['3225'],
+            unsentKeys: [],
+            dateRangeFilter: 'all',
+            processingDate: '2026-12-22',
+            onSelectRecord: () => {},
+            onSendRecord: async (rec: any, _clip: any, override: any) => { sendCalls.push({ record: rec, override }); },
+            onResendRecord: async (rec: any, _clip: any, override: any) => { resendCalls.push({ record: rec, override }); },
+            onUnsendRecord: async () => {},
+            onSaveRecord: async (rec: any) => { saveCalls.push(rec); }
+          })
+        );
+      });
+      await act(async () => {
+        getResendBtn3225().dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+      });
+      await act(async () => {
+        await new Promise(r => setTimeout(r, 15));
+      });
+      assert.equal(document.body.querySelector('[role="dialog"]'), null, 'Same email/name must NOT open popup');
+      assert.equal(resendCalls.length, 2, 'Same email/name must proceed immediately to onResendRecord');
+      assert.equal(saveCalls.length, 0);
+      assert.equal(JSON.stringify(vouchers), stockSnapshot);
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+
+    // 3. executeReplacementResendTransaction: override applies to email/sendOne ONLY, never saved record; stock unchanged
+    let apiPayload: any = null;
+    let sendOneArgs: any = null;
+    let persistedDbRecord: any = null;
+    let persistedSupabasePatch: any = null;
+    let txStock = vouchers.map(v => ({ ...v }));
+    const txOk = await executeReplacementResendTransaction(
+      { ...live3225, replacementCode: 'PENDING_REP_1' },
+      undefined,
+      {
+        getFormData: () => ({ ...live3225, todayDate: '2026-12-22' } as any),
+        getDatabase: () => [live3225, replaced3243NewestDiff],
+        getVouchersDatabase: () => txStock,
+        getCustomVouchers: () => ({}),
+        getEmailTracking: () => ({}),
+        applyEmailTracking: () => {},
+        applyVouchersDatabase: (next) => { txStock = next; },
+        applyDatabase: (next) => { persistedDbRecord = next.find(r => String(r.formId) === '3225'); },
+        applyCustomVouchers: () => {},
+        applyFormData: () => {},
+        storageMode: 'offline',
+        isSupabaseConfigured: () => false,
+        checkVrmBlocked: async () => false,
+        resendEmailApi: async (payload) => { apiPayload = payload; return { ok: true, status: 200 }; },
+        confirmEmailApi: async () => true,
+        revertEmailApi: async () => true,
+        updatePermitInSupabase: async (rec) => { persistedSupabasePatch = rec; return true; },
+        refreshFromSupabase: async () => true,
+        markAsDispatched: async () => true,
+        isRecordCurrentlyDispatched: (rec) => String(rec.formId) === '3225',
+        getDispatchSnapshot: () => ({ dispatchedKeys: ['3225'], dispatchDates: {}, dispatchBy: {}, unsentKeys: [] }),
+        selectRecord: () => {},
+        sendOne: async (rec, opts) => { sendOneArgs = { rec, opts }; return true; },
+        showToast: () => {}
+      },
+      { driverName: 'Janet Corrected', email: 'janet.corrected@example.com' }
+    );
+    assert.equal(txOk, true);
+    assert.equal(apiPayload?.driverName, 'Janet Corrected', 'resendEmailApi must receive overridden driverName');
+    assert.equal(apiPayload?.email, 'janet.corrected@example.com', 'resendEmailApi must receive overridden email');
+    assert.deepEqual(sendOneArgs?.opts?.recipientOverride, {
+      driverName: 'Janet Corrected',
+      email: 'janet.corrected@example.com'
+    });
+    assert.equal(persistedDbRecord?.driverName, 'Jane Live', 'Saved DB driverName must remain unchanged');
+    assert.equal(persistedDbRecord?.email, 'jane.live@example.com', 'Saved DB email must remain unchanged');
+    assert.equal(persistedSupabasePatch, null);
+    assert.equal(
+      txStock.find(v => v.code === 'FREE_STOCK_2')?.isUsed,
+      false,
+      'Unrelated voucher stock FREE_STOCK_2 must remain untouched'
+    );
+
+    // 4. REPLACED row #3243 remains blocked from sending/changing codes
+    const info3243 = getReplacedRowInfo(
+      replaced3243NewestDiff,
+      [live3225, replaced3243NewestDiff],
+      ['3225'],
+      [],
+      (rec) => String(rec.formId) === '3225',
+      undefined,
+      {}
+    );
+    assert.ok(info3243, '#3243 must stay detected as REPLACED');
+    let blockedToast = '';
+    const blockedOk = await executeReplacementResendTransaction(
+      { ...replaced3243NewestDiff, replacementCode: 'FREE_STOCK_2' },
+      undefined,
+      {
+        getFormData: () => ({ ...replaced3243NewestDiff, todayDate: '2026-12-22' } as any),
+        getDatabase: () => [live3225, replaced3243NewestDiff],
+        getVouchersDatabase: () => vouchers,
+        getCustomVouchers: () => ({}),
+        getEmailTracking: () => ({}),
+        applyEmailTracking: () => {},
+        applyVouchersDatabase: () => {},
+        applyDatabase: () => { throw new Error('Must not mutate DB for REPLACED row'); },
+        applyCustomVouchers: () => {},
+        applyFormData: () => {},
+        storageMode: 'offline',
+        isSupabaseConfigured: () => false,
+        checkVrmBlocked: async () => false,
+        resendEmailApi: async () => { throw new Error('Must not call resendEmailApi for REPLACED row'); },
+        confirmEmailApi: async () => true,
+        revertEmailApi: async () => true,
+        updatePermitInSupabase: async () => true,
+        refreshFromSupabase: async () => true,
+        markAsDispatched: async () => true,
+        isRecordCurrentlyDispatched: (rec) => String(rec.formId) === '3225',
+        getDispatchSnapshot: () => ({ dispatchedKeys: ['3225'], dispatchDates: {}, dispatchBy: {}, unsentKeys: [] }),
+        selectRecord: () => {},
+        sendOne: async () => { throw new Error('Must not call sendOne for REPLACED row'); },
+        showToast: (msg) => { blockedToast = msg; }
+      }
+    );
+    assert.equal(blockedOk, false);
+    assert.equal(blockedToast, getReplacedRowBlockedMessage(info3243!));
+
+    // 5. All send routes (button, menu, keyboard, replacement) wired cleanly
+    const permitCardSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/PermitCard.tsx'), 'utf8');
+    const dispatchSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/DispatchCentre.tsx'), 'utf8');
+    assert.equal(
+      (permitCardSrc.match(/findNewestReplacedRecipientForLiveRow\(/g) || []).length,
+      2,
+      'PermitCard must check recipient choice in both handleSendClick and handleSendWithOutlook (Enter/Space)'
+    );
+    assert.ok(
+      permitCardSrc.includes('if (showPendingModal || showUnsendConfirm || recipientChoiceModal)'),
+      'PermitCard keyboard shortcut handler must pause while RecipientChoiceModal is open'
+    );
+    assert.equal(
+      (dispatchSrc.match(/findNewestReplacedRecipientForLiveRow\(/g) || []).length,
+      2,
+      'DispatchCentre must check recipient choice in both handleAction (button/menu) and handleSendReplacement (before allocating stock)'
+    );
+  });
+
 });
-
-
