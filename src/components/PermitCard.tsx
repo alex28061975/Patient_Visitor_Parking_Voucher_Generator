@@ -1068,15 +1068,18 @@ function PermitCardInner({
       return false;
     }
 
+    const isInternalReplacementSend = Boolean(options?.skipDispatch && options?.isReplacement);
     let resolvedRecipientOverride = options?.recipientOverride;
-    if (!isCancelledRec && !resolvedRecipientOverride) {
+    if (!isCancelledRec && !isInternalReplacementSend && !resolvedRecipientOverride) {
+      const isReplacementAttempt = Boolean(options?.isReplacement || rec?.replacementCode || (!targetRecord && data.replacementCode));
       const recipientCandidate = findNewestReplacedRecipientForLiveRow(
         record,
         vrmIndexMap,
         dispatchedKeysSet,
         unsentKeysSet,
         isRecordDispatched,
-        emailTracking
+        emailTracking,
+        isReplacementAttempt ? new Date().toISOString() : undefined
       );
       if (recipientCandidate) {
         if (recipientCandidate.differs) {
@@ -1152,6 +1155,7 @@ function PermitCardInner({
     } else {
       showToast("❌ Failed to send. Please try again.");
     }
+    return result;
   };
 
   const getActivePermitRecord = (): CsvPermitRecord => {
@@ -2248,15 +2252,18 @@ function PermitCardInner({
       return false;
     }
 
+    const isInternalReplacementSend = Boolean(options?.skipDispatch && options?.isReplacement);
     let effectiveRecipientOverride = options?.recipientOverride;
-    if (!targetIsCancelled && !effectiveRecipientOverride) {
+    if (!targetIsCancelled && !isInternalReplacementSend && !effectiveRecipientOverride) {
+      const isReplacementAttempt = Boolean(options?.isReplacement || targetRec.replacementCode || (!targetRecord && data.replacementCode));
       const recipientCandidate = findNewestReplacedRecipientForLiveRow(
         targetRec,
         vrmIndexMap,
         dispatchedKeysSet,
         unsentKeysSet,
         isRecordDispatched,
-        emailTracking
+        emailTracking,
+        isReplacementAttempt ? new Date().toISOString() : undefined
       );
       if (recipientCandidate) {
         if (recipientCandidate.differs) {

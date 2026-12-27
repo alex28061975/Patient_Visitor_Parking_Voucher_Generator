@@ -2245,7 +2245,8 @@ function DispatchCentreComponent({
         dispatchedKeysSet,
         unsentKeysSet,
         customIsDispatchedLookup,
-        emailTracking
+        emailTracking,
+        replacement ? new Date().toISOString() : undefined
       );
       if (recipientCandidate) {
         if (recipientCandidate.differs) {
@@ -2402,7 +2403,8 @@ function DispatchCentreComponent({
         dispatchedKeysSet,
         unsentKeysSet,
         customIsDispatchedLookup,
-        emailTracking
+        emailTracking,
+        new Date().toISOString()
       );
       if (recipientCandidate) {
         if (recipientCandidate.differs) {

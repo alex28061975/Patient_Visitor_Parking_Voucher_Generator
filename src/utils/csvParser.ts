@@ -5157,7 +5157,8 @@ export function findNewestReplacedRecipientForLiveRow(
   dispatchedKeys?: string[] | Set<string>,
   unsentKeys?: string[] | Set<string>,
   customIsDispatched?: (rec: CsvPermitRecord) => boolean,
-  emailTracking?: ReplacementEmailTrackingMap | null
+  emailTracking?: ReplacementEmailTrackingMap | null,
+  assumeReplacementSentAt?: string
 ): ReplacedRecipientCandidate | null {
   if (!liveRecord) return null;
   if (isVrmSilentBlockedSync(liveRecord.vrm) || String(liveRecord.status || "").trim().toUpperCase() === "BLOCKED") {
@@ -5166,6 +5167,13 @@ export function findNewestReplacedRecipientForLiveRow(
 
   const candidates = getVrmLookupCandidates(liveRecord, vrmIndex);
   if (candidates.length === 0) return null;
+
+  const projectedLiveRecord: CsvPermitRecord | null = assumeReplacementSentAt
+    ? { ...liveRecord, replacementSentAt: assumeReplacementSentAt }
+    : null;
+  const effectiveCandidates = projectedLiveRecord
+    ? candidates.map((c) => (isSamePermitRecord(c, liveRecord) ? projectedLiveRecord : c))
+    : candidates;
 
   if (getReplacedRowInfo(liveRecord, candidates, dispatchedKeys, unsentKeys, customIsDispatched, undefined, emailTracking)) {
     return null;
@@ -5177,7 +5185,7 @@ export function findNewestReplacedRecipientForLiveRow(
     if (!candidate || isSamePermitRecord(candidate, liveRecord)) return false;
     const info = getReplacedRowInfo(
       candidate,
-      candidates,
+      effectiveCandidates,
       dispatchedKeys,
       unsentKeys,
       customIsDispatched,

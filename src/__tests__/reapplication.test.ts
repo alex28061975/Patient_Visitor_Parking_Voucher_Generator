@@ -562,6 +562,17 @@ describe('Re-application and Replacement Flow Tests', () => {
     await act(async () => {
       sendRepBtn.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
     });
+    const repRecipientDialog = win.document.body.querySelector('[role="dialog"]');
+    if (repRecipientDialog) {
+      const useOrigBtn = Array.from(repRecipientDialog.querySelectorAll('button')).find(
+        (b: any) => b.textContent?.trim() === 'Use #100'
+      ) as HTMLButtonElement | undefined;
+      assert.ok(useOrigBtn, 'Recipient choice dialog should offer "Use #100"');
+      await act(async () => {
+        useOrigBtn.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+        await Promise.resolve();
+      });
+    }
 
     assert.equal(selectedCalls.length, 1);
     assert.equal(String(selectedCalls[0].formId), '100');
@@ -1494,6 +1505,18 @@ describe('Re-application and Replacement Flow Tests', () => {
         await Promise.resolve();
         await Promise.resolve();
       });
+      const recipientDialogA = win.document.body.querySelector('[role="dialog"]');
+      if (recipientDialogA) {
+        const useOrigBtnA = Array.from(recipientDialogA.querySelectorAll('button')).find(
+          (b: any) => b.textContent?.trim() === 'Use #600'
+        ) as HTMLButtonElement | undefined;
+        assert.ok(useOrigBtnA, 'Recipient choice dialog should offer "Use #600"');
+        await act(async () => {
+          useOrigBtnA.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+      }
 
       assert.equal(savedRecords.length, 1, 'Pending replacement must be saved on original permit before sending');
       assert.equal(String(savedRecords[0].formId), '600');
@@ -1591,6 +1614,18 @@ describe('Re-application and Replacement Flow Tests', () => {
         await Promise.resolve();
         await Promise.resolve();
       });
+      const recipientDialogB = win.document.body.querySelector('[role="dialog"]');
+      if (recipientDialogB) {
+        const useOrigBtnB = Array.from(recipientDialogB.querySelectorAll('button')).find(
+          (b: any) => b.textContent?.trim() === 'Use #600'
+        ) as HTMLButtonElement | undefined;
+        assert.ok(useOrigBtnB, 'Recipient choice dialog should offer "Use #600"');
+        await act(async () => {
+          useOrigBtnB.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+      }
       await renderFailScenario('throw');
 
       const origRowAfterFail = Array.from(container.querySelectorAll('tbody tr')).find(tr => tr.textContent?.includes('Original Amber'))!;

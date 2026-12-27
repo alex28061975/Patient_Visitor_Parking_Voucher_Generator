@@ -2856,5 +2856,509 @@ describe('DispatchCentre Row Render & Replacement Lock Test Suite (row_render.te
     }
   });
 
+  it('Scenario R: E2E #3248/#3273 replacement resend through real executeReplacementResendTransaction and real PermitCard sendOne (newest, live, Cancel, same details, no popup on skipDispatch+isReplacement, rollback on real failure)', async () => {
+    const React = await import('react');
+    const { createRoot } = await import('react-dom/client');
+    const { act } = React;
+    const { DispatchCentre } = await import('../components/DispatchCentre');
+    const { PermitCard } = await import('../components/PermitCard');
+    const { executeReplacementResendTransaction } = await import('../App');
+
+    setupJsdom();
+    (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+
+    // Stub clipboard & window.open & mailto anchor capture
+    const mailtoUrls: string[] = [];
+    const origClipboard = (globalThis as any).navigator?.clipboard;
+    const origClipboardItem = (globalThis as any).ClipboardItem;
+    const origWindowOpen = (window as any).open;
+    const origCreateElement = document.createElement.bind(document);
+    const origRaf = (globalThis as any).requestAnimationFrame;
+    const origFetch = globalThis.fetch;
+    const origEvent = (globalThis as any).Event;
+    const origCustomEvent = (globalThis as any).CustomEvent;
+
+    // Prevent jsdom blocklist Event/fetch errors & slow network requests
+    (globalThis as any).Event = (window as any).Event;
+    (globalThis as any).CustomEvent = (window as any).CustomEvent;
+    globalThis.fetch = (async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ entries: [] }),
+      text: async () => JSON.stringify({ entries: [] })
+    })) as any;
+
+    Object.defineProperty(window.navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        write: async () => {},
+        writeText: async () => {}
+      }
+    });
+    (globalThis as any).ClipboardItem = class {
+      constructor(public items: Record<string, any>) {}
+    };
+    (globalThis as any).requestAnimationFrame = (cb: FrameRequestCallback) => setTimeout(() => cb(Date.now()), 0) as unknown as number;
+    (window as any).requestAnimationFrame = (globalThis as any).requestAnimationFrame;
+    (window as any).focus = () => {};
+    (window as any).open = (url: string) => {
+      mailtoUrls.push(String(url));
+      return null;
+    };
+    document.createElement = ((tagName: string, options?: any) => {
+      const el = origCreateElement(tagName, options);
+      if (tagName.toLowerCase() === 'a') {
+        el.click = () => {
+          const href = el.getAttribute('href') || '';
+          if (href) mailtoUrls.push(href);
+        };
+      }
+      return el;
+    }) as any;
+
+    const makeHarness = async (reappOverrides: Record<string, any> = {}, options?: { simulateCardFailure?: boolean }) => {
+      mailtoUrls.length = 0;
+      (window as any).__styledEmailBody = '';
+
+      const live3248: any = {
+        id: '3248',
+        formId: '3248',
+        vrm: 'AB24XYZ',
+        driverName: 'Alice Live',
+        email: 'alice.live@example.com',
+        phone: '07700900111',
+        dateRequired: '2026-12-20',
+        validFrom: '2026-12-20',
+        validTo: '2026-12-26',
+        todayDate: '2026-12-20',
+        submissionDate: '2026-12-20T08:00:00.000Z',
+        createdAt: '2026-12-20T08:00:00.000Z',
+        hospital: 'Whipps Cross Hospital',
+        ward: 'Acorn Ward',
+        status: 'SENT',
+        isDispatched: true,
+        voucherCode: 'ORIG_3248',
+        prePaidCode: 'ORIG_3248',
+        voucherCodesText: 'ORIG_3248',
+        replacementCode: 'REP_3248'
+      };
+      const reapp3273: any = {
+        id: '3273',
+        formId: '3273',
+        vrm: 'AB24XYZ',
+        driverName: 'Alicia Reapp',
+        email: 'alicia.reapp@example.com',
+        phone: '07700900111',
+        dateRequired: '2026-12-20',
+        validFrom: '2026-12-20',
+        validTo: '2026-12-26',
+        todayDate: '2026-12-21',
+        submissionDate: '2026-12-21T09:00:00.000Z',
+        createdAt: '2026-12-21T09:00:00.000Z',
+        hospital: 'Whipps Cross Hospital',
+        ward: 'Acorn Ward',
+        status: 'CANCELLED',
+        isCancelled: true,
+        cancellationReason: 'DUPLICATE_VRM',
+        voucherCode: 'CANCELLED',
+        prePaidCode: 'CANCELLED',
+        ...reappOverrides
+      };
+
+      let db: any[] = [live3248, reapp3273];
+      let vouchers: any[] = [
+        { code: 'ORIG_3248', validFrom: '2026-12-20', validTo: '2026-12-26', status: 'used', isUsed: true },
+        { code: 'REP_3248', validFrom: '2026-12-20', validTo: '2026-12-26', status: 'active', isUsed: false },
+        { code: 'UNUSED_STOCK_1', validFrom: '2026-12-20', validTo: '2026-12-26', status: 'active', isUsed: false }
+      ];
+      let dispatchedKeys: string[] = ['3248'];
+      let emailTracking: Record<string, any> = {};
+      let formData: any = {
+        title: 'Whipps Cross Concession',
+        site: 'Whipps Cross Hospital',
+        id: '3248',
+        formId: '3248',
+        name: live3248.driverName,
+        driverName: live3248.driverName,
+        phone: live3248.phone,
+        vrm: live3248.vrm,
+        validFrom: live3248.validFrom,
+        validTo: live3248.validTo,
+        dateRequired: live3248.dateRequired,
+        todayDate: live3248.todayDate,
+        ward: live3248.ward,
+        email: live3248.email,
+        voucherCodesText: 'ORIG_3248',
+        replacementCode: 'REP_3248',
+        qrOverride: ''
+      };
+
+      const apiCalls: any[] = [];
+      const markDispatchedCalls: any[] = [];
+      const revertCalls: any[] = [];
+      const confirmCalls: any[] = [];
+      const toasts: string[] = [];
+      const popupSeenDuringSendOne: boolean[] = [];
+      let txResult: boolean | undefined;
+
+      const cardRef: { current: any } = { current: null };
+      const container = document.createElement('div');
+      document.body.appendChild(container);
+      const root = createRoot(container);
+
+      const renderAll = async () => {
+        await act(async () => {
+          root.render(
+            React.createElement(
+              React.Fragment,
+              null,
+              React.createElement(DispatchCentre, {
+                database: db,
+                vouchersDatabase: vouchers,
+                dispatchedKeys,
+                unsentKeys: [],
+                emailTracking,
+                formData,
+                dateRangeFilter: 'all',
+                processingDate: '2026-12-22',
+                onSelectRecord: (rec: any) => {
+                  formData = {
+                    ...formData,
+                    ...rec,
+                    name: rec.driverName ?? rec.name ?? formData.name,
+                    site: rec.hospital ?? formData.site
+                  };
+                },
+                onChangeFormData: (patch: any) => { formData = { ...formData, ...patch }; },
+                onSaveRecord: async (rec: any) => {
+                  db = db.map(r => (String(r.formId) === String(rec.formId) ? { ...rec } : r));
+                  await renderAll();
+                  return true;
+                },
+                onSendRecord: async () => true,
+                onResendRecord: async (record: any, clipboardSession: any, recipientOverride: any) => {
+                  txResult = await executeReplacementResendTransaction(
+                    record,
+                    clipboardSession,
+                    {
+                      getFormData: () => formData,
+                      getDatabase: () => db,
+                      getVouchersDatabase: () => vouchers,
+                      getCustomVouchers: () => ({}),
+                      getEmailTracking: () => emailTracking,
+                      applyEmailTracking: (next) => { emailTracking = next; },
+                      applyVouchersDatabase: (next) => { vouchers = next; },
+                      applyDatabase: (next) => { db = next; },
+                      applyCustomVouchers: () => {},
+                      applyFormData: (next) => { formData = next; },
+                      storageMode: 'offline',
+                      isSupabaseConfigured: () => false,
+                      checkVrmBlocked: async () => false,
+                      resendEmailApi: async (payload) => {
+                        apiCalls.push(payload);
+                        return { ok: true, status: 200, trackingId: 'trk-3248' };
+                      },
+                      confirmEmailApi: async (id) => { confirmCalls.push(id); return true; },
+                      revertEmailApi: async (id) => { revertCalls.push(id); return true; },
+                      updatePermitInSupabase: async () => true,
+                      refreshFromSupabase: async () => true,
+                      markAsDispatched: async (_vrm, _email, rec) => {
+                        markDispatchedCalls.push(rec);
+                        const k = String(rec?.formId ?? rec?.id ?? '');
+                        if (k && !dispatchedKeys.includes(k)) dispatchedKeys = [...dispatchedKeys, k];
+                        return true;
+                      },
+                      isRecordCurrentlyDispatched: (rec) => dispatchedKeys.includes(String(rec?.formId ?? rec?.id ?? '')),
+                      getDispatchSnapshot: () => ({ dispatchedKeys: [...dispatchedKeys], dispatchDates: {}, dispatchBy: {}, unsentKeys: [] }),
+                      selectRecord: (rec) => {
+                        formData = {
+                          ...formData,
+                          ...rec,
+                          name: rec.driverName ?? rec.name ?? formData.name,
+                          site: rec.hospital ?? formData.site
+                        };
+                      },
+                      sendOne: async (rec, opts) => {
+                        await renderAll();
+                        if (options?.simulateCardFailure) {
+                          throw new Error('Simulated card send failure');
+                        }
+                        const res = await cardRef.current.sendOne(rec, opts);
+                        popupSeenDuringSendOne.push(Boolean(document.body.querySelector('[role="dialog"]')));
+                        return res;
+                      },
+                      showToast: (msg) => { toasts.push(msg); }
+                    },
+                    recipientOverride
+                  );
+                  await renderAll();
+                  return txResult;
+                }
+              }),
+              React.createElement(PermitCard, {
+                ref: cardRef,
+                data: formData,
+                database: db,
+                vouchersDatabase: vouchers,
+                dispatchedKeys,
+                unsentKeys: [],
+                emailTracking,
+                onSelectRecord: (rec: any) => {
+                  formData = {
+                    ...formData,
+                    ...rec,
+                    name: rec.driverName ?? rec.name ?? formData.name,
+                    site: rec.hospital ?? formData.site
+                  };
+                }
+              })
+            )
+          );
+        });
+      };
+
+      await renderAll();
+      const getRow = (id: string) => container.querySelector(`tbody tr[data-row-id="${id}"]`) as HTMLTableRowElement;
+      const getBtnIn = (rootEl: Element, label: string) =>
+        Array.from(rootEl.querySelectorAll('button')).find(b => b.textContent?.trim() === label) as HTMLButtonElement | undefined;
+      const getDialog = () => document.body.querySelector('[role="dialog"]') as HTMLElement | null;
+
+      return {
+        container,
+        root,
+        cardRef,
+        renderAll,
+        getRow,
+        getBtnIn,
+        getDialog,
+        getState: () => ({ db, vouchers, dispatchedKeys, emailTracking, formData, apiCalls, markDispatchedCalls, revertCalls, confirmCalls, toasts, popupSeenDuringSendOne, txResult }),
+        cleanup: async () => {
+          await act(async () => root.unmount());
+          container.remove();
+        }
+      };
+    };
+
+    try {
+      // 1. Newest choice ("Use #3273 (newest)")
+      {
+        const h = await makeHarness();
+        try {
+          const initialStock = JSON.stringify(h.getState().vouchers);
+          assert.equal((h.getRow('3273').textContent || '').includes('REPLACED'), false, '#3273 must NOT be REPLACED before Resend');
+          await act(async () => {
+            h.getBtnIn(h.getRow('3248'), 'Resend')!.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+          });
+          const dialog = h.getDialog();
+          assert.ok(dialog, 'Popup must open BEFORE starting transaction when #3273 differs from #3248');
+          assert.equal(h.getState().apiCalls.length, 0, 'resendEmailApi must NOT be called before popup choice');
+          assert.equal(h.getState().markDispatchedCalls.length, 0, 'markAsDispatched must NOT be called before popup choice');
+          assert.equal(JSON.stringify(h.getState().vouchers), initialStock, 'Stock must NOT change before popup choice');
+          assert.ok(dialog.textContent?.includes('Alicia Reapp') && dialog.textContent?.includes('alicia.reapp@example.com'));
+          assert.ok(dialog.textContent?.includes('Alice Live') && dialog.textContent?.includes('alice.live@example.com'));
+
+          const waitForTx = async (harness: typeof h) => {
+            for (let i = 0; i < 80; i++) {
+              if (harness.getState().txResult !== undefined) return;
+              await act(async () => { await new Promise(r => setTimeout(r, 25)); });
+            }
+          };
+
+          await act(async () => {
+            h.getBtnIn(dialog, 'Use #3273 (newest)')!.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+          });
+          await waitForTx(h);
+          await h.renderAll();
+
+          const st = h.getState();
+          assert.equal(st.txResult, true, 'Transaction must succeed when choosing #3273');
+          assert.deepEqual(st.popupSeenDuringSendOne, [false], 'PermitCard must NOT open a second popup during sendOne');
+          assert.equal(h.getDialog(), null);
+          assert.equal(st.apiCalls.length, 1);
+          assert.equal(st.apiCalls[0].driverName, 'Alicia Reapp');
+          assert.equal(st.apiCalls[0].email, 'alicia.reapp@example.com');
+          assert.ok(mailtoUrls.some(u => decodeURIComponent(u).includes('alicia.reapp@example.com')), 'Draft mailto must target alicia.reapp@example.com');
+          assert.ok(mailtoUrls.some(u => decodeURIComponent(u).includes('Alicia Reapp')), 'Draft mailto body must address Alicia Reapp');
+          assert.ok(String((window as any).__styledEmailBody || '').includes('Alicia Reapp'), 'Styled email body must address Alicia Reapp');
+          assert.ok(h.getRow('3248').textContent?.includes('SENT'), '#3248 must show SENT');
+          const row3273Text = h.getRow('3273').textContent || '';
+          assert.ok(row3273Text.includes('REPLACED') && row3273Text.includes('#3248'), '#3273 must show REPLACED -> #3248');
+          assert.equal(st.db.find(r => r.formId === '3248').driverName, 'Alice Live', 'Saved #3248 name must remain unchanged');
+          assert.equal(st.db.find(r => r.formId === '3248').email, 'alice.live@example.com', 'Saved #3248 email must remain unchanged');
+          assert.equal(st.db.find(r => r.formId === '3273').driverName, 'Alicia Reapp', 'Saved #3273 name must remain unchanged');
+          assert.equal(st.vouchers.find(v => v.code === 'UNUSED_STOCK_1').isUsed, false, 'Unrelated stock must remain unused');
+          assert.equal(st.confirmCalls.length, 1);
+        } finally {
+          await h.cleanup();
+        }
+      }
+
+      // 2. Live row choice ("Use #3248")
+      {
+        const h = await makeHarness();
+        try {
+          await act(async () => {
+            h.getBtnIn(h.getRow('3248'), 'Resend')!.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+          });
+          const dialog = h.getDialog();
+          assert.ok(dialog);
+          await act(async () => {
+            h.getBtnIn(dialog, 'Use #3248')!.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+          });
+          for (let i = 0; i < 80 && h.getState().txResult === undefined; i++) {
+            await act(async () => { await new Promise(r => setTimeout(r, 25)); });
+          }
+          await h.renderAll();
+
+          const st = h.getState();
+          assert.equal(st.txResult, true);
+          assert.deepEqual(st.popupSeenDuringSendOne, [false]);
+          assert.equal(st.apiCalls.length, 1);
+          assert.equal(st.apiCalls[0].driverName, 'Alice Live');
+          assert.equal(st.apiCalls[0].email, 'alice.live@example.com');
+          assert.ok(mailtoUrls.some(u => decodeURIComponent(u).includes('alice.live@example.com')));
+          assert.ok(String((window as any).__styledEmailBody || '').includes('Alice Live'));
+          assert.ok(h.getRow('3248').textContent?.includes('SENT'));
+          const row3273Text = h.getRow('3273').textContent || '';
+          assert.ok(row3273Text.includes('REPLACED') && row3273Text.includes('#3248'));
+          assert.equal(st.vouchers.find(v => v.code === 'UNUSED_STOCK_1').isUsed, false);
+        } finally {
+          await h.cleanup();
+        }
+      }
+
+      // 3. Cancel changes nothing
+      {
+        const h = await makeHarness();
+        try {
+          const initialStock = JSON.stringify(h.getState().vouchers);
+          await act(async () => {
+            h.getBtnIn(h.getRow('3248'), 'Resend')!.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+          });
+          const dialog = h.getDialog();
+          assert.ok(dialog);
+          await act(async () => {
+            h.getBtnIn(dialog, 'Cancel')!.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+            await new Promise(r => setTimeout(r, 40));
+          });
+          await h.renderAll();
+
+          const st = h.getState();
+          assert.equal(h.getDialog(), null);
+          assert.equal(st.apiCalls.length, 0);
+          assert.equal(st.markDispatchedCalls.length, 0);
+          assert.equal(mailtoUrls.length, 0);
+          assert.equal(st.db.find(r => r.formId === '3248').replacementSentAt, undefined);
+          assert.equal(st.db.find(r => r.formId === '3248').replacementCode, 'REP_3248');
+          assert.equal((h.getRow('3273').textContent || '').includes('REPLACED'), false, '#3273 must NOT be REPLACED after Cancel');
+          assert.equal(JSON.stringify(st.vouchers), initialStock);
+        } finally {
+          await h.cleanup();
+        }
+      }
+
+      // 4. Same details skips popup and completes cleanly
+      {
+        const h = await makeHarness({ driverName: 'Alice Live', email: 'alice.live@example.com' });
+        try {
+          await act(async () => {
+            h.getBtnIn(h.getRow('3248'), 'Resend')!.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+          });
+          for (let i = 0; i < 80 && h.getState().txResult === undefined; i++) {
+            await act(async () => { await new Promise(r => setTimeout(r, 25)); });
+          }
+          await h.renderAll();
+
+          const st = h.getState();
+          assert.equal(h.getDialog(), null, 'Same details must NOT open popup');
+          assert.equal(st.txResult, true);
+          assert.deepEqual(st.popupSeenDuringSendOne, [false]);
+          assert.equal(st.apiCalls.length, 1);
+          assert.equal(st.apiCalls[0].driverName, 'Alice Live');
+          assert.equal(st.apiCalls[0].email, 'alice.live@example.com');
+          assert.ok(h.getRow('3248').textContent?.includes('SENT'));
+          const row3273Text = h.getRow('3273').textContent || '';
+          assert.ok(row3273Text.includes('REPLACED') && row3273Text.includes('#3248'));
+          assert.equal(st.vouchers.find(v => v.code === 'UNUSED_STOCK_1').isUsed, false);
+        } finally {
+          await h.cleanup();
+        }
+      }
+
+      // 5. PermitCard sendOne with skipDispatch + isReplacement and NO recipientOverride must NEVER open popup
+      {
+        const h = await makeHarness();
+        try {
+          const recWithSentAt = {
+            ...h.getState().db.find(r => r.formId === '3248'),
+            voucherCode: 'REP_3248',
+            prePaidCode: 'REP_3248',
+            voucherCodesText: 'REP_3248',
+            originalVoucherCode: 'ORIG_3248',
+            replacementCode: undefined,
+            replacementSentAt: new Date().toISOString()
+          };
+          let sendRes: any;
+          await act(async () => {
+            sendRes = await h.cardRef.current.sendOne(recWithSentAt, {
+              skipDispatch: true,
+              isReplacement: true
+            });
+          });
+          assert.notEqual(sendRes, false, 'Internal skipDispatch+isReplacement sendOne must not bail out for recipient popup');
+          assert.equal(h.getDialog(), null, 'PermitCard must NEVER open recipient popup for skipDispatch + isReplacement');
+          assert.equal(mailtoUrls.length > 0, true, 'Internal replacement sendOne must proceed to build outgoing draft');
+        } finally {
+          await h.cleanup();
+        }
+      }
+
+      // 6. Real send failure still rolls back state and stock
+      {
+        const h = await makeHarness({}, { simulateCardFailure: true });
+        try {
+          const initialStock = JSON.stringify(h.getState().vouchers);
+          await act(async () => {
+            h.getBtnIn(h.getRow('3248'), 'Resend')!.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+          });
+          const dialog = h.getDialog();
+          assert.ok(dialog);
+          await act(async () => {
+            h.getBtnIn(dialog, 'Use #3273 (newest)')!.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+          });
+          for (let i = 0; i < 80 && h.getState().txResult === undefined; i++) {
+            await act(async () => { await new Promise(r => setTimeout(r, 25)); });
+          }
+          await h.renderAll();
+
+          const st = h.getState();
+          assert.equal(st.txResult, false, 'Transaction must fail and roll back on sendOne failure');
+          assert.equal(st.db.find(r => r.formId === '3248').replacementSentAt, undefined, 'replacementSentAt must be rolled back');
+          assert.equal(st.db.find(r => r.formId === '3248').voucherCode, 'ORIG_3248', 'voucherCode must be rolled back');
+          assert.equal(st.db.find(r => r.formId === '3248').replacementCode, 'REP_3248', 'replacementCode must be rolled back');
+          assert.equal((h.getRow('3273').textContent || '').includes('REPLACED'), false, '#3273 must NOT show REPLACED after rollback');
+          assert.equal(JSON.stringify(st.vouchers), initialStock, 'Voucher stock must be rolled back');
+          assert.equal(st.revertCalls.length, 1, 'Email tracking must be reverted on rollback');
+          assert.ok(st.toasts.some(t => t.includes('rolled back')));
+        } finally {
+          await h.cleanup();
+        }
+      }
+    } finally {
+      if (origClipboard) {
+        Object.defineProperty(window.navigator, 'clipboard', { configurable: true, value: origClipboard });
+      }
+      (globalThis as any).ClipboardItem = origClipboardItem;
+      (window as any).open = origWindowOpen;
+      document.createElement = origCreateElement;
+      (globalThis as any).requestAnimationFrame = origRaf;
+      (window as any).requestAnimationFrame = origRaf;
+      globalThis.fetch = origFetch;
+      (globalThis as any).Event = origEvent;
+      (globalThis as any).CustomEvent = origCustomEvent;
+    }
+  });
+
 });
+
 
