@@ -3912,11 +3912,17 @@ function DispatchCentreComponent({
                                       }}
                                       className={`w-full flex items-start gap-1.5 px-3 py-1.5 text-[11px] font-medium transition-colors text-left ${
                                         wrongEmailEligibility.allowed
-                                          ? "text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#0d2847] cursor-pointer"
+                                          ? "border-l-2 border-amber-500 text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-500/15 cursor-pointer"
                                           : "text-slate-400 dark:text-slate-500 cursor-not-allowed opacity-70"
                                       }`}
                                     >
-                                      <Mail className="w-3 h-3 mt-0.5 shrink-0 text-slate-500 dark:text-slate-400" />
+                                      <Mail
+                                        className={`w-3 h-3 mt-0.5 shrink-0 ${
+                                          wrongEmailEligibility.allowed
+                                            ? "text-amber-700 dark:text-amber-300"
+                                            : "text-slate-500 dark:text-slate-400"
+                                        }`}
+                                      />
                                       <span className="flex flex-col leading-tight">
                                         <span>Report wrong email</span>
                                         {!wrongEmailEligibility.allowed && wrongEmailEligibility.reason && (
