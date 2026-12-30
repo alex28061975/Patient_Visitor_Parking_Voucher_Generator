@@ -789,67 +789,68 @@ describe('DispatchCentre Row Render & Replacement Lock Test Suite (row_render.te
       );
     });
 
-    const getSplitButtons = (driverName: string) => {
+    const getActionInfo = (driverName: string) => {
       const row = Array.from(container.querySelectorAll('tbody tr')).find(tr => tr.textContent?.includes(driverName));
       assert.ok(row, `Row for ${driverName} must exist`);
       const actionsCell = row.querySelectorAll('td')[12];
       assert.ok(actionsCell, `Actions cell for ${driverName} must exist`);
-      const buttons = Array.from(actionsCell.querySelectorAll('button'));
-      // [Edit, MainAction, Chevron, Eye]
-      assert.equal(buttons.length, 4, `Row for ${driverName} must render 4 action buttons`);
+      const buttons = Array.from(actionsCell.querySelectorAll('button')) as HTMLButtonElement[];
       const mainBtn = buttons[1] as HTMLButtonElement;
-      const chevronBtn = buttons[2] as HTMLButtonElement;
-      assert.equal(mainBtn.parentElement, chevronBtn.parentElement, 'Main button and chevron must share the same wrapper group');
-      assert.ok(mainBtn.parentElement?.className.includes('items-stretch'), 'Button group wrapper must stretch both segments evenly');
-      assert.ok(mainBtn.parentElement?.className.includes('rounded-md') && mainBtn.parentElement?.className.includes('overflow-hidden'), 'Button group wrapper must keep outer rounded corners');
-      return { mainBtn, chevronBtn };
+      const moreBtn = actionsCell.querySelector('button[data-action-dropdown-trigger]') as HTMLButtonElement | null;
+      const spacer = actionsCell.querySelector('span[aria-hidden="true"].w-\\[22px\\]') as HTMLSpanElement | null;
+      assert.ok(mainBtn.className.includes('rounded-md'), `${driverName} main button must have rounded-md`);
+      return { buttons, mainBtn, moreBtn, spacer };
     };
 
-    // 1. Normal Send -> blue (#1d75f2 / hover #1565d8 / border-l #1565d8 / focus ring-blue-200)
-    const sendPair = getSplitButtons('Pending Send Driver');
-    assert.equal(sendPair.mainBtn.textContent?.trim(), 'Send');
+    // 1. Normal Send -> blue (#1d75f2 / hover #1565d8 / focus ring-blue-200), no ⋮ button (spacer kept)
+    const sendInfo = getActionInfo('Pending Send Driver');
+    assert.equal(sendInfo.mainBtn.textContent?.trim(), 'Send');
+    assert.equal(sendInfo.buttons.length, 3);
+    assert.equal(sendInfo.moreBtn, null);
+    assert.ok(sendInfo.spacer);
     for (const cls of ['bg-[#1d75f2]', 'hover:bg-[#1565d8]', 'text-white', 'focus-visible:ring-blue-200']) {
-      assert.ok(sendPair.mainBtn.className.includes(cls), `Send main button missing ${cls}`);
-      assert.ok(sendPair.chevronBtn.className.includes(cls), `Send chevron missing ${cls}`);
+      assert.ok(sendInfo.mainBtn.className.includes(cls), `Send main button missing ${cls}`);
     }
-    assert.ok(sendPair.chevronBtn.className.includes('border-l border-[#1565d8]'));
 
-    // 2. Normal Unsend -> red (#dc2626 / hover #b91c1c / border-l #b91c1c / focus ring-red-200)
-    const unsendPair = getSplitButtons('Sent Unsend Driver');
-    assert.equal(unsendPair.mainBtn.textContent?.trim(), 'Unsend');
+    // 2. Normal Unsend -> red (#dc2626 / hover #b91c1c / focus ring-red-200), neutral ⋮ button
+    const unsendInfo = getActionInfo('Sent Unsend Driver');
+    assert.equal(unsendInfo.mainBtn.textContent?.trim(), 'Unsend');
+    assert.equal(unsendInfo.buttons.length, 4);
+    assert.ok(unsendInfo.moreBtn);
+    assert.equal(unsendInfo.moreBtn, unsendInfo.buttons[2]);
+    assert.equal(unsendInfo.moreBtn.title, 'More actions');
+    assert.equal(unsendInfo.moreBtn.className.includes('bg-[#dc2626]'), false, '⋮ button must be neutral, not red');
     for (const cls of ['bg-[#dc2626]', 'hover:bg-[#b91c1c]', 'text-white', 'focus-visible:ring-red-200']) {
-      assert.ok(unsendPair.mainBtn.className.includes(cls), `Unsend main button missing ${cls}`);
-      assert.ok(unsendPair.chevronBtn.className.includes(cls), `Unsend chevron missing ${cls}`);
+      assert.ok(unsendInfo.mainBtn.className.includes(cls), `Unsend main button missing ${cls}`);
     }
-    assert.ok(unsendPair.chevronBtn.className.includes('border-l border-[#b91c1c]'));
 
-    // 3. Pending Resend -> solid amber (bg-amber-600 / hover:bg-amber-700 / border-l border-amber-700 / focus ring-amber-200)
-    const resendPair = getSplitButtons('Pending Resend Driver');
-    assert.equal(resendPair.mainBtn.textContent?.trim(), 'Resend');
+    // 3. Pending Resend -> solid amber (bg-amber-600 / hover:bg-amber-700 / focus ring-amber-200), no ⋮ button (spacer kept)
+    const resendInfo = getActionInfo('Pending Resend Driver');
+    assert.equal(resendInfo.mainBtn.textContent?.trim(), 'Resend');
+    assert.equal(resendInfo.buttons.length, 3);
+    assert.equal(resendInfo.moreBtn, null);
+    assert.ok(resendInfo.spacer);
     for (const cls of ['bg-amber-600', 'hover:bg-amber-700', 'text-white', 'focus-visible:ring-amber-200']) {
-      assert.ok(resendPair.mainBtn.className.includes(cls), `Resend main button missing ${cls}`);
-      assert.ok(resendPair.chevronBtn.className.includes(cls), `Resend chevron missing ${cls}`);
+      assert.ok(resendInfo.mainBtn.className.includes(cls), `Resend main button missing ${cls}`);
     }
-    assert.ok(resendPair.chevronBtn.className.includes('border-l border-amber-700'));
-    assert.equal(resendPair.chevronBtn.className.includes('bg-[#dc2626]'), false);
-    assert.equal(resendPair.chevronBtn.className.includes('bg-[#1d75f2]'), false);
 
-    // 4. Send replacement -> solid amber + working dropdown menu
-    const sendRepPair = getSplitButtons('Reapplied Cancel Driver');
-    assert.equal(sendRepPair.mainBtn.textContent?.trim(), 'Send replacement');
+    // 4. Send replacement -> solid amber + neutral ⋮ button opening fallback dropdown menu
+    const sendRepInfo = getActionInfo('Reapplied Cancel Driver');
+    assert.equal(sendRepInfo.mainBtn.textContent?.trim(), 'Send replacement');
+    assert.equal(sendRepInfo.buttons.length, 4);
+    assert.ok(sendRepInfo.moreBtn);
+    assert.equal(sendRepInfo.moreBtn, sendRepInfo.buttons[2]);
+    assert.equal(sendRepInfo.moreBtn.title, 'More actions');
+    assert.equal(sendRepInfo.moreBtn.className.includes('bg-amber-600'), false, '⋮ button must be neutral');
     for (const cls of ['bg-amber-600', 'hover:bg-amber-700', 'text-white', 'focus-visible:ring-amber-200']) {
-      assert.ok(sendRepPair.mainBtn.className.includes(cls), `Send replacement main button missing ${cls}`);
-      assert.ok(sendRepPair.chevronBtn.className.includes(cls), `Send replacement chevron missing ${cls}`);
+      assert.ok(sendRepInfo.mainBtn.className.includes(cls), `Send replacement main button missing ${cls}`);
     }
-    assert.ok(sendRepPair.chevronBtn.className.includes('border-l border-amber-700'));
-    assert.equal(sendRepPair.chevronBtn.className.includes('bg-[#1d75f2]'), false);
-    assert.equal(sendRepPair.chevronBtn.className.includes('bg-[#dc2626]'), false);
 
     await act(async () => {
-      sendRepPair.chevronBtn.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+      sendRepInfo.moreBtn!.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
     });
     const dropdownMenu = document.body.querySelector('[role="menu"][aria-label="Fallback permit actions"]');
-    assert.ok(dropdownMenu, 'Clicking Send replacement chevron must open fallback actions dropdown menu');
+    assert.ok(dropdownMenu, 'Clicking Send replacement ⋮ button must open fallback actions dropdown menu');
     assert.ok(dropdownMenu.textContent?.includes('Send cancellation'), 'Fallback dropdown menu must keep existing Send cancellation item');
 
     await act(async () => root.unmount());
@@ -1237,13 +1238,14 @@ describe('DispatchCentre Row Render & Replacement Lock Test Suite (row_render.te
       assert.equal(statusCell.textContent?.trim(), 'REPLACED');
 
       const actionButtons = Array.from(dupRow.querySelectorAll('td')[12].querySelectorAll('button'));
+      assert.equal(actionButtons.length, 3, 'Must render [Edit, Unsend, Eye] with empty spacer when no menu items');
       const unsendBtn = actionButtons[1] as HTMLButtonElement;
-      const chevronBtn = actionButtons[2] as HTMLButtonElement;
       assert.equal(unsendBtn.textContent?.trim(), 'Unsend');
       assert.equal(unsendBtn.disabled, true);
       assert.equal(unsendBtn.title, 'Original #3130 was sent after this request, so no email is needed');
       assert.ok(unsendBtn.className.includes('bg-[#dc2626]'), 'Keeps solid red Unsend button');
-      assert.equal(chevronBtn.disabled, true);
+      assert.equal(dupRow.querySelectorAll('td')[12].querySelector('[data-action-dropdown-trigger]'), null);
+      assert.ok(dupRow.querySelectorAll('td')[12].querySelector('span[aria-hidden="true"].w-\\[22px\\]'));
 
       // Appears under REPLACED filter, excluded from CANCELLED filter
       await renderWithFilter('REPLACED');
@@ -2761,13 +2763,9 @@ describe('DispatchCentre Row Render & Replacement Lock Test Suite (row_render.te
       assert.ok(unsend3304Btn, '#3304 must show Unsend button instead of Undo');
       assert.ok(unsend3304Btn.className.includes('bg-[#dc2626]'), '#3304 Unsend button must use red style');
       assert.equal(getBtnIn(row3304, 'Undo'), undefined, '#3304 must not show Undo button');
-      const chevron3304 = row3304.querySelectorAll('td')[12].querySelectorAll('button')[2] as HTMLButtonElement | undefined;
-      assert.ok(chevron3304 && chevron3304.className.includes('bg-[#dc2626]'), '#3304 must render red dropdown arrow matching other CANCELLED rows');
-      // Dropdown arrow must not bypass confirmation popup
-      await act(async () => {
-        chevron3304.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
-      });
-      assert.equal(document.body.querySelector('[role="menu"]'), null, '#3304 chevron must not open a menu that bypasses the popup');
+      assert.equal(row3304.querySelectorAll('td')[12].querySelector('[data-action-dropdown-trigger]'), null, '#3304 must not expose More actions button that could bypass the popup');
+      assert.ok(row3304.querySelectorAll('td')[12].querySelector('span[aria-hidden="true"].w-\\[22px\\]'), '#3304 must keep alignment spacer');
+      assert.equal(document.body.querySelector('[role="menu"]'), null, '#3304 must not open a menu that bypasses the popup');
 
       saveReturn = false;
       const unsendCallsBefore3304 = unsendCalls.length;

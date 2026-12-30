@@ -360,25 +360,26 @@ describe('Report wrong email feature', () => {
       });
 
       const getRow = (id: string) => container.querySelector(`tbody tr[data-row-id="${id}"]`) as HTMLTableRowElement;
-      const getChevron = (id: string) =>
+      const getMoreBtn = (id: string) =>
         getRow(id).querySelector('button[data-action-dropdown-trigger]') as HTMLButtonElement | null;
-      const getRawChevron = (id: string) => {
-        const buttons = Array.from(getRow(id).querySelectorAll('button')) as HTMLButtonElement[];
-        const idx = buttons.findIndex(b => {
-          const t = b.textContent?.trim();
-          return t === 'Send' || t === 'Unsend' || t === 'Resend' || t === 'Blocked';
-        });
-        return idx >= 0 ? buttons[idx + 1] || null : null;
-      };
+      const getActionButtons = (id: string) =>
+        Array.from(getRow(id).querySelectorAll('td')[12].querySelectorAll('button')) as HTMLButtonElement[];
 
-      // 1. Sent row #4101 opens chevron menu with enabled "Report wrong email"
-      const chevron4101 = getChevron('4101');
-      assert.ok(chevron4101, 'Sent row must expose existing chevron dropdown trigger');
+      // 1. Sent row #4101: order [Edit, Unsend, ⋮, Eye], neutral ⋮ opens menu with enabled "Report wrong email"
+      const buttons4101 = getActionButtons('4101');
+      assert.equal(buttons4101.length, 4, 'Sent row must render [Edit, Unsend, More, Eye]');
+      assert.ok(buttons4101[1].textContent?.trim() === 'Unsend' && buttons4101[1].className.includes('rounded-md'), 'Unsend must be a normal rounded button');
+      const moreBtn4101 = getMoreBtn('4101');
+      assert.ok(moreBtn4101, 'Sent row must expose More actions (⋮) trigger');
+      assert.equal(moreBtn4101, buttons4101[2], '⋮ button must sit between Unsend and Eye');
+      assert.equal(moreBtn4101.getAttribute('title'), 'More actions');
+      assert.equal(moreBtn4101.className.includes('bg-[#dc2626]'), false, '⋮ button must use neutral style, not red');
+      assert.ok(moreBtn4101.className.includes('bg-white') && moreBtn4101.className.includes('border-slate-300'), '⋮ button must match neutral Edit style');
       await act(async () => {
-        chevron4101.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+        moreBtn4101.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
       });
       const menu4101 = document.body.querySelector('[role="menu"]') as HTMLElement | null;
-      assert.ok(menu4101, 'Chevron click on Sent row must open menu');
+      assert.ok(menu4101, 'More actions click on Sent row must open menu');
       const reportBtn = Array.from(menu4101.querySelectorAll('button[role="menuitem"]')).find(
         b => b.textContent?.includes('Report wrong email')
       ) as HTMLButtonElement | undefined;
@@ -414,11 +415,11 @@ describe('Report wrong email feature', () => {
       assert.deepEqual(dispatchedKeys, ['4101', '4102', '4103', '4106'], 'Dispatch keys must remain unchanged');
       assert.ok(buildOutlookComposeUrl('john.smith@nhs.net', expected.subject, expected.plainText, 'web').startsWith('https://outlook.office.com/mail/deeplink/compose?'));
 
-      // 2. Sent row with missing column D: chevron opens menu with disabled item + reason
-      const chevron4102 = getChevron('4102');
-      assert.ok(chevron4102);
+      // 2. Sent row with missing column D: ⋮ opens menu with disabled item + reason
+      const moreBtn4102 = getMoreBtn('4102');
+      assert.ok(moreBtn4102);
       await act(async () => {
-        chevron4102.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+        moreBtn4102.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
       });
       const menu4102 = document.body.querySelector('[role="menu"]') as HTMLElement | null;
       assert.ok(menu4102);
@@ -429,10 +430,10 @@ describe('Report wrong email feature', () => {
       assert.ok(reportBtn4102.textContent?.includes('No requester email (column D)'));
 
       // 3. Sent row with column D same as column N: disabled with reason
-      const chevron4103 = getChevron('4103');
-      assert.ok(chevron4103);
+      const moreBtn4103 = getMoreBtn('4103');
+      assert.ok(moreBtn4103);
       await act(async () => {
-        chevron4103.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+        moreBtn4103.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
       });
       const menu4103 = document.body.querySelector('[role="menu"]') as HTMLElement | null;
       assert.ok(menu4103);
@@ -443,51 +444,44 @@ describe('Report wrong email feature', () => {
       assert.ok(reportBtn4103.textContent?.includes('Same as driver email (column N)'));
 
       // 4. Cancelled row: must NOT show Report wrong email
-      const chevron4104 = getChevron('4104');
-      assert.ok(chevron4104);
+      const moreBtn4104 = getMoreBtn('4104');
+      assert.ok(moreBtn4104);
       await act(async () => {
-        chevron4104.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+        moreBtn4104.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
       });
       const menu4104 = document.body.querySelector('[role="menu"]') as HTMLElement | null;
       assert.ok(menu4104);
       assert.equal(menu4104.textContent?.includes('Report wrong email'), false, 'Cancelled row must NOT include Report wrong email');
 
-      // Close menu before checking non-dropdown chevrons
+      // Close menu before checking rows without menus
       await act(async () => {
-        chevron4104.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+        moreBtn4104.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
       });
       assert.equal(document.body.querySelector('[role="menu"]'), null);
 
-      // 5. Pending row with valid D != N: hidden and chevron restores Select Record behaviour
-      assert.equal(getChevron('4105'), null, 'Pending row must not expose dropdown trigger');
-      const rawChevron4105 = getRawChevron('4105');
-      assert.ok(rawChevron4105, 'Pending row chevron button must exist');
-      assert.equal(rawChevron4105.getAttribute('aria-haspopup'), null);
-      assert.equal(rawChevron4105.getAttribute('title'), 'Select Record');
+      // 5. Pending row with valid D != N: no ⋮ button, empty w-[22px] spacer kept, row click selects record
+      assert.equal(getMoreBtn('4105'), null, 'Pending row must not expose More actions trigger');
+      assert.equal(getActionButtons('4105').length, 3, 'Pending row must render [Edit, Send, Eye]');
+      assert.ok(getRow('4105').querySelectorAll('td')[12].querySelector('span[aria-hidden="true"].w-\\[22px\\]'), 'Pending row must keep alignment spacer');
+      assert.ok(getActionButtons('4105')[1].className.includes('rounded-md'), 'Send must be a normal rounded button');
       await act(async () => {
-        rawChevron4105.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+        getRow('4105').querySelectorAll('td')[1].dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
       });
-      assert.equal(document.body.querySelector('[role="menu"]'), null, 'Pending row chevron must not open menu');
-      assert.ok(selectedIds.includes('4105'), 'Pending row chevron must call onSelectRecord');
+      assert.ok(selectedIds.includes('4105'), 'Clicking row must still select Pending record');
 
-      // 6. Unsent row with valid D != N: hidden and chevron restores Select Record behaviour
-      assert.equal(getChevron('4106'), null, 'Unsent row must not expose dropdown trigger');
-      const rawChevron4106 = getRawChevron('4106');
-      assert.ok(rawChevron4106, 'Unsent row chevron button must exist');
-      assert.equal(rawChevron4106.getAttribute('aria-haspopup'), null);
-      assert.equal(rawChevron4106.getAttribute('title'), 'Select Record');
+      // 6. Unsent row with valid D != N: no ⋮ button, empty w-[22px] spacer kept, row click selects record
+      assert.equal(getMoreBtn('4106'), null, 'Unsent row must not expose More actions trigger');
+      assert.equal(getActionButtons('4106').length, 3, 'Unsent row must render [Edit, Send, Eye]');
+      assert.ok(getRow('4106').querySelectorAll('td')[12].querySelector('span[aria-hidden="true"].w-\\[22px\\]'), 'Unsent row must keep alignment spacer');
       await act(async () => {
-        rawChevron4106.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+        getRow('4106').querySelectorAll('td')[1].dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
       });
-      assert.equal(document.body.querySelector('[role="menu"]'), null, 'Unsent row chevron must not open menu');
-      assert.ok(selectedIds.includes('4106'), 'Unsent row chevron must call onSelectRecord');
+      assert.ok(selectedIds.includes('4106'), 'Clicking row must still select Unsent record');
 
-      // 7. Blocked row with valid D != N: hidden and chevron stays disabled
-      assert.equal(getChevron('4107'), null, 'Blocked row must not expose dropdown trigger');
-      const rawChevron4107 = getRawChevron('4107');
-      assert.ok(rawChevron4107, 'Blocked row chevron button must exist');
-      assert.equal(rawChevron4107.disabled, true, 'Blocked row chevron must remain disabled');
-      assert.equal(rawChevron4107.getAttribute('title'), 'Disabled');
+      // 7. Blocked row with valid D != N: no ⋮ button, empty w-[22px] spacer kept, no menu
+      assert.equal(getMoreBtn('4107'), null, 'Blocked row must not expose More actions trigger');
+      assert.equal(getActionButtons('4107').length, 3, 'Blocked row must render [Edit, Blocked, Eye]');
+      assert.ok(getRow('4107').querySelectorAll('td')[12].querySelector('span[aria-hidden="true"].w-\\[22px\\]'), 'Blocked row must keep alignment spacer');
       assert.equal(document.body.querySelector('[role="menu"]'), null);
     } finally {
       document.createElement = origCreateElement;

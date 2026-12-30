@@ -1026,11 +1026,10 @@ describe('Re-application and Replacement Flow Tests', () => {
     const reappliedButtons = Array.from(reappliedActionsCell.querySelectorAll('button'));
     const dispatchedCancelButtons = Array.from(dispatchedCancelActionsCell.querySelectorAll('button'));
 
-    // Buttons order: [Edit, PrimaryAction, Chevron, EyePreview]
-    assert.equal(reappliedButtons.length, 4);
-    const [editBtn, unsendBtn, chevronBtn, eyeBtn] = reappliedButtons;
+    // Buttons order: [Edit, PrimaryAction, EyePreview] (no ⋮ button when menu is empty; spacer kept)
+    assert.equal(reappliedButtons.length, 3);
+    const [editBtn, unsendBtn, eyeBtn] = reappliedButtons;
     const origUnsendBtn = origButtons[1];
-    const origChevronBtn = origButtons[2];
 
     assert.equal(editBtn.disabled, false, 'Edit button must remain enabled');
     assert.ok(editBtn.textContent?.includes('Edit'));
@@ -1043,11 +1042,8 @@ describe('Re-application and Replacement Flow Tests', () => {
     assert.ok(unsendBtn.className.includes('bg-[#dc2626]') && unsendBtn.className.includes('hover:bg-[#b91c1c]') && unsendBtn.className.includes('text-white'));
     assert.equal(unsendBtn.className.includes('disabled:opacity-50'), false, 'Unsend button must omit disabled:opacity-50 to render at full solid red opacity');
     assert.equal(unsendBtn.className, origUnsendBtn.className.replace('disabled:opacity-50 ', ''), 'Unsend button classes must match normal sent Unsend button minus disabled:opacity-50');
-    assert.equal(chevronBtn.className.includes('disabled:opacity-50'), false, 'Chevron must omit disabled:opacity-50 to render at full solid red opacity');
-    assert.ok(chevronBtn.className.includes('bg-[#dc2626]') && chevronBtn.className.includes('border-[#b91c1c]') && chevronBtn.className.includes('text-white'));
-    assert.equal(chevronBtn.className, origChevronBtn.className.replace('disabled:opacity-50 ', ''), 'Chevron classes must match normal sent Unsend chevron minus disabled:opacity-50');
-    assert.equal(chevronBtn.disabled, true, 'Chevron must be disabled along with Unsend');
-    assert.equal(reappliedActionsCell.querySelector('[data-action-dropdown-trigger]'), null, 'No Send cancellation dropdown trigger');
+    assert.equal(reappliedActionsCell.querySelector('[data-action-dropdown-trigger]'), null, 'No More actions dropdown trigger');
+    assert.ok(reappliedActionsCell.querySelector('span[aria-hidden="true"].w-\\[22px\\]'), 'Alignment spacer must be kept');
 
     // Already-dispatched cancellation row keeps normal enabled Unsend behavior
     const dispatchedCancelUnsendBtn = dispatchedCancelButtons[1];
@@ -1633,12 +1629,10 @@ describe('Re-application and Replacement Flow Tests', () => {
       assert.ok(origRowAfterFail.querySelectorAll('td')[5].textContent?.includes('VCH_REP_600'), 'Pending replacement code must NOT be cleared on failure');
       const actionButtonsAfterFail = Array.from(origRowAfterFail.querySelectorAll('td')[12].querySelectorAll('button'));
       const resendBtnAfterFail = actionButtonsAfterFail.find(b => b.textContent?.trim() === 'Resend') as HTMLButtonElement;
-      const resendIdx = actionButtonsAfterFail.indexOf(resendBtnAfterFail);
-      const resendChevronAfterFail = actionButtonsAfterFail[resendIdx + 1] as HTMLButtonElement;
       assert.ok(resendBtnAfterFail, 'Normal Resend button must stay visible after failure');
-      assert.ok(resendBtnAfterFail.className.includes('bg-amber-600') && resendBtnAfterFail.className.includes('text-white'), 'Resend button must be solid amber with white text');
+      assert.ok(resendBtnAfterFail.className.includes('bg-amber-600') && resendBtnAfterFail.className.includes('text-white') && resendBtnAfterFail.className.includes('rounded-md'), 'Resend button must be rounded solid amber with white text');
       assert.equal(resendBtnAfterFail.className.includes('bg-[#dc2626]'), false, 'Resend button must NOT be red');
-      assert.ok(resendChevronAfterFail.className.includes('bg-amber-600') && resendChevronAfterFail.className.includes('border-amber-700') && resendChevronAfterFail.className.includes('text-white'), 'Resend chevron must be solid amber with white text');
+      assert.equal(origRowAfterFail.querySelectorAll('td')[12].querySelector('[data-action-dropdown-trigger]'), null, 'Resend row has no menu items so no ⋮ button');
       assert.equal(resendBtnAfterFail.disabled, false, 'Resend button must be enabled again after failure');
       assert.ok(container.textContent?.includes('Outlook launch failed'), 'Error message must display on failure');
     }
@@ -2186,11 +2180,10 @@ describe('Re-application and Replacement Flow Tests', () => {
     const resolvedDispatchedRow = rows.find(tr => tr.textContent?.includes('Resolved Dispatched Cancel'))!;
 
     const origSentBtn = sentOrigRow.querySelectorAll('td')[12].querySelectorAll('button')[1];
-    const origSentChevron = sentOrigRow.querySelectorAll('td')[12].querySelectorAll('button')[2];
 
     const resolvedBtns = Array.from(resolvedUnsentRow.querySelectorAll('td')[12].querySelectorAll('button'));
-    assert.equal(resolvedBtns.length, 4);
-    const [, resolvedUnsendBtn, resolvedChevronBtn] = resolvedBtns;
+    assert.equal(resolvedBtns.length, 3);
+    const [, resolvedUnsendBtn] = resolvedBtns;
     assert.ok(resolvedUnsendBtn.textContent?.includes('Unsend'), 'Resolved row must show Unsend instead of blue Send');
     assert.equal(resolvedUnsendBtn.textContent?.trim(), 'Unsend');
     assert.equal(resolvedUnsendBtn.disabled, true, 'Resolved Unsend button must be disabled');
@@ -2198,10 +2191,8 @@ describe('Re-application and Replacement Flow Tests', () => {
     assert.equal(resolvedUnsendBtn.className.includes('bg-[#1d75f2]'), false, 'Never show blue Send button for resolved row');
     assert.equal(resolvedUnsendBtn.className.includes('disabled:opacity-50'), false, 'Disabled red Unsend must render at full opacity');
     assert.equal(resolvedUnsendBtn.className, origSentBtn.className.replace('disabled:opacity-50 ', ''), 'Must match sent row Unsend style minus disabled:opacity-50');
-    assert.equal(resolvedChevronBtn.disabled, true);
-    assert.equal(resolvedChevronBtn.title, 'A newer permit #852 was already sent, so no cancellation email is needed.');
-    assert.equal(resolvedChevronBtn.className, origSentChevron.className.replace('disabled:opacity-50 ', ''));
     assert.equal(resolvedUnsentRow.querySelectorAll('td')[12].querySelector('[data-action-dropdown-trigger]'), null);
+    assert.ok(resolvedUnsentRow.querySelectorAll('td')[12].querySelector('span[aria-hidden="true"].w-\\[22px\\]'));
 
     // Already-dispatched cancellation notice keeps existing enabled red Unsend behaviour
     const dispatchedCancelBtn = resolvedDispatchedRow.querySelectorAll('td')[12].querySelectorAll('button')[1];
@@ -4892,14 +4883,14 @@ describe('Re-application and Replacement Flow Tests', () => {
     assert.equal(lateDupRow.querySelectorAll('td')[5].textContent?.trim(), '→ #3130', '#3132 shows → #3130 in voucher column');
     assert.equal(lateDupRow.querySelectorAll('td')[11].textContent?.trim(), 'REPLACED', '#3132 shows REPLACED chip');
     const lateButtons = Array.from(lateDupRow.querySelectorAll('td')[12].querySelectorAll('button'));
+    assert.equal(lateButtons.length, 3);
     const lateUnsendBtn = lateButtons[1] as HTMLButtonElement;
-    const lateChevronBtn = lateButtons[2] as HTMLButtonElement;
     assert.equal(lateUnsendBtn.textContent?.trim(), 'Unsend');
     assert.equal(lateUnsendBtn.disabled, true);
     assert.equal(lateUnsendBtn.title, 'Original #3130 was sent after this request, so no email is needed');
     assert.ok(lateUnsendBtn.className.includes('bg-[#dc2626]'), 'Uses disabled full-opacity red Unsend button matching newer_permit_sent');
     assert.equal(lateUnsendBtn.className.includes('disabled:opacity-50'), false);
-    assert.equal(lateChevronBtn.disabled, true);
+    assert.equal(lateDupRow.querySelectorAll('td')[12].querySelector('[data-action-dropdown-trigger]'), null);
 
     const earlyActionBtn = earlyDupRow.querySelectorAll('td')[12].querySelectorAll('button')[1] as HTMLButtonElement;
     assert.equal(earlyActionBtn.textContent?.trim(), 'Send replacement');

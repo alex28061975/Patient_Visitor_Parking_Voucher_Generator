@@ -29,7 +29,8 @@ import {
   Eye,
   User,
   TrendingUp,
-  Hourglass
+  Hourglass,
+  MoreVertical
 } from "lucide-react";
 import { 
   CsvPermitRecord, 
@@ -3203,7 +3204,7 @@ function DispatchCentreComponent({
                   className="py-3 px-1.5 w-[76px] max-w-[76px] text-center border-l border-slate-200 dark:border-[#143252]/50 whitespace-nowrap select-none text-[9px] font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200"
                 >
                   <div className="flex items-center justify-center gap-1">
-                    <span>REPEAT USER</span>
+                    <span>REPEATS</span>
                   </div>
                 </th>
               </tr>
@@ -3720,132 +3721,121 @@ function DispatchCentreComponent({
                           const splitActionStyle = isBlocked
                             ? {
                                 main: "bg-slate-400 dark:bg-slate-700 text-white cursor-not-allowed opacity-60",
-                                chevron: "bg-slate-400 dark:bg-slate-700 text-white cursor-not-allowed opacity-60",
-                                divider: "border-l border-slate-500/50",
                               }
                             : showSendOrderBlockedAction
                               ? {
                                   main: "bg-slate-400 dark:bg-slate-700 text-white cursor-not-allowed opacity-60",
-                                  chevron: "cursor-pointer bg-slate-500 hover:bg-slate-600 dark:bg-slate-600 dark:hover:bg-slate-500 text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-slate-300",
-                                  divider: "border-l border-slate-500/70",
                                 }
                               : isReplacementAction
                                 ? {
                                     main: "cursor-pointer bg-amber-600 hover:bg-amber-700 text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-amber-200",
-                                    chevron: "cursor-pointer bg-amber-600 hover:bg-amber-700 text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-amber-200",
-                                    divider: "border-l border-amber-700",
                                   }
                                 : (showUnsendReplacementSent || isManualNoEmailReplaced || hasManualNoEmailResolved || isDispatched)
                                   ? {
                                       main: "cursor-pointer bg-[#dc2626] hover:bg-[#b91c1c] text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-red-200",
-                                      chevron: "cursor-pointer bg-[#dc2626] hover:bg-[#b91c1c] text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-red-200",
-                                      divider: "border-l border-[#b91c1c]",
                                     }
                                   : {
                                       main: "cursor-pointer bg-[#1d75f2] hover:bg-[#1565d8] text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-200",
-                                      chevron: "cursor-pointer bg-[#1d75f2] hover:bg-[#1565d8] text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-200",
-                                      divider: "border-l border-[#1565d8]",
                                     };
 
                           const disabledRedUnsendTooltip = noEmailResolution?.tooltip;
 
                           return (
                             <div className="relative inline-flex items-center gap-1.5">
-                              <div className="inline-flex items-stretch justify-center rounded-md overflow-hidden shadow-xs">
-                                <button 
-                                  type="button" 
-                                  disabled={isActionBusy || isBlocked || showUnsendReplacementSent || showSendOrderBlockedAction} 
-                                  onClick={() => {
-                                    if (isBlocked || showUnsendReplacementSent || showSendOrderBlockedAction) return;
-                                    if (isManualNoEmailReplaced) {
-                                      const replacedInfo = getReplacedRowInfo(
-                                        record,
-                                        vrmIndexMap,
-                                        dispatchedKeysSet,
-                                        unsentKeysSet,
-                                        customIsDispatchedLookup,
-                                        isCancelledRow,
-                                        emailTracking
-                                      );
-                                      setReplacedEditModalInfo({
-                                        rowId: replacedInfo?.rowId || excelId,
-                                        replacedById: replacedInfo?.replacedById || replacedOriginalId,
-                                        targetRecord:
-                                          replacedInfo?.replacedByPermit ||
-                                          noEmailReplacedOriginal ||
-                                          noEmailResolution?.relatedPermit ||
-                                          origSentPermit ||
-                                          null
-                                      });
-                                      return;
-                                    }
-                                    if (hasManualNoEmailResolved) {
-                                      handleUndoNoEmail(record);
-                                      return;
-                                    }
-                                    if (showSendReplacementAction && origSentPermit) {
+                              <button 
+                                type="button" 
+                                disabled={isActionBusy || isBlocked || showUnsendReplacementSent || showSendOrderBlockedAction} 
+                                onClick={() => {
+                                  if (isBlocked || showUnsendReplacementSent || showSendOrderBlockedAction) return;
+                                  if (isManualNoEmailReplaced) {
+                                    const replacedInfo = getReplacedRowInfo(
+                                      record,
+                                      vrmIndexMap,
+                                      dispatchedKeysSet,
+                                      unsentKeysSet,
+                                      customIsDispatchedLookup,
+                                      isCancelledRow,
+                                      emailTracking
+                                    );
+                                    setReplacedEditModalInfo({
+                                      rowId: replacedInfo?.rowId || excelId,
+                                      replacedById: replacedInfo?.replacedById || replacedOriginalId,
+                                      targetRecord:
+                                        replacedInfo?.replacedByPermit ||
+                                        noEmailReplacedOriginal ||
+                                        noEmailResolution?.relatedPermit ||
+                                        origSentPermit ||
+                                        null
+                                    });
+                                    return;
+                                  }
+                                  if (hasManualNoEmailResolved) {
+                                    handleUndoNoEmail(record);
+                                    return;
+                                  }
+                                  if (showSendReplacementAction && origSentPermit) {
+                                    setOpenActionDropdownKey(null);
+                                    setActionDropdownAnchorRect(null);
+                                    handleSendReplacement(origSentPermit);
+                                    return;
+                                  }
+                                  handleAction(record, isDispatched, replacementPending, isCancelled);
+                                }} 
+                                title={
+                                  isBlocked
+                                    ? "This VRM is on the Manage Blocklist — dispatch disabled"
+                                    : isManualNoEmailReplaced
+                                      ? "Unsend – restores this row to how it was before Cancel – no email"
+                                      : hasManualNoEmailResolved
+                                        ? "Unsend – removes 'Cancel – no email' and returns this permit to pending"
+                                        : showUnsendReplacementSent
+                                          ? disabledRedUnsendTooltip
+                                          : showSendOrderBlockedAction
+                                            ? sendOrderBlockedTooltip
+                                            : showSendReplacementAction && origSentPermit
+                                              ? `Send replacement email for original permit #${origSentPermit.formId || origSentPermit.id}`
+                                              : undefined
+                                }
+                                className={`flex items-center gap-1 px-2 py-0.5 rounded-md shadow-xs text-[10px] font-medium transition-colors ${(showUnsendReplacementSent || showSendOrderBlockedAction) ? "" : "disabled:opacity-50 "}whitespace-nowrap ${splitActionStyle.main}`}
+                              >
+                                {isActionBusy ? (
+                                  <RefreshCw className="w-2.5 h-2.5 animate-spin" />
+                                ) : (
+                                  (showSendReplacementAction || replacementPending) ? (
+                                    <RefreshCw className="w-2.5 h-2.5" aria-hidden="true" />
+                                  ) : (
+                                    <Mail className="w-2.5 h-2.5" />
+                                  )
+                                )}
+                                <span>{showSendOrderBlockedAction ? `Send #${earlierUnsentId} first` : showSendReplacementAction ? "Send replacement" : baseActionLabel}</span>
+                              </button>
+                              {canOpenActionDropdown ? (
+                                <button
+                                  type="button"
+                                  disabled={isBlocked || isActionBusy || showUnsendReplacementSent}
+                                  data-action-dropdown-trigger={rowKey}
+                                  aria-haspopup="menu"
+                                  aria-expanded={isDropdownOpen}
+                                  aria-label="More actions"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    if (isBlocked || showUnsendReplacementSent) return;
+                                    if (isDropdownOpen) {
                                       setOpenActionDropdownKey(null);
                                       setActionDropdownAnchorRect(null);
-                                      handleSendReplacement(origSentPermit);
-                                      return;
+                                    } else {
+                                      setActionDropdownAnchorRect(e.currentTarget.getBoundingClientRect());
+                                      setOpenActionDropdownKey(rowKey);
                                     }
-                                    handleAction(record, isDispatched, replacementPending, isCancelled);
-                                  }} 
-                                  title={
-                                    isBlocked
-                                      ? "This VRM is on the Manage Blocklist — dispatch disabled"
-                                      : isManualNoEmailReplaced
-                                        ? "Unsend – restores this row to how it was before Cancel – no email"
-                                        : hasManualNoEmailResolved
-                                          ? "Unsend – removes 'Cancel – no email' and returns this permit to pending"
-                                          : showUnsendReplacementSent
-                                            ? disabledRedUnsendTooltip
-                                            : showSendOrderBlockedAction
-                                              ? sendOrderBlockedTooltip
-                                              : showSendReplacementAction && origSentPermit
-                                                ? `Send replacement email for original permit #${origSentPermit.formId || origSentPermit.id}`
-                                                : undefined
-                                  }
-                                  className={`flex items-center gap-1 px-2 py-0.5 text-[10px] font-medium transition-colors ${(showUnsendReplacementSent || showSendOrderBlockedAction) ? "" : "disabled:opacity-50 "}whitespace-nowrap ${splitActionStyle.main}`}
+                                  }}
+                                  className="inline-flex items-center justify-center w-[22px] py-0.5 text-[10px] font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded shadow-xs hover:bg-slate-100 dark:hover:bg-slate-700 hover:text-blue-600 dark:hover:text-blue-400 cursor-pointer transition-colors disabled:opacity-50"
+                                  title="More actions"
                                 >
-                                  {isActionBusy ? (
-                                    <RefreshCw className="w-2.5 h-2.5 animate-spin" />
-                                  ) : (
-                                    (showSendReplacementAction || replacementPending) ? (
-                                      <RefreshCw className="w-2.5 h-2.5" aria-hidden="true" />
-                                    ) : (
-                                      <Mail className="w-2.5 h-2.5" />
-                                    )
-                                  )}
-                                  <span>{showSendOrderBlockedAction ? `Send #${earlierUnsentId} first` : showSendReplacementAction ? "Send replacement" : baseActionLabel}</span>
+                                  <MoreVertical className="w-3 h-3" />
                                 </button>
-                                <button 
-                                  type="button" 
-                                  disabled={isBlocked || isActionBusy || showUnsendReplacementSent} 
-                                    data-action-dropdown-trigger={canOpenActionDropdown ? rowKey : undefined}
-                                    aria-haspopup={canOpenActionDropdown ? "menu" : undefined}
-                                    aria-expanded={canOpenActionDropdown ? isDropdownOpen : undefined}
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      if (isBlocked || showUnsendReplacementSent) return;
-                                      if (canOpenActionDropdown) {
-                                        if (isDropdownOpen) {
-                                          setOpenActionDropdownKey(null);
-                                          setActionDropdownAnchorRect(null);
-                                        } else {
-                                          setActionDropdownAnchorRect(e.currentTarget.getBoundingClientRect());
-                                          setOpenActionDropdownKey(rowKey);
-                                        }
-                                        return;
-                                      }
-                                      onSelectRecord(record);
-                                    }} 
-                                  className={`flex items-center justify-center px-1.5 py-0.5 text-[10px] transition-colors ${showUnsendReplacementSent ? "" : "disabled:opacity-50 "}${splitActionStyle.chevron} ${splitActionStyle.divider}`}
-                                  title={isBlocked ? "Disabled" : showUnsendReplacementSent ? disabledRedUnsendTooltip : canOpenActionDropdown ? "More actions" : "Select Record"}
-                                >
-                                  <ChevronDown className="w-2.5 h-2.5" />
-                                </button>
-                              </div>
+                              ) : (
+                                <span className="inline-block w-[22px] shrink-0" aria-hidden="true" />
+                              )}
                               {isDropdownOpen && actionDropdownAnchorRect && createPortal(
                                 <div
                                   ref={actionDropdownRef}
