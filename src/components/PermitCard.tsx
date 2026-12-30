@@ -1337,7 +1337,96 @@ function PermitCardInner({
     return "";
   }, [isCancelled, voucherCodes, activeVoucherIndex, data.voucherCode, data.prePaidCode, data.qrCode, data.serialNumber, data.formId, data.dateRequired, data.startTime, data.validFrom, data.todayDate, data.vrm, data.id, database, availableVouchersForDate]);
 
+  // View-only resolution for REPLACED rows in Permit Card Preview (eye icon).
+  // Never mutates any row data, status, dispatch keys, voucher stock, or duplicate logic.
+  const previewReplacedInfo = useMemo(() => {
+    if (!previewOnly || isSilentBlocked) return null;
+    const dataFormId = data.formId !== undefined && data.formId !== null ? String(data.formId).trim() : "";
+    const dataId = data.id !== undefined && data.id !== null ? String(data.id).trim() : "";
+    const matchedDbRecord =
+      database && (dataFormId || dataId)
+        ? database.find(r => {
+            const rFormId = r.formId !== undefined && r.formId !== null ? String(r.formId).trim() : "";
+            const rId = r.id !== undefined && r.id !== null ? String(r.id).trim() : "";
+            return Boolean(
+              (dataFormId && (rFormId === dataFormId || rId === dataFormId)) ||
+              (dataId && (rId === dataId || rFormId === dataId))
+            );
+          })
+        : undefined;
+    const recordToInspect: CsvPermitRecord = matchedDbRecord || (data as unknown as CsvPermitRecord);
+    const info = getReplacedRowInfo(
+      recordToInspect,
+      vrmIndexMap,
+      dispatchedKeysSet,
+      unsentKeysSet,
+      isRecordDispatched,
+      isCancelled,
+      emailTracking
+    );
+    if (!info || !info.replacedByPermit || !info.replacedById) return null;
+
+    const live = info.replacedByPermit;
+    const candidateCode = [
+      live.replacementCode,
+      live.voucherCode,
+      live.voucherCodesText,
+      live.prePaidCode,
+      live.qrCode,
+      live.serialNumber
+    ]
+      .map(v => String(v || "").trim())
+      .find(v => {
+        const up = v.toUpperCase();
+        return Boolean(up && up !== "-" && up !== "CANCELLED" && up !== "BLOCKED" && up !== "PENDING");
+      });
+
+    if (!candidateCode) return null;
+
+    const liveFromISO =
+      getRequestedPermitDateISO(live) ||
+      parseDateToISO(live.validFrom || live.dateRequired || "") ||
+      "";
+    const liveToISO = (() => {
+      if (live.validTo) {
+        const iso = parseDateToISO(live.validTo);
+        if (iso) return iso;
+      }
+      if (live.dateExpiry) {
+        const iso = parseDateToISO(live.dateExpiry);
+        if (iso) return iso;
+      }
+      const rawDate = live.dateRequired || live.validFrom;
+      if (rawDate) {
+        const range = parseDateRange(String(rawDate));
+        if (range?.endISO) return range.endISO;
+      }
+      return liveFromISO ? addDays(liveFromISO, 6) : "";
+    })();
+
+    return {
+      replacedById: info.replacedById,
+      voucherCode: candidateCode.toUpperCase(),
+      validFrom: liveFromISO,
+      validTo: liveToISO
+    };
+  }, [
+    previewOnly,
+    isSilentBlocked,
+    data,
+    database,
+    vrmIndexMap,
+    dispatchedKeysSet,
+    unsentKeysSet,
+    isRecordDispatched,
+    isCancelled,
+    emailTracking
+  ]);
+
   const qrPayload = useMemo(() => {
+    if (previewReplacedInfo?.voucherCode) {
+      return previewReplacedInfo.voucherCode;
+    }
     if ((data.qrOverride || "").trim()) {
       return (data.qrOverride || "").trim();
     }
@@ -1348,7 +1437,7 @@ function PermitCardInner({
       return activeVoucherCode;
     }
     return "";
-  }, [data.qrOverride, data.replacementCode, activeVoucherCode]);
+  }, [previewReplacedInfo, data.qrOverride, data.replacementCode, activeVoucherCode]);
 
   const generateQrUrls = useCallback(async (payload: string): Promise<{ highRes: string; small: string }> => {
     if (!payload || payload === "-" || payload === "CANCELLED") {
@@ -2708,6 +2797,16 @@ function PermitCardInner({
             </div>
           </div>
 
+          {/* Replaced row preview banner (view-only) */}
+          {previewReplacedInfo && (
+            <div className="w-full flex items-center justify-center gap-2 rounded-lg border border-amber-300 dark:border-amber-700/60 bg-amber-50 dark:bg-amber-950/30 px-2.5 py-1.5 text-[10px] font-semibold text-amber-800 dark:text-amber-300 text-center">
+              <span className="border border-amber-400/70 dark:border-amber-600/70 bg-amber-100/80 dark:bg-amber-900/40 text-amber-800 dark:text-amber-200 font-bold px-1.5 py-0.5 rounded text-[9px] tracking-wider uppercase shrink-0">
+                REPLACED
+              </span>
+              <span>{`Replaced \u2013 showing code from #${previewReplacedInfo.replacedById}`}</span>
+            </div>
+          )}
+
           {/* QR Code section */}
           <div className="flex flex-col items-center justify-center bg-slate-50 dark:bg-slate-900/60 p-3 rounded-xl border border-slate-100 dark:border-slate-850 max-w-[210px] mx-auto shadow-sm">
             {isSilentBlocked ? (
@@ -2717,7 +2816,7 @@ function PermitCardInner({
                   Unable to generate a QR code for this vehicle — please contact the parking admin team.
                 </span>
               </div>
-            ) : isCancelled ? (
+            ) : isCancelled && !previewReplacedInfo ? (
               <div className="w-36 h-36 flex flex-col items-center justify-center bg-rose-50 dark:bg-rose-950/30 rounded-lg p-2 text-center border border-rose-200 dark:border-rose-900/60 shadow-xs">
                 <ShieldAlert className="w-7 h-7 text-rose-600 dark:text-rose-400 mb-1 shrink-0" />
                 <span className="font-extrabold text-[11px] text-rose-700 dark:text-rose-300 uppercase tracking-wider">
@@ -2737,6 +2836,8 @@ function PermitCardInner({
                 alt="QR Code Ticket" 
                 className="w-36 h-36 bg-white p-1 rounded-md border border-gray-150 select-none"
               />
+            ) : previewReplacedInfo ? (
+              <div className="w-36 h-36 bg-white dark:bg-slate-900 rounded-md border border-slate-200 dark:border-slate-800" aria-busy="true" />
             ) : data.voucherCodesText === "-" ? (
               <div className="w-36 h-36 flex flex-col items-center justify-center bg-rose-50/40 dark:bg-rose-950/10 rounded-lg p-2 text-center border border-dashed border-rose-200 dark:border-rose-900/30">
                 <span className="font-sans font-black italic text-rose-500 dark:text-rose-400 text-4xl select-none leading-none mb-1">
@@ -2755,15 +2856,25 @@ function PermitCardInner({
             {/* Voucher Code badge */}
             <div className="mt-2 text-center">
               <span className="text-[9px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider block">
-                {isSilentBlocked ? "Blocklist Status" : isCancelled ? "Permit Status" : "Pre-Paid Parking Code"}
+                {isSilentBlocked ? "Blocklist Status" : previewReplacedInfo ? "Pre-Paid Parking Code" : isCancelled ? "Permit Status" : "Pre-Paid Parking Code"}
               </span>
               <span className={`text-sm font-bold tracking-wider ${
-                isSilentBlocked || isCancelled
+                isSilentBlocked || (isCancelled && !previewReplacedInfo)
                   ? "text-rose-600 dark:text-rose-400 font-mono" 
                   : "text-emerald-600 dark:text-emerald-400 font-mono"
               }`}>
-                {isSilentBlocked ? "SILENT BLOCKED" : isCancelled ? "CANCELLED" : (activeVoucherCode || "-")}
+                {isSilentBlocked ? "SILENT BLOCKED" : previewReplacedInfo ? previewReplacedInfo.voucherCode : isCancelled ? "CANCELLED" : (activeVoucherCode || "-")}
               </span>
+              {previewReplacedInfo && (
+                <div className="mt-1.5">
+                  <span className="text-[9px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider block">
+                    Permit Status
+                  </span>
+                  <span className="text-xs font-bold tracking-wider text-amber-700 dark:text-amber-300 uppercase">
+                    REPLACED
+                  </span>
+                </div>
+              )}
             </div>
           </div>
 
@@ -2807,13 +2918,17 @@ function PermitCardInner({
               <div className="bg-slate-50 dark:bg-slate-900/60 p-1.5 rounded border border-slate-100 dark:border-slate-800 text-center">
                 <span className="text-[9px] font-bold text-slate-400 dark:text-slate-500 uppercase block">Valid From</span>
                 <span className="font-mono font-bold text-slate-800 dark:text-slate-200 block text-xs mt-0.5">
-                  {data.validFrom ? formatDate(data.validFrom) : "-"}
+                  {previewReplacedInfo
+                    ? (previewReplacedInfo.validFrom ? formatDate(previewReplacedInfo.validFrom) : "-")
+                    : (data.validFrom ? formatDate(data.validFrom) : "-")}
                 </span>
               </div>
               <div className="bg-slate-50 dark:bg-slate-900/60 p-1.5 rounded border border-slate-100 dark:border-slate-800 text-center">
                 <span className="text-[9px] font-bold text-slate-400 dark:text-slate-500 uppercase block">Expires</span>
                 <span className="font-mono font-bold text-slate-800 dark:text-slate-200 block text-xs mt-0.5">
-                  {data.validTo ? formatDate(data.validTo) : "-"}
+                  {previewReplacedInfo
+                    ? (previewReplacedInfo.validTo ? formatDate(previewReplacedInfo.validTo) : "-")
+                    : (data.validTo ? formatDate(data.validTo) : "-")}
                 </span>
               </div>
             </div>

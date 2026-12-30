@@ -3359,6 +3359,199 @@ describe('DispatchCentre Row Render & Replacement Lock Test Suite (row_render.te
     }
   });
 
+  it('Scenario S: Permit Card Preview (previewOnly) for REPLACED rows shows live permit QR code, voucher code, dates, Replaced label, and REPLACED status without mutating data', async () => {
+    setupJsdom();
+    (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+    const React = await import('react');
+    const { createRoot } = await import('react-dom/client');
+    const { act } = React;
+    const { PermitCard } = await import('../components/PermitCard');
+
+    const live3225: any = {
+      id: '3225',
+      formId: '3225',
+      hospital: 'Whipps Cross Hospital',
+      ward: 'Acorn Ward',
+      dateRequired: '2026-12-22',
+      validFrom: '2026-12-22',
+      validTo: '2026-12-28',
+      submissionDate: '2026-12-22T08:00:00.000Z',
+      createdAt: '2026-12-22T08:00:00.000Z',
+      vrm: 'RP24LVE',
+      driverName: 'Live Driver',
+      email: 'live@example.com',
+      phone: '07700900001',
+      voucherCode: 'LIVE_CODE_3225',
+      prePaidCode: 'LIVE_CODE_3225',
+      status: 'SENT',
+      isDispatched: true
+    };
+    const replaced3243: any = {
+      id: '3243',
+      formId: '3243',
+      hospital: 'Whipps Cross Hospital',
+      ward: 'Acorn Ward',
+      dateRequired: '2026-12-23',
+      validFrom: '2026-12-23',
+      validTo: '2026-12-29',
+      submissionDate: '2026-12-22T09:00:00.000Z',
+      createdAt: '2026-12-22T09:00:00.000Z',
+      vrm: 'RP24LVE',
+      driverName: 'Reapplied Driver',
+      email: 'new@example.com',
+      phone: '07700900002',
+      voucherCode: 'CANCELLED',
+      status: 'CANCELLED',
+      isCancelled: true,
+      cancellationReason: 'DUPLICATE_VRM',
+      noEmailResolvedAt: '2026-12-22T09:05:00.000Z'
+    };
+    const standaloneCancelled: any = {
+      id: '3299',
+      formId: '3299',
+      hospital: 'Whipps Cross Hospital',
+      ward: 'Acorn Ward',
+      dateRequired: '2026-12-22',
+      validFrom: '2026-12-22',
+      validTo: '2026-12-28',
+      submissionDate: '2026-12-22T08:00:00.000Z',
+      createdAt: '2026-12-22T08:00:00.000Z',
+      vrm: 'CN24STD',
+      driverName: 'Cancelled Driver',
+      email: 'can@example.com',
+      voucherCode: 'CANCELLED',
+      status: 'CANCELLED',
+      isCancelled: true,
+      cancellationReason: 'MANUAL'
+    };
+    const liveNoCode: any = {
+      ...live3225,
+      id: '3226',
+      formId: '3226',
+      vrm: 'NC24LVE',
+      voucherCode: '',
+      prePaidCode: ''
+    };
+    const replacedLiveNoCode: any = {
+      ...replaced3243,
+      id: '3244',
+      formId: '3244',
+      vrm: 'NC24LVE'
+    };
+
+    const formDataShapeFor = (rec: any) => ({
+      id: rec.id,
+      formId: rec.formId,
+      site: rec.hospital,
+      name: rec.driverName,
+      vrm: rec.vrm,
+      ward: rec.ward,
+      validFrom: rec.validFrom,
+      validTo: rec.validTo,
+      dateRequired: rec.dateRequired,
+      todayDate: '2026-12-22',
+      phone: rec.phone || '',
+      email: rec.email,
+      voucherCodesText: rec.voucherCode || '-',
+      createdAt: rec.createdAt,
+      isCancelled: rec.isCancelled,
+      cancellationReason: rec.cancellationReason,
+      status: rec.status
+    });
+
+    const db = [live3225, replaced3243, standaloneCancelled, liveNoCode, replacedLiveNoCode];
+    const vouchers = [{ code: 'LIVE_CODE_3225', validFrom: '2026-12-22', validTo: '2026-12-28', status: 'used', isUsed: true }];
+    const dispatchedKeys = ['3225', '3226'];
+    const dbSnapshot = JSON.stringify(db);
+    const vouchersSnapshot = JSON.stringify(vouchers);
+    const keysSnapshot = JSON.stringify(dispatchedKeys);
+
+    const renderCard = async (rec: any, previewOnly: boolean) => {
+      const container = document.createElement('div');
+      document.body.appendChild(container);
+      const root = createRoot(container);
+      await act(async () => {
+        root.render(
+          React.createElement(PermitCard, {
+            previewOnly,
+            data: formDataShapeFor(rec),
+            database: db,
+            vouchersDatabase: vouchers as any,
+            dispatchedKeys,
+            unsentKeys: [],
+            dispatchHistoryLoaded: true,
+            emailTracking: {}
+          })
+        );
+      });
+      // Allow async QRCode.toDataURL to resolve
+      for (let i = 0; i < 20 && !container.querySelector('img[alt="QR Code Ticket"]'); i++) {
+        await act(async () => { await new Promise(r => setTimeout(r, 20)); });
+      }
+      return {
+        container,
+        cleanup: async () => {
+          await act(async () => root.unmount());
+          container.remove();
+        }
+      };
+    };
+
+    // 1. REPLACED row in previewOnly=true -> shows live #3225 QR, code, dates, label, and REPLACED status
+    const replacedPreview = await renderCard(replaced3243, true);
+    try {
+      const text = replacedPreview.container.textContent || '';
+      const qrImg = replacedPreview.container.querySelector('img[alt="QR Code Ticket"]') as HTMLImageElement | null;
+      assert.ok(qrImg && qrImg.src.startsWith('data:image/png;base64,'), 'Must render live permit QR code image');
+      assert.ok(text.includes('LIVE_CODE_3225'), 'Must show live permit voucher code');
+      assert.ok(text.includes('Replaced \u2013 showing code from #3225'), 'Must show exact Replaced label');
+      assert.ok(text.includes('REPLACED'), 'Card status must read REPLACED');
+      assert.equal(text.includes('CANCELLED'), false, 'Card must NOT display CANCELLED for replaced row preview');
+      assert.ok(text.includes('22/12/2026'), 'Must show live permit Valid From date');
+      assert.ok(text.includes('28/12/2026'), 'Must show live permit Expires date');
+      assert.equal(text.includes('29/12/2026'), false, 'Must NOT show replaced row expiry date');
+    } finally {
+      await replacedPreview.cleanup();
+    }
+
+    // 2. REPLACED row when live permit has NO code -> keeps CANCELLED box
+    const noCodePreview = await renderCard(replacedLiveNoCode, true);
+    try {
+      const text = noCodePreview.container.textContent || '';
+      assert.equal(noCodePreview.container.querySelector('img[alt="QR Code Ticket"]'), null);
+      assert.ok(text.includes('CANCELLED'), 'Must keep CANCELLED when live permit has no code');
+      assert.equal(text.includes('Replaced \u2013 showing code from'), false);
+    } finally {
+      await noCodePreview.cleanup();
+    }
+
+    // 3. Non-replaced CANCELLED row in previewOnly=true -> keeps CANCELLED box
+    const cancelledPreview = await renderCard(standaloneCancelled, true);
+    try {
+      const text = cancelledPreview.container.textContent || '';
+      assert.equal(cancelledPreview.container.querySelector('img[alt="QR Code Ticket"]'), null);
+      assert.ok(text.includes('CANCELLED'), 'Non-replaced cancelled row must stay CANCELLED');
+      assert.equal(text.includes('Replaced \u2013 showing code from'), false);
+    } finally {
+      await cancelledPreview.cleanup();
+    }
+
+    // 4. REPLACED row with previewOnly=false -> unchanged (still CANCELLED)
+    const nonPreview = await renderCard(replaced3243, false);
+    try {
+      const text = nonPreview.container.textContent || '';
+      assert.ok(text.includes('CANCELLED'), 'Non-preview mode must remain unchanged');
+      assert.equal(text.includes('Replaced \u2013 showing code from'), false);
+    } finally {
+      await nonPreview.cleanup();
+    }
+
+    // View-only: zero mutations
+    assert.equal(JSON.stringify(db), dbSnapshot);
+    assert.equal(JSON.stringify(vouchers), vouchersSnapshot);
+    assert.equal(JSON.stringify(dispatchedKeys), keysSnapshot);
+  });
+
 });
 
 
