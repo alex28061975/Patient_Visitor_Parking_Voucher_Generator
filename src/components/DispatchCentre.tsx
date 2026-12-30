@@ -3688,7 +3688,13 @@ function DispatchCentreComponent({
                             !showUnsendReplacementSent &&
                             !hasManualNoEmailResolved
                           );
-                          const canShowReportWrongEmail = Boolean(!isBlocked && !isCancelledRow);
+                          const canShowReportWrongEmail = Boolean(
+                            !isBlocked &&
+                            !isCancelledRow &&
+                            !isReplacedReapplicationRow &&
+                            !replacementPending &&
+                            isDispatched
+                          );
                           const resolvedRequester = canShowReportWrongEmail
                             ? resolveRequesterContactForRecord(record)
                             : null;

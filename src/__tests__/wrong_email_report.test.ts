@@ -207,7 +207,7 @@ describe('Report wrong email feature', () => {
       status: 'SENT',
       isDispatched: true
     };
-    const pendingMissingD: CsvPermitRecord = {
+    const sentMissingD: CsvPermitRecord = {
       id: '4102',
       formId: '4102',
       hospital: 'Whipps Cross Hospital',
@@ -220,9 +220,11 @@ describe('Report wrong email feature', () => {
       vrm: 'CD24MIS',
       driverName: 'Missing Requester',
       email: 'driver@example.com',
-      status: 'PENDING'
+      voucherCode: 'VCH_4102',
+      status: 'SENT',
+      isDispatched: true
     };
-    const pendingSameAsN: CsvPermitRecord = {
+    const sentSameAsN: CsvPermitRecord = {
       id: '4103',
       formId: '4103',
       hospital: 'Whipps Cross Hospital',
@@ -237,7 +239,9 @@ describe('Report wrong email feature', () => {
       email: 'same@nhs.net',
       requesterEmail: 'SAME@nhs.net',
       requesterName: 'JONES, Sam (BARTS)',
-      status: 'PENDING'
+      voucherCode: 'VCH_4103',
+      status: 'SENT',
+      isDispatched: true
     };
     const cancelledRow: CsvPermitRecord = {
       id: '4104',
@@ -259,12 +263,69 @@ describe('Report wrong email feature', () => {
       cancellationReason: 'MANUAL',
       voucherCode: 'CANCELLED'
     };
+    const pendingWithValidDE: CsvPermitRecord = {
+      id: '4105',
+      formId: '4105',
+      hospital: 'Whipps Cross Hospital',
+      ward: 'Acorn Ward',
+      dateRequired: '22/12/2026',
+      validFrom: '2026-12-22',
+      validTo: '2026-12-28',
+      submissionDate: '2026-12-20T09:30:00.000Z',
+      createdAt: '2026-12-20T09:30:00.000Z',
+      vrm: 'IJ24PND',
+      driverName: 'Pending Driver',
+      email: 'pending.typo@gmial.com',
+      requesterEmail: 'req.pending@nhs.net',
+      requesterName: 'WHITE, Pat (BARTS)',
+      status: 'PENDING'
+    };
+    const unsentWithValidDE: CsvPermitRecord = {
+      id: '4106',
+      formId: '4106',
+      hospital: 'Whipps Cross Hospital',
+      ward: 'Acorn Ward',
+      dateRequired: '22/12/2026',
+      validFrom: '2026-12-22',
+      validTo: '2026-12-28',
+      submissionDate: '2026-12-20T09:40:00.000Z',
+      createdAt: '2026-12-20T09:40:00.000Z',
+      vrm: 'KL24UNS',
+      driverName: 'Unsent Driver',
+      email: 'unsent.typo@gmial.com',
+      requesterEmail: 'req.unsent@nhs.net',
+      requesterName: 'GREEN, Jo (BARTS)',
+      voucherCode: 'VCH_4106',
+      status: 'PENDING'
+    };
+    const blockedWithValidDE: CsvPermitRecord = {
+      id: '4107',
+      formId: '4107',
+      hospital: 'Whipps Cross Hospital',
+      ward: 'Acorn Ward',
+      dateRequired: '22/12/2026',
+      validFrom: '2026-12-22',
+      validTo: '2026-12-28',
+      submissionDate: '2026-12-20T09:50:00.000Z',
+      createdAt: '2026-12-20T09:50:00.000Z',
+      vrm: 'AU67 HCZ',
+      driverName: 'Blocked Driver',
+      email: 'blocked.typo@gmial.com',
+      requesterEmail: 'req.blocked@nhs.net',
+      requesterName: 'BLACK, Sam (BARTS)',
+      status: 'BLOCKED'
+    };
     const vouchers = [
-      { code: 'VCH_SECRET_4101', validFrom: '2026-12-22', validTo: '2026-12-28', status: 'used', isUsed: true }
+      { code: 'VCH_SECRET_4101', validFrom: '2026-12-22', validTo: '2026-12-28', status: 'used', isUsed: true },
+      { code: 'VCH_4102', validFrom: '2026-12-22', validTo: '2026-12-28', status: 'used', isUsed: true },
+      { code: 'VCH_4103', validFrom: '2026-12-22', validTo: '2026-12-28', status: 'used', isUsed: true },
+      { code: 'VCH_4106', validFrom: '2026-12-22', validTo: '2026-12-28', status: 'available', isUsed: false }
     ];
     const snapshot4101 = JSON.stringify(sentWithValidDE);
     const snapshotVouchers = JSON.stringify(vouchers);
-    const dispatchedKeys = ['4101'];
+    const dispatchedKeys = ['4101', '4102', '4103', '4106'];
+    const unsentKeys = ['4106'];
+    const selectedIds: string[] = [];
     let mutated = false;
 
     const container = document.createElement('div');
@@ -275,13 +336,21 @@ describe('Report wrong email feature', () => {
       await act(async () => {
         root.render(
           React.createElement(DispatchCentre, {
-            database: [sentWithValidDE, pendingMissingD, pendingSameAsN, cancelledRow],
+            database: [
+              sentWithValidDE,
+              sentMissingD,
+              sentSameAsN,
+              cancelledRow,
+              pendingWithValidDE,
+              unsentWithValidDE,
+              blockedWithValidDE
+            ],
             vouchersDatabase: vouchers as any,
             dispatchedKeys,
-            unsentKeys: [],
+            unsentKeys,
             dateRangeFilter: 'all',
             processingDate: '2026-12-22',
-            onSelectRecord: () => {},
+            onSelectRecord: (rec: any) => { selectedIds.push(String(rec?.formId || rec?.id || '')); },
             onSendRecord: () => { mutated = true; },
             onResendRecord: () => { mutated = true; return true; },
             onUnsendRecord: () => { mutated = true; },
@@ -293,6 +362,14 @@ describe('Report wrong email feature', () => {
       const getRow = (id: string) => container.querySelector(`tbody tr[data-row-id="${id}"]`) as HTMLTableRowElement;
       const getChevron = (id: string) =>
         getRow(id).querySelector('button[data-action-dropdown-trigger]') as HTMLButtonElement | null;
+      const getRawChevron = (id: string) => {
+        const buttons = Array.from(getRow(id).querySelectorAll('button')) as HTMLButtonElement[];
+        const idx = buttons.findIndex(b => {
+          const t = b.textContent?.trim();
+          return t === 'Send' || t === 'Unsend' || t === 'Resend' || t === 'Blocked';
+        });
+        return idx >= 0 ? buttons[idx + 1] || null : null;
+      };
 
       // 1. Sent row #4101 opens chevron menu with enabled "Report wrong email"
       const chevron4101 = getChevron('4101');
@@ -334,10 +411,10 @@ describe('Report wrong email feature', () => {
       assert.equal(mutated, false, 'Reporting wrong email must not mutate/send/unsend row');
       assert.equal(JSON.stringify(sentWithValidDE), snapshot4101, 'Row object must remain unchanged');
       assert.equal(JSON.stringify(vouchers), snapshotVouchers, 'Voucher stock must remain unchanged');
-      assert.deepEqual(dispatchedKeys, ['4101'], 'Dispatch keys must remain unchanged');
+      assert.deepEqual(dispatchedKeys, ['4101', '4102', '4103', '4106'], 'Dispatch keys must remain unchanged');
       assert.ok(buildOutlookComposeUrl('john.smith@nhs.net', expected.subject, expected.plainText, 'web').startsWith('https://outlook.office.com/mail/deeplink/compose?'));
 
-      // 2. Missing column D: chevron opens menu with disabled item + reason
+      // 2. Sent row with missing column D: chevron opens menu with disabled item + reason
       const chevron4102 = getChevron('4102');
       assert.ok(chevron4102);
       await act(async () => {
@@ -351,7 +428,7 @@ describe('Report wrong email feature', () => {
       assert.ok(reportBtn4102?.disabled, 'Missing D must disable Report wrong email');
       assert.ok(reportBtn4102.textContent?.includes('No requester email (column D)'));
 
-      // 3. Column D same as column N: disabled with reason
+      // 3. Sent row with column D same as column N: disabled with reason
       const chevron4103 = getChevron('4103');
       assert.ok(chevron4103);
       await act(async () => {
@@ -374,6 +451,44 @@ describe('Report wrong email feature', () => {
       const menu4104 = document.body.querySelector('[role="menu"]') as HTMLElement | null;
       assert.ok(menu4104);
       assert.equal(menu4104.textContent?.includes('Report wrong email'), false, 'Cancelled row must NOT include Report wrong email');
+
+      // Close menu before checking non-dropdown chevrons
+      await act(async () => {
+        chevron4104.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+      });
+      assert.equal(document.body.querySelector('[role="menu"]'), null);
+
+      // 5. Pending row with valid D != N: hidden and chevron restores Select Record behaviour
+      assert.equal(getChevron('4105'), null, 'Pending row must not expose dropdown trigger');
+      const rawChevron4105 = getRawChevron('4105');
+      assert.ok(rawChevron4105, 'Pending row chevron button must exist');
+      assert.equal(rawChevron4105.getAttribute('aria-haspopup'), null);
+      assert.equal(rawChevron4105.getAttribute('title'), 'Select Record');
+      await act(async () => {
+        rawChevron4105.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+      });
+      assert.equal(document.body.querySelector('[role="menu"]'), null, 'Pending row chevron must not open menu');
+      assert.ok(selectedIds.includes('4105'), 'Pending row chevron must call onSelectRecord');
+
+      // 6. Unsent row with valid D != N: hidden and chevron restores Select Record behaviour
+      assert.equal(getChevron('4106'), null, 'Unsent row must not expose dropdown trigger');
+      const rawChevron4106 = getRawChevron('4106');
+      assert.ok(rawChevron4106, 'Unsent row chevron button must exist');
+      assert.equal(rawChevron4106.getAttribute('aria-haspopup'), null);
+      assert.equal(rawChevron4106.getAttribute('title'), 'Select Record');
+      await act(async () => {
+        rawChevron4106.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+      });
+      assert.equal(document.body.querySelector('[role="menu"]'), null, 'Unsent row chevron must not open menu');
+      assert.ok(selectedIds.includes('4106'), 'Unsent row chevron must call onSelectRecord');
+
+      // 7. Blocked row with valid D != N: hidden and chevron stays disabled
+      assert.equal(getChevron('4107'), null, 'Blocked row must not expose dropdown trigger');
+      const rawChevron4107 = getRawChevron('4107');
+      assert.ok(rawChevron4107, 'Blocked row chevron button must exist');
+      assert.equal(rawChevron4107.disabled, true, 'Blocked row chevron must remain disabled');
+      assert.equal(rawChevron4107.getAttribute('title'), 'Disabled');
+      assert.equal(document.body.querySelector('[role="menu"]'), null);
     } finally {
       document.createElement = origCreateElement;
       await act(async () => root.unmount());
