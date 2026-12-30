@@ -7,6 +7,8 @@ import {
   formatRequesterDisplayName,
   getWrongEmailReportEligibility,
   getWrongEmailReportContent,
+  getCheckVrmEligibility,
+  getCheckVrmContent,
   buildOutlookComposeUrl,
   REQUESTER_CONTACTS_STORAGE_KEY,
   loadRequesterContactsMap,
@@ -459,20 +461,40 @@ describe('Report wrong email feature', () => {
       });
       assert.equal(document.body.querySelector('[role="menu"]'), null);
 
-      // 5. Pending row with valid D != N: no ⋮ button, empty w-[22px] spacer kept, row click selects record
-      assert.equal(getMoreBtn('4105'), null, 'Pending row must not expose More actions trigger');
-      assert.equal(getActionButtons('4105').length, 3, 'Pending row must render [Edit, Send, Eye]');
-      assert.ok(getRow('4105').querySelectorAll('td')[12].querySelector('span[aria-hidden="true"].w-\\[22px\\]'), 'Pending row must keep alignment spacer');
+      // 5. Pending row with valid D != N: Report wrong email hidden, ⋮ shown for Check vehicle registration, row click selects record
+      const moreBtn4105 = getMoreBtn('4105');
+      assert.ok(moreBtn4105, 'Pending row must show ⋮ for Check vehicle registration');
+      assert.equal(getActionButtons('4105').length, 4, 'Pending row must render [Edit, Send, More, Eye]');
       assert.ok(getActionButtons('4105')[1].className.includes('rounded-md'), 'Send must be a normal rounded button');
+      await act(async () => {
+        moreBtn4105.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+      });
+      const menu4105 = document.body.querySelector('[role="menu"]') as HTMLElement | null;
+      assert.ok(menu4105);
+      assert.equal(menu4105.textContent?.includes('Report wrong email'), false, 'Pending row must NOT show Report wrong email');
+      assert.equal(menu4105.textContent?.includes('Check vehicle registration'), true, 'Pending row must show Check vehicle registration');
+      await act(async () => {
+        moreBtn4105.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+      });
       await act(async () => {
         getRow('4105').querySelectorAll('td')[1].dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
       });
       assert.ok(selectedIds.includes('4105'), 'Clicking row must still select Pending record');
 
-      // 6. Unsent row with valid D != N: no ⋮ button, empty w-[22px] spacer kept, row click selects record
-      assert.equal(getMoreBtn('4106'), null, 'Unsent row must not expose More actions trigger');
-      assert.equal(getActionButtons('4106').length, 3, 'Unsent row must render [Edit, Send, Eye]');
-      assert.ok(getRow('4106').querySelectorAll('td')[12].querySelector('span[aria-hidden="true"].w-\\[22px\\]'), 'Unsent row must keep alignment spacer');
+      // 6. Unsent row with valid D != N: Report wrong email hidden, ⋮ shown for Check vehicle registration, row click selects record
+      const moreBtn4106 = getMoreBtn('4106');
+      assert.ok(moreBtn4106, 'Unsent row must show ⋮ for Check vehicle registration');
+      assert.equal(getActionButtons('4106').length, 4, 'Unsent row must render [Edit, Send, More, Eye]');
+      await act(async () => {
+        moreBtn4106.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+      });
+      const menu4106 = document.body.querySelector('[role="menu"]') as HTMLElement | null;
+      assert.ok(menu4106);
+      assert.equal(menu4106.textContent?.includes('Report wrong email'), false, 'Unsent row must NOT show Report wrong email');
+      assert.equal(menu4106.textContent?.includes('Check vehicle registration'), true, 'Unsent row must show Check vehicle registration');
+      await act(async () => {
+        moreBtn4106.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+      });
       await act(async () => {
         getRow('4106').querySelectorAll('td')[1].dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
       });
@@ -718,6 +740,308 @@ describe('Report wrong email feature', () => {
       });
       assert.equal(capturedUrls.length, 1);
       assert.equal(capturedUrls[0], expectedMailto, 'Reloaded button must open the exact same email');
+    } finally {
+      document.createElement = origCreateElement;
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
+  it('Check vehicle registration: shows on Pending and Sent, sends to driver email only, disables when missing/invalid, hidden on cancelled/blocked/replaced', async () => {
+    // Unit checks for eligibility and wording
+    assert.equal(getCheckVrmEligibility({ email: '', driverEmail: '' }).allowed, false);
+    assert.equal(getCheckVrmEligibility({ email: '' }).reason, 'No driver email (column N)');
+    assert.equal(getCheckVrmEligibility({ email: 'not-an-email' }).allowed, false);
+    assert.equal(getCheckVrmEligibility({ email: 'not-an-email' }).reason, 'Invalid driver email (column N)');
+    assert.deepEqual(
+      getCheckVrmEligibility({ email: 'edited.driver@example.com' }),
+      { allowed: true, driverEmail: 'edited.driver@example.com' }
+    );
+    const expectedContent = getCheckVrmContent({
+      vrm: 'ab24xyz',
+      driverName: 'Jane Driver',
+      validFrom: '2026-12-22'
+    });
+    assert.equal(expectedContent.subject, 'Please confirm your vehicle registration \u2013 AB24XYZ');
+    assert.equal(
+      expectedContent.plainText,
+      [
+        'Dear Jane Driver,',
+        '',
+        'A parking concession was requested for you, starting 22/12/2026.',
+        '',
+        'The registration we were given is AB24XYZ. Please reply to this email to confirm it is correct, or send us the right one.',
+        '',
+        'The concession may not work if the registration is wrong.',
+        '',
+        'Kind regards,',
+        'Car Parking Services Team',
+        'Barts Health NHS Trust'
+      ].join('\n')
+    );
+
+    if (!JSDOMClass) return;
+    const win = setupJsdom();
+    (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+
+    const capturedUrls: string[] = [];
+    const origCreateElement = document.createElement.bind(document);
+    document.createElement = ((tagName: string, options?: any) => {
+      const el = origCreateElement(tagName, options);
+      if (tagName.toLowerCase() === 'a') {
+        el.click = () => {
+          const href = el.getAttribute('href') || '';
+          if (href) capturedUrls.push(href);
+        };
+      }
+      return el;
+    }) as any;
+
+    const React = await import('react');
+    const { createRoot } = await import('react-dom/client');
+    const { act } = React;
+    const { DispatchCentre } = await import('../components/DispatchCentre');
+
+    const pendingValid: CsvPermitRecord = {
+      id: '5101',
+      formId: '5101',
+      hospital: 'Whipps Cross Hospital',
+      ward: 'Acorn Ward',
+      dateRequired: '22/12/2026',
+      validFrom: '2026-12-22',
+      validTo: '2026-12-28',
+      submissionDate: '2026-12-20T08:00:00.000Z',
+      createdAt: '2026-12-20T08:00:00.000Z',
+      vrm: 'ab24xyz',
+      driverName: 'Jane Driver',
+      email: 'edited.driver@example.com',
+      requesterEmail: 'requester.do.not.use@nhs.net',
+      requesterName: 'SMITH, John (BARTS)',
+      voucherCode: 'VCH_SECRET_5101',
+      status: 'PENDING'
+    };
+    const pendingNoDriverEmail: CsvPermitRecord = {
+      id: '5102',
+      formId: '5102',
+      hospital: 'Whipps Cross Hospital',
+      ward: 'Acorn Ward',
+      dateRequired: '22/12/2026',
+      validFrom: '2026-12-22',
+      validTo: '2026-12-28',
+      submissionDate: '2026-12-20T08:05:00.000Z',
+      createdAt: '2026-12-20T08:05:00.000Z',
+      vrm: 'CD24NOE',
+      driverName: 'No Email Driver',
+      email: '',
+      requesterEmail: 'req@nhs.net',
+      status: 'PENDING'
+    };
+    const pendingInvalidDriverEmail: CsvPermitRecord = {
+      id: '5103',
+      formId: '5103',
+      hospital: 'Whipps Cross Hospital',
+      ward: 'Acorn Ward',
+      dateRequired: '22/12/2026',
+      validFrom: '2026-12-22',
+      validTo: '2026-12-28',
+      submissionDate: '2026-12-20T08:10:00.000Z',
+      createdAt: '2026-12-20T08:10:00.000Z',
+      vrm: 'EF24INV',
+      driverName: 'Invalid Email Driver',
+      email: 'bad-email',
+      requesterEmail: 'req@nhs.net',
+      status: 'PENDING'
+    };
+    const sentValid: CsvPermitRecord = {
+      id: '5104',
+      formId: '5104',
+      hospital: 'Whipps Cross Hospital',
+      ward: 'Acorn Ward',
+      dateRequired: '22/12/2026',
+      validFrom: '2026-12-22',
+      validTo: '2026-12-28',
+      submissionDate: '2026-12-20T08:15:00.000Z',
+      createdAt: '2026-12-20T08:15:00.000Z',
+      vrm: 'GH24SNT',
+      driverName: 'Sent Driver',
+      email: 'sent.driver@example.com',
+      requesterEmail: 'req.sent@nhs.net',
+      voucherCode: 'VCH_SECRET_5104',
+      status: 'SENT',
+      isDispatched: true
+    };
+    const cancelledRow: CsvPermitRecord = {
+      id: '5105',
+      formId: '5105',
+      hospital: 'Whipps Cross Hospital',
+      ward: 'Acorn Ward',
+      dateRequired: '22/12/2026',
+      validFrom: '2026-12-22',
+      validTo: '2026-12-28',
+      submissionDate: '2026-12-20T08:20:00.000Z',
+      createdAt: '2026-12-20T08:20:00.000Z',
+      vrm: 'IJ24CAN',
+      driverName: 'Cancelled Driver',
+      email: 'can.driver@example.com',
+      status: 'CANCELLED',
+      isCancelled: true,
+      cancellationReason: 'MANUAL',
+      voucherCode: 'CANCELLED'
+    };
+    const blockedRow: CsvPermitRecord = {
+      id: '5106',
+      formId: '5106',
+      hospital: 'Whipps Cross Hospital',
+      ward: 'Acorn Ward',
+      dateRequired: '22/12/2026',
+      validFrom: '2026-12-22',
+      validTo: '2026-12-28',
+      submissionDate: '2026-12-20T08:25:00.000Z',
+      createdAt: '2026-12-20T08:25:00.000Z',
+      vrm: 'AU67 HCZ',
+      driverName: 'Blocked Driver',
+      email: 'blk.driver@example.com',
+      status: 'BLOCKED'
+    };
+    const replacedRow: CsvPermitRecord = {
+      id: '5107',
+      formId: '5107',
+      hospital: 'Whipps Cross Hospital',
+      ward: 'Acorn Ward',
+      dateRequired: '22/12/2026',
+      validFrom: '2026-12-22',
+      validTo: '2026-12-28',
+      submissionDate: '2026-12-20T08:30:00.000Z',
+      createdAt: '2026-12-20T08:30:00.000Z',
+      vrm: 'GH24SNT',
+      driverName: 'Replaced Driver',
+      email: 'rep.driver@example.com',
+      status: 'CANCELLED',
+      isCancelled: true,
+      cancellationReason: 'DUPLICATE_REAPPLICATION',
+      noEmailResolvedAt: '2026-12-21T10:00:00.000Z'
+    };
+    const snapshot5101 = JSON.stringify(pendingValid);
+    const vouchers = [
+      { code: 'VCH_SECRET_5101', validFrom: '2026-12-22', validTo: '2026-12-28', status: 'available', isUsed: false },
+      { code: 'VCH_SECRET_5104', validFrom: '2026-12-22', validTo: '2026-12-28', status: 'used', isUsed: true }
+    ];
+    const snapshotVouchers = JSON.stringify(vouchers);
+    const dispatchedKeys = ['5104'];
+    let mutated = false;
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    try {
+      await act(async () => {
+        root.render(
+          React.createElement(DispatchCentre, {
+            database: [
+              pendingValid,
+              pendingNoDriverEmail,
+              pendingInvalidDriverEmail,
+              sentValid,
+              cancelledRow,
+              blockedRow,
+              replacedRow
+            ],
+            vouchersDatabase: vouchers as any,
+            dispatchedKeys,
+            unsentKeys: [],
+            dateRangeFilter: 'all',
+            processingDate: '2026-12-22',
+            onSelectRecord: () => {},
+            onSendRecord: () => { mutated = true; },
+            onResendRecord: () => { mutated = true; return true; },
+            onUnsendRecord: () => { mutated = true; },
+            onSaveRecord: () => { mutated = true; }
+          })
+        );
+      });
+
+      const getMoreBtn = (id: string) =>
+        container.querySelector(`tbody tr[data-row-id="${id}"] button[data-action-dropdown-trigger]`) as HTMLButtonElement | null;
+
+      // 1. Pending row #5101: shows ⋮ even with nothing else in the menu; opens exact mailto to driver's email only
+      const more5101 = getMoreBtn('5101');
+      assert.ok(more5101, 'Pending row must show ⋮ for Check vehicle registration');
+      await act(async () => {
+        more5101.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+      });
+      const menu5101 = document.body.querySelector('[role="menu"]') as HTMLElement;
+      const items5101 = Array.from(menu5101.querySelectorAll('button[role="menuitem"]')) as HTMLButtonElement[];
+      assert.equal(items5101.length, 1, 'Pending row menu must contain only Check vehicle registration');
+      assert.ok(items5101[0].textContent?.includes('Check vehicle registration'));
+      assert.equal(items5101[0].disabled, false);
+
+      await act(async () => {
+        items5101[0].dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+      });
+      assert.equal(capturedUrls.length, 1);
+      const expectedUrl = buildOutlookComposeUrl(
+        'edited.driver@example.com',
+        expectedContent.subject,
+        expectedContent.plainText,
+        'app'
+      );
+      assert.equal(capturedUrls[0], expectedUrl);
+      assert.equal(capturedUrls[0].includes('requester.do.not.use'), false, 'Must NOT send to requester email');
+      assert.equal(decodeURIComponent(capturedUrls[0]).includes('VCH_SECRET_5101'), false, 'Must NOT include voucher code');
+      assert.equal(decodeURIComponent(capturedUrls[0]).includes('data:image'), false, 'Must NOT include QR image');
+      assert.equal(decodeURIComponent(capturedUrls[0]).includes('attachment'), false, 'Must NOT include attachment');
+      assert.equal(mutated, false, 'Must NOT mutate row state');
+      assert.equal(JSON.stringify(pendingValid), snapshot5101);
+      assert.equal(JSON.stringify(vouchers), snapshotVouchers);
+      assert.deepEqual(dispatchedKeys, ['5104']);
+
+      // 2. Pending row #5102 with no driver email: disabled with reason
+      const more5102 = getMoreBtn('5102');
+      assert.ok(more5102, 'Pending row with missing driver email must still show ⋮');
+      await act(async () => {
+        more5102.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+      });
+      const menu5102 = document.body.querySelector('[role="menu"]') as HTMLElement;
+      const item5102 = menu5102.querySelector('button[role="menuitem"]') as HTMLButtonElement;
+      assert.equal(item5102.disabled, true);
+      assert.ok(item5102.textContent?.includes('No driver email (column N)'));
+
+      // 3. Pending row #5103 with invalid driver email: disabled with reason
+      const more5103 = getMoreBtn('5103');
+      assert.ok(more5103);
+      await act(async () => {
+        more5103.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+      });
+      const menu5103 = document.body.querySelector('[role="menu"]') as HTMLElement;
+      const item5103 = menu5103.querySelector('button[role="menuitem"]') as HTMLButtonElement;
+      assert.equal(item5103.disabled, true);
+      assert.ok(item5103.textContent?.includes('Invalid driver email (column N)'));
+
+      // 4. Sent row #5104: shows BOTH Report wrong email and Check vehicle registration
+      const more5104 = getMoreBtn('5104');
+      assert.ok(more5104);
+      await act(async () => {
+        more5104.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+      });
+      const menu5104 = document.body.querySelector('[role="menu"]') as HTMLElement;
+      assert.ok(menu5104.textContent?.includes('Report wrong email'));
+      assert.ok(menu5104.textContent?.includes('Check vehicle registration'));
+
+      // 5. Cancelled row #5105: hidden
+      const more5105 = getMoreBtn('5105');
+      assert.ok(more5105);
+      await act(async () => {
+        more5105.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+      });
+      const menu5105 = document.body.querySelector('[role="menu"]') as HTMLElement;
+      assert.equal(menu5105.textContent?.includes('Check vehicle registration'), false, 'Cancelled row must hide Check vehicle registration');
+
+      // 6. Blocked row #5106: hidden (no ⋮ button)
+      assert.equal(getMoreBtn('5106'), null, 'Blocked row must hide Check vehicle registration');
+
+      // 7. Replaced row #5107: hidden (no ⋮ button)
+      assert.equal(getMoreBtn('5107'), null, 'Replaced row must hide Check vehicle registration');
     } finally {
       document.createElement = origCreateElement;
       await act(async () => root.unmount());

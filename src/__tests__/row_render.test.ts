@@ -802,12 +802,14 @@ describe('DispatchCentre Row Render & Replacement Lock Test Suite (row_render.te
       return { buttons, mainBtn, moreBtn, spacer };
     };
 
-    // 1. Normal Send -> blue (#1d75f2 / hover #1565d8 / focus ring-blue-200), no ⋮ button (spacer kept)
+    // 1. Normal Send -> blue (#1d75f2 / hover #1565d8 / focus ring-blue-200), neutral ⋮ button (for Check vehicle registration)
     const sendInfo = getActionInfo('Pending Send Driver');
     assert.equal(sendInfo.mainBtn.textContent?.trim(), 'Send');
-    assert.equal(sendInfo.buttons.length, 3);
-    assert.equal(sendInfo.moreBtn, null);
-    assert.ok(sendInfo.spacer);
+    assert.equal(sendInfo.buttons.length, 4);
+    assert.ok(sendInfo.moreBtn);
+    assert.equal(sendInfo.moreBtn, sendInfo.buttons[2]);
+    assert.equal(sendInfo.moreBtn.title, 'More actions');
+    assert.equal(sendInfo.moreBtn.className.includes('bg-[#1d75f2]'), false, '⋮ button must be neutral, not blue');
     for (const cls of ['bg-[#1d75f2]', 'hover:bg-[#1565d8]', 'text-white', 'focus-visible:ring-blue-200']) {
       assert.ok(sendInfo.mainBtn.className.includes(cls), `Send main button missing ${cls}`);
     }

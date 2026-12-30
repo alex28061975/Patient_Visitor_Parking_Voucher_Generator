@@ -102,6 +102,8 @@ import {
 import {
   getWrongEmailReportEligibility,
   getWrongEmailReportContent,
+  getCheckVrmEligibility,
+  getCheckVrmContent,
   buildOutlookComposeUrl,
   resolveRequesterContactForRecord
 } from "../utils/emailTemplateUtils";
@@ -2509,6 +2511,34 @@ function DispatchCentreComponent({
     }
   }, []);
 
+  const handleCheckVehicleRegistration = useCallback((record: CsvPermitRecord, permitFromISO?: string) => {
+    const eligibility = getCheckVrmEligibility(record);
+    if (!eligibility.allowed) return;
+    const { subject, plainText } = getCheckVrmContent({
+      vrm: record.vrm,
+      driverName: record.driverName,
+      validFrom: permitFromISO || record.validFrom || record.dateRequired || ""
+    });
+    const savedClient = safeLocalStorage.getItem("outlook_permit_client_type") as "app" | "web" | "live" | null;
+    const clientType = savedClient === "web" || savedClient === "live" ? savedClient : "app";
+    const url = buildOutlookComposeUrl(eligibility.driverEmail, subject, plainText, clientType);
+    try {
+      if (url.startsWith("mailto:")) {
+        const link = document.createElement("a");
+        link.href = url;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+      } else {
+        window.open(url, "_blank", "noopener,noreferrer");
+      }
+    } catch (err) {
+      console.warn("Could not open Outlook link for vehicle registration check:", err);
+    }
+  }, []);
+
   const handleCancelNoEmail = useCallback(async (record: CsvPermitRecord) => {
     if (!record) return;
     const key = String(record.formId ?? record.id ?? record.vrm);
@@ -3705,12 +3735,21 @@ function DispatchCentreComponent({
                                 requesterEmail: resolvedRequester?.requesterEmail
                               })
                             : null;
+                          const canShowCheckVrm = Boolean(
+                            !isBlocked &&
+                            !isCancelledRow &&
+                            !isReplacedReapplicationRow &&
+                            !replacementPending
+                          );
+                          const checkVrmEligibility = canShowCheckVrm
+                            ? getCheckVrmEligibility(record)
+                            : null;
                           const canShowFallbackAction = Boolean(
                             !showUnsendReplacementSent &&
                             !hasManualNoEmailResolved &&
                             (showSendReplacementAction || canOpenCancelledNoEmailOption)
                           );
-                          const canOpenActionDropdown = Boolean(canShowFallbackAction || canShowReportWrongEmail);
+                          const canOpenActionDropdown = Boolean(canShowFallbackAction || canShowReportWrongEmail || canShowCheckVrm);
                           const isDropdownOpen = canOpenActionDropdown && openActionDropdownKey === rowKey;
                           const fallbackActionLabel = isDispatched ? "Unsend" : "Send cancellation";
 
@@ -3918,6 +3957,36 @@ function DispatchCentreComponent({
                                         {!wrongEmailEligibility.allowed && wrongEmailEligibility.reason && (
                                           <span className="text-[9px] font-normal text-slate-400 dark:text-slate-500 mt-0.5">
                                             {wrongEmailEligibility.reason}
+                                          </span>
+                                        )}
+                                      </span>
+                                    </button>
+                                  )}
+                                  {canShowCheckVrm && checkVrmEligibility && (
+                                    <button
+                                      type="button"
+                                      role="menuitem"
+                                      disabled={!checkVrmEligibility.allowed}
+                                      title={checkVrmEligibility.allowed ? `Email ${checkVrmEligibility.driverEmail}` : checkVrmEligibility.reason}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        if (!checkVrmEligibility.allowed) return;
+                                        setOpenActionDropdownKey(null);
+                                        setActionDropdownAnchorRect(null);
+                                        handleCheckVehicleRegistration(record, permitFromISO);
+                                      }}
+                                      className={`w-full flex items-start gap-1.5 px-3 py-1.5 text-[11px] font-medium transition-colors text-left ${
+                                        checkVrmEligibility.allowed
+                                          ? "text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#0d2847] cursor-pointer"
+                                          : "text-slate-400 dark:text-slate-500 cursor-not-allowed opacity-70"
+                                      }`}
+                                    >
+                                      <Mail className="w-3 h-3 mt-0.5 shrink-0 text-slate-500 dark:text-slate-400" />
+                                      <span className="flex flex-col leading-tight">
+                                        <span>Check vehicle registration</span>
+                                        {!checkVrmEligibility.allowed && checkVrmEligibility.reason && (
+                                          <span className="text-[9px] font-normal text-slate-400 dark:text-slate-500 mt-0.5">
+                                            {checkVrmEligibility.reason}
                                           </span>
                                         )}
                                       </span>

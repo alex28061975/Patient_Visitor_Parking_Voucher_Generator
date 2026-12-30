@@ -811,6 +811,70 @@ Barts Health NHS Trust`;
   return { subject, plainText };
 }
 
+export interface CheckVrmEligibility {
+  allowed: boolean;
+  reason?: string;
+  driverEmail: string;
+}
+
+export function getCheckVrmEligibility(record?: {
+  email?: string | null;
+  driverEmail?: string | null;
+} | null): CheckVrmEligibility {
+  const driverEmail = String(record?.email || record?.driverEmail || "").trim();
+  if (!driverEmail) {
+    return {
+      allowed: false,
+      reason: "No driver email (column N)",
+      driverEmail
+    };
+  }
+  if (!SIMPLE_EMAIL_REGEX.test(driverEmail)) {
+    return {
+      allowed: false,
+      reason: "Invalid driver email (column N)",
+      driverEmail
+    };
+  }
+  return {
+    allowed: true,
+    driverEmail
+  };
+}
+
+export interface CheckVrmContentParams {
+  vrm?: string;
+  driverName?: string;
+  validFrom?: string;
+}
+
+export function getCheckVrmContent(params: CheckVrmContentParams): {
+  subject: string;
+  plainText: string;
+} {
+  const vrm = String(params.vrm || "").trim().toUpperCase();
+  const driverName = String(params.driverName || "").trim() || "Driver";
+  const validFromISO = params.validFrom
+    ? (normalizePermitDateUKFirstToISO(params.validFrom) || parseDateToISO(params.validFrom) || "")
+    : "";
+  const validFromDisplay = formatDate(validFromISO || params.validFrom || "");
+
+  const subject = `Please confirm your vehicle registration \u2013 ${vrm}`;
+  const plainText = `Dear ${driverName},
+
+A parking concession was requested for you, starting ${validFromDisplay}.
+
+The registration we were given is ${vrm}. Please reply to this email to confirm it is correct, or send us the right one.
+
+The concession may not work if the registration is wrong.
+
+Kind regards,
+Car Parking Services Team
+Barts Health NHS Trust`;
+
+  return { subject, plainText };
+}
+
 export function buildOutlookComposeUrl(
   to: string,
   subject: string,
