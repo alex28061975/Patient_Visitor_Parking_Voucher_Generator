@@ -249,6 +249,8 @@ export interface CsvPermitRecord {
   cancellationReason?: "DUPLICATE_VRM" | "BLOCKLIST" | "EXPIRED" | "MANUAL" | string;
   manualEditedAt?: string;
   editedFields?: string[];
+  requesterEmail?: string;
+  requesterName?: string;
 }
 
 export function getNumericFormId(record?: any): number {
@@ -1319,6 +1321,22 @@ export function parsePermitExcel(arrayBuffer: ArrayBuffer): CsvPermitRecord[] {
       emailIdx = headers.findIndex(h => h.includes("email") || h.includes("mail"));
     }
 
+    let requesterEmailIdx = -1;
+    if (headers.length > 3 && (headers[3] === "email" || (headers[3].includes("email") && !headers[3].includes("driver")))) {
+      requesterEmailIdx = 3;
+    } else {
+      requesterEmailIdx = headers.findIndex((h, idx) => idx !== emailIdx && h === "email");
+    }
+    if (requesterEmailIdx === emailIdx) requesterEmailIdx = -1;
+
+    let requesterNameIdx = -1;
+    if (headers.length > 4 && (headers[4] === "name" || (headers[4].includes("name") && !headers[4].includes("driver")))) {
+      requesterNameIdx = 4;
+    } else {
+      requesterNameIdx = headers.findIndex((h, idx) => idx !== driverIdx && h === "name");
+    }
+    if (requesterNameIdx === driverIdx) requesterNameIdx = -1;
+
     const voucherIdx = findVoucherCodeColumn(headers);
     const validToIdx = findValidToColumn(headers);
     const idIdx = findFormIdColumn(headers);
@@ -1335,6 +1353,8 @@ export function parsePermitExcel(arrayBuffer: ArrayBuffer): CsvPermitRecord[] {
       const rawWard = wardIdx !== -1 ? columns[wardIdx] : "";
       const rawPhone = phoneIdx !== -1 ? columns[phoneIdx] : "";
       const rawEmail = emailIdx !== -1 ? columns[emailIdx] : "";
+      const rawRequesterEmail = requesterEmailIdx !== -1 ? columns[requesterEmailIdx] : "";
+      const rawRequesterName = requesterNameIdx !== -1 ? columns[requesterNameIdx] : "";
       const rawVoucher = voucherIdx !== -1 ? columns[voucherIdx] : "";
       
       let rawDate = "";
@@ -1414,6 +1434,8 @@ export function parsePermitExcel(arrayBuffer: ArrayBuffer): CsvPermitRecord[] {
       let cleanVrm = rawVrm !== undefined && rawVrm !== null ? String(rawVrm).trim().toUpperCase().replace(/\s+/g, "") : "";
       let cleanDriver = rawDriver !== undefined && rawDriver !== null ? String(rawDriver).trim() : "";
       let cleanEmail = rawEmail !== undefined && rawEmail !== null ? String(rawEmail).trim() : "";
+      let cleanRequesterEmail = rawRequesterEmail !== undefined && rawRequesterEmail !== null ? String(rawRequesterEmail).trim() : "";
+      let cleanRequesterName = rawRequesterName !== undefined && rawRequesterName !== null ? String(rawRequesterName).trim() : "";
       let cleanPhone = rawPhone !== undefined && rawPhone !== null ? String(rawPhone).trim() : "";
       let cleanHospital = rawHospital !== undefined && rawHospital !== null ? String(rawHospital).trim() : "";
       let cleanWard = rawWard !== undefined && rawWard !== null ? String(rawWard).trim() : "";
@@ -1421,6 +1443,8 @@ export function parsePermitExcel(arrayBuffer: ArrayBuffer): CsvPermitRecord[] {
       if (cleanVrm === "NULL" || cleanVrm === "UNDEFINED" || cleanVrm === "NONE" || cleanVrm === "N/A" || cleanVrm === "-") cleanVrm = "";
       if (cleanDriver.toLowerCase() === "null" || cleanDriver.toLowerCase() === "undefined") cleanDriver = "";
       if (cleanEmail.toLowerCase() === "null" || cleanEmail.toLowerCase() === "undefined") cleanEmail = "";
+      if (cleanRequesterEmail.toLowerCase() === "null" || cleanRequesterEmail.toLowerCase() === "undefined") cleanRequesterEmail = "";
+      if (cleanRequesterName.toLowerCase() === "null" || cleanRequesterName.toLowerCase() === "undefined") cleanRequesterName = "";
 
       const lowerDriver = cleanDriver.toLowerCase();
       if (
@@ -1463,6 +1487,8 @@ export function parsePermitExcel(arrayBuffer: ArrayBuffer): CsvPermitRecord[] {
         driverName: cleanDriver || "Driver's Name",
         phone: cleanPhone ? formatPhoneNumber(cleanPhone) : "",
         email: cleanEmail,
+        ...(cleanRequesterEmail ? { requesterEmail: cleanRequesterEmail } : {}),
+        ...(cleanRequesterName ? { requesterName: cleanRequesterName } : {}),
         voucherCode: cleanVoucherCodeValue(rawVoucher),
         startTime: rawStartTime || undefined,
         completionTime: rawCompletionTime || undefined,

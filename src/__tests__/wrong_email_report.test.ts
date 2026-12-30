@@ -1,0 +1,618 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import * as XLSX from 'xlsx';
+import { parsePermitExcel, type CsvPermitRecord } from '../utils/csvParser';
+import {
+  formatRequesterDisplayName,
+  getWrongEmailReportEligibility,
+  getWrongEmailReportContent,
+  buildOutlookComposeUrl,
+  REQUESTER_CONTACTS_STORAGE_KEY,
+  loadRequesterContactsMap,
+  mergeRequesterContactsByFormId,
+  resolveRequesterContactForRecord
+} from '../utils/emailTemplateUtils';
+import fs from 'node:fs';
+import path from 'node:path';
+import { reconcileImportedPermits, preserveRequesterFieldsFromLocal } from '../App';
+
+const require = createRequire(import.meta.url);
+let JSDOMClass: any = null;
+try {
+  JSDOMClass = require('jsdom').JSDOM;
+} catch {
+  JSDOMClass = null;
+}
+
+function setupJsdom() {
+  const dom = new JSDOMClass('<!doctype html><html><body><div id="root"></div></body></html>', {
+    url: 'http://localhost/'
+  });
+  const win = dom.window;
+  globalThis.window = win as any;
+  globalThis.document = win.document;
+  Object.defineProperty(globalThis, 'navigator', { value: win.navigator, configurable: true });
+  globalThis.localStorage = {
+    getItem: () => null,
+    setItem: () => {},
+    removeItem: () => {},
+    clear: () => {}
+  } as any;
+  globalThis.matchMedia = win.matchMedia || ((query: string) => ({
+    matches: false,
+    media: query,
+    onchange: null,
+    addListener: () => {},
+    removeListener: () => {},
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    dispatchEvent: () => false
+  }) as any);
+  globalThis.ResizeObserver = win.ResizeObserver || class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  };
+  globalThis.MutationObserver = win.MutationObserver || class {
+    observe() {}
+    disconnect() {}
+    takeRecords() { return []; }
+  };
+  globalThis.MouseEvent = win.MouseEvent;
+  globalThis.KeyboardEvent = win.KeyboardEvent;
+  globalThis.getComputedStyle = win.getComputedStyle;
+  globalThis.requestAnimationFrame = win.requestAnimationFrame || ((cb: FrameRequestCallback) => setTimeout(cb, 0));
+  return win;
+}
+
+function buildExcelBuffer(rows: any[][]): ArrayBuffer {
+  const wb = XLSX.utils.book_new();
+  const ws = XLSX.utils.aoa_to_sheet(rows);
+  XLSX.utils.book_append_sheet(wb, ws, 'Sheet1');
+  const out = XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer;
+  return out;
+}
+
+describe('Report wrong email feature', () => {
+  it('parsePermitExcel reads column D (Email) and column E (Name) without changing column N (Driver email)', () => {
+    const header = [
+      'ID',                         // A (0)
+      'Start time',                 // B (1)
+      'Completion time',            // C (2)
+      'Email',                      // D (3) - requester email
+      'Name',                       // E (4) - requester name
+      'Hospital site',              // F (5)
+      'Ward',                       // G (6)
+      'Notes',                      // H (7)
+      'Date the parking is required on', // I (8)
+      'Duration',                   // J (9)
+      'VRM',                        // K (10)
+      "Driver's name",              // L (11)
+      'Phone',                      // M (12)
+      "Driver's email"              // N (13)
+    ];
+    const row = [
+      4101,
+      '20/12/2026 08:00:00',
+      '20/12/2026 08:05:00',
+      'john.smith@nhs.net',
+      'SMITH, John (BARTS HEALTH NHS TRUST)',
+      'Whipps Cross Hospital',
+      'Acorn Ward',
+      '',
+      '22/12/2026',
+      '7 days',
+      'AB24WRE',
+      'Jane Driver',
+      '07700900123',
+      'jane.typo@gmial.com'
+    ];
+
+    const records = parsePermitExcel(buildExcelBuffer([header, row]));
+    assert.equal(records.length, 1);
+    assert.equal(records[0].requesterEmail, 'john.smith@nhs.net');
+    assert.equal(records[0].requesterName, 'SMITH, John (BARTS HEALTH NHS TRUST)');
+    assert.equal(records[0].email, 'jane.typo@gmial.com', 'Column N driver email must remain unchanged');
+  });
+
+  it('reconcileImportedPermits preserves requesterEmail/requesterName across re-upload', () => {
+    const existingWithoutDE: CsvPermitRecord = {
+      id: '4101',
+      formId: '4101',
+      hospital: 'Whipps Cross Hospital',
+      ward: 'Acorn Ward',
+      dateRequired: '22/12/2026',
+      vrm: 'AB24WRE',
+      driverName: 'Jane Driver',
+      email: 'jane.typo@gmial.com',
+      voucherCode: 'VCH_SECRET_4101',
+      status: 'SENT'
+    };
+    const incomingWithDE: CsvPermitRecord = {
+      ...existingWithoutDE,
+      requesterEmail: 'john.smith@nhs.net',
+      requesterName: 'SMITH, John (BARTS HEALTH NHS TRUST)'
+    };
+
+    const filled = reconcileImportedPermits([existingWithoutDE], [incomingWithDE]);
+    assert.equal(filled[0].requesterEmail, 'john.smith@nhs.net');
+    assert.equal(filled[0].requesterName, 'SMITH, John (BARTS HEALTH NHS TRUST)');
+
+    const incomingWithoutDE: CsvPermitRecord = {
+      ...existingWithoutDE,
+      requesterEmail: undefined,
+      requesterName: undefined
+    };
+    const kept = reconcileImportedPermits([incomingWithDE], [incomingWithoutDE]);
+    assert.equal(kept[0].requesterEmail, 'john.smith@nhs.net');
+    assert.equal(kept[0].requesterName, 'SMITH, John (BARTS HEALTH NHS TRUST)');
+
+    const keptOnOverwrite = reconcileImportedPermits([incomingWithDE], [incomingWithoutDE], { overwriteManualEdits: true });
+    assert.equal(keptOnOverwrite[0].requesterEmail, 'john.smith@nhs.net');
+    assert.equal(keptOnOverwrite[0].requesterName, 'SMITH, John (BARTS HEALTH NHS TRUST)');
+  });
+
+  it('formats requester names and validates wrong-email report eligibility', () => {
+    assert.equal(formatRequesterDisplayName('SMITH, John (BARTS HEALTH NHS TRUST)'), 'John Smith');
+    assert.equal(formatRequesterDisplayName("O'CONNOR, Mary-Anne (NHS)"), "Mary-Anne O'Connor");
+    assert.equal(formatRequesterDisplayName('Sarah Jones'), 'Sarah Jones');
+
+    assert.equal(getWrongEmailReportEligibility({ requesterEmail: '', email: 'a@b.com' }).allowed, false);
+    assert.equal(getWrongEmailReportEligibility({ requesterEmail: 'not-an-email', email: 'a@b.com' }).allowed, false);
+    assert.equal(getWrongEmailReportEligibility({ requesterEmail: 'A@B.com', email: 'a@b.com' }).allowed, false);
+    assert.equal(getWrongEmailReportEligibility({ requesterEmail: 'req@nhs.net', email: 'driver@gmial.com' }).allowed, true);
+  });
+
+  it('regression: Sent row with mistyped driver email & valid D/E opens Outlook email without QR/code and leaves row state unchanged', async () => {
+    if (!JSDOMClass) return;
+    const win = setupJsdom();
+    (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+
+    const capturedUrls: string[] = [];
+    const origCreateElement = document.createElement.bind(document);
+    document.createElement = ((tagName: string, options?: any) => {
+      const el = origCreateElement(tagName, options);
+      if (tagName.toLowerCase() === 'a') {
+        el.click = () => {
+          const href = el.getAttribute('href') || '';
+          if (href) capturedUrls.push(href);
+        };
+      }
+      return el;
+    }) as any;
+
+    const React = await import('react');
+    const { createRoot } = await import('react-dom/client');
+    const { act } = React;
+    const { DispatchCentre } = await import('../components/DispatchCentre');
+
+    const sentWithValidDE: CsvPermitRecord = {
+      id: '4101',
+      formId: '4101',
+      hospital: 'Whipps Cross Hospital',
+      ward: 'Acorn Ward',
+      dateRequired: '22/12/2026',
+      validFrom: '2026-12-22',
+      validTo: '2026-12-28',
+      submissionDate: '2026-12-20T08:05:00.000Z',
+      createdAt: '2026-12-20T08:05:00.000Z',
+      vrm: 'AB24WRE',
+      driverName: 'Jane Driver',
+      email: 'jane.typo@gmial.com',
+      requesterEmail: 'john.smith@nhs.net',
+      requesterName: 'SMITH, John (BARTS HEALTH NHS TRUST)',
+      voucherCode: 'VCH_SECRET_4101',
+      prePaidCode: 'VCH_SECRET_4101',
+      status: 'SENT',
+      isDispatched: true
+    };
+    const pendingMissingD: CsvPermitRecord = {
+      id: '4102',
+      formId: '4102',
+      hospital: 'Whipps Cross Hospital',
+      ward: 'Acorn Ward',
+      dateRequired: '22/12/2026',
+      validFrom: '2026-12-22',
+      validTo: '2026-12-28',
+      submissionDate: '2026-12-20T09:00:00.000Z',
+      createdAt: '2026-12-20T09:00:00.000Z',
+      vrm: 'CD24MIS',
+      driverName: 'Missing Requester',
+      email: 'driver@example.com',
+      status: 'PENDING'
+    };
+    const pendingSameAsN: CsvPermitRecord = {
+      id: '4103',
+      formId: '4103',
+      hospital: 'Whipps Cross Hospital',
+      ward: 'Acorn Ward',
+      dateRequired: '22/12/2026',
+      validFrom: '2026-12-22',
+      validTo: '2026-12-28',
+      submissionDate: '2026-12-20T09:10:00.000Z',
+      createdAt: '2026-12-20T09:10:00.000Z',
+      vrm: 'EF24SAM',
+      driverName: 'Same Email',
+      email: 'same@nhs.net',
+      requesterEmail: 'SAME@nhs.net',
+      requesterName: 'JONES, Sam (BARTS)',
+      status: 'PENDING'
+    };
+    const cancelledRow: CsvPermitRecord = {
+      id: '4104',
+      formId: '4104',
+      hospital: 'Whipps Cross Hospital',
+      ward: 'Acorn Ward',
+      dateRequired: '22/12/2026',
+      validFrom: '2026-12-22',
+      validTo: '2026-12-28',
+      submissionDate: '2026-12-20T09:20:00.000Z',
+      createdAt: '2026-12-20T09:20:00.000Z',
+      vrm: 'GH24CAN',
+      driverName: 'Cancelled Driver',
+      email: 'driver.can@example.com',
+      requesterEmail: 'req.can@nhs.net',
+      requesterName: 'BROWN, Alex (BARTS)',
+      status: 'CANCELLED',
+      isCancelled: true,
+      cancellationReason: 'MANUAL',
+      voucherCode: 'CANCELLED'
+    };
+    const vouchers = [
+      { code: 'VCH_SECRET_4101', validFrom: '2026-12-22', validTo: '2026-12-28', status: 'used', isUsed: true }
+    ];
+    const snapshot4101 = JSON.stringify(sentWithValidDE);
+    const snapshotVouchers = JSON.stringify(vouchers);
+    const dispatchedKeys = ['4101'];
+    let mutated = false;
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    try {
+      await act(async () => {
+        root.render(
+          React.createElement(DispatchCentre, {
+            database: [sentWithValidDE, pendingMissingD, pendingSameAsN, cancelledRow],
+            vouchersDatabase: vouchers as any,
+            dispatchedKeys,
+            unsentKeys: [],
+            dateRangeFilter: 'all',
+            processingDate: '2026-12-22',
+            onSelectRecord: () => {},
+            onSendRecord: () => { mutated = true; },
+            onResendRecord: () => { mutated = true; return true; },
+            onUnsendRecord: () => { mutated = true; },
+            onSaveRecord: () => { mutated = true; }
+          })
+        );
+      });
+
+      const getRow = (id: string) => container.querySelector(`tbody tr[data-row-id="${id}"]`) as HTMLTableRowElement;
+      const getChevron = (id: string) =>
+        getRow(id).querySelector('button[data-action-dropdown-trigger]') as HTMLButtonElement | null;
+
+      // 1. Sent row #4101 opens chevron menu with enabled "Report wrong email"
+      const chevron4101 = getChevron('4101');
+      assert.ok(chevron4101, 'Sent row must expose existing chevron dropdown trigger');
+      await act(async () => {
+        chevron4101.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+      });
+      const menu4101 = document.body.querySelector('[role="menu"]') as HTMLElement | null;
+      assert.ok(menu4101, 'Chevron click on Sent row must open menu');
+      const reportBtn = Array.from(menu4101.querySelectorAll('button[role="menuitem"]')).find(
+        b => b.textContent?.includes('Report wrong email')
+      ) as HTMLButtonElement | undefined;
+      assert.ok(reportBtn && !reportBtn.disabled, 'Report wrong email must be enabled for valid D != N');
+
+      await act(async () => {
+        reportBtn.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+      });
+
+      assert.equal(capturedUrls.length, 1, 'Must open exactly one Outlook mailto compose link');
+      const url = capturedUrls[0];
+      assert.ok(url.startsWith('mailto:john.smith%40nhs.net?'), 'Email must be addressed to column D requester email');
+      const decodedUrl = decodeURIComponent(url);
+      const expected = getWrongEmailReportContent({
+        vrm: 'AB24WRE',
+        requesterName: 'SMITH, John (BARTS HEALTH NHS TRUST)',
+        driverName: 'Jane Driver',
+        driverEmail: 'jane.typo@gmial.com',
+        validFrom: '2026-12-22'
+      });
+      assert.equal(expected.subject, 'Incorrect driver email \u2013 parking concession AB24WRE');
+      assert.ok(decodedUrl.includes(expected.subject), 'Subject must match template exactly');
+      assert.ok(decodedUrl.includes('Dear John Smith,'), 'Requester name must be formatted First Surname');
+      assert.ok(decodedUrl.includes('for Jane Driver, vehicle AB24WRE, starting 22/12/2026.'));
+      assert.ok(decodedUrl.includes('Our email to jane.typo@gmial.com could not be delivered'));
+      assert.equal(url.includes('VCH_SECRET_4101'), false, 'Voucher code must NOT appear in URL');
+      assert.equal(decodedUrl.includes('VCH_SECRET_4101'), false, 'Voucher code must NOT appear in email');
+      assert.equal(decodedUrl.includes('data:image'), false, 'No QR image data may be included');
+      assert.equal(decodedUrl.includes('attachment'), false, 'No attachment parameter may be included');
+      assert.equal(mutated, false, 'Reporting wrong email must not mutate/send/unsend row');
+      assert.equal(JSON.stringify(sentWithValidDE), snapshot4101, 'Row object must remain unchanged');
+      assert.equal(JSON.stringify(vouchers), snapshotVouchers, 'Voucher stock must remain unchanged');
+      assert.deepEqual(dispatchedKeys, ['4101'], 'Dispatch keys must remain unchanged');
+      assert.ok(buildOutlookComposeUrl('john.smith@nhs.net', expected.subject, expected.plainText, 'web').startsWith('https://outlook.office.com/mail/deeplink/compose?'));
+
+      // 2. Missing column D: chevron opens menu with disabled item + reason
+      const chevron4102 = getChevron('4102');
+      assert.ok(chevron4102);
+      await act(async () => {
+        chevron4102.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+      });
+      const menu4102 = document.body.querySelector('[role="menu"]') as HTMLElement | null;
+      assert.ok(menu4102);
+      const reportBtn4102 = Array.from(menu4102.querySelectorAll('button[role="menuitem"]')).find(
+        b => b.textContent?.includes('Report wrong email')
+      ) as HTMLButtonElement | undefined;
+      assert.ok(reportBtn4102?.disabled, 'Missing D must disable Report wrong email');
+      assert.ok(reportBtn4102.textContent?.includes('No requester email (column D)'));
+
+      // 3. Column D same as column N: disabled with reason
+      const chevron4103 = getChevron('4103');
+      assert.ok(chevron4103);
+      await act(async () => {
+        chevron4103.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+      });
+      const menu4103 = document.body.querySelector('[role="menu"]') as HTMLElement | null;
+      assert.ok(menu4103);
+      const reportBtn4103 = Array.from(menu4103.querySelectorAll('button[role="menuitem"]')).find(
+        b => b.textContent?.includes('Report wrong email')
+      ) as HTMLButtonElement | undefined;
+      assert.ok(reportBtn4103?.disabled, 'D same as N must disable Report wrong email');
+      assert.ok(reportBtn4103.textContent?.includes('Same as driver email (column N)'));
+
+      // 4. Cancelled row: must NOT show Report wrong email
+      const chevron4104 = getChevron('4104');
+      assert.ok(chevron4104);
+      await act(async () => {
+        chevron4104.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+      });
+      const menu4104 = document.body.querySelector('[role="menu"]') as HTMLElement | null;
+      assert.ok(menu4104);
+      assert.equal(menu4104.textContent?.includes('Report wrong email'), false, 'Cancelled row must NOT include Report wrong email');
+    } finally {
+      document.createElement = origCreateElement;
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
+  it('regression: handleExportExcel preserves requesterEmail and requesterName from databaseRef.current before autoCancelDuplicates', () => {
+    const localRows: CsvPermitRecord[] = [
+      {
+        id: '4201',
+        formId: '4201',
+        hospital: 'Whipps Cross Hospital',
+        ward: 'Acorn Ward',
+        dateRequired: '22/12/2026',
+        vrm: 'EX24PLT',
+        driverName: 'Jane Driver',
+        email: 'jane.typo@gmial.com',
+        requesterEmail: 'john.smith@nhs.net',
+        requesterName: 'SMITH, John (BARTS HEALTH NHS TRUST)',
+        voucherCode: 'VCH_4201',
+        status: 'SENT'
+      }
+    ];
+    const fetchedFromSupabase: CsvPermitRecord[] = [
+      {
+        id: '4201',
+        formId: '4201',
+        hospital: 'Whipps Cross Hospital',
+        ward: 'Acorn Ward',
+        dateRequired: '22/12/2026',
+        vrm: 'EX24PLT',
+        driverName: 'Jane Driver',
+        email: 'jane.typo@gmial.com',
+        voucherCode: 'VCH_4201',
+        status: 'SENT'
+      },
+      {
+        id: '4202',
+        formId: '4202',
+        hospital: 'Whipps Cross Hospital',
+        ward: 'Acorn Ward',
+        dateRequired: '22/12/2026',
+        vrm: 'NO24LOC',
+        driverName: 'Other Driver',
+        email: 'other@example.com',
+        status: 'PENDING'
+      }
+    ];
+
+    const merged = preserveRequesterFieldsFromLocal(fetchedFromSupabase, localRows);
+    assert.equal(merged[0].requesterEmail, 'john.smith@nhs.net');
+    assert.equal(merged[0].requesterName, 'SMITH, John (BARTS HEALTH NHS TRUST)');
+    assert.equal(merged[0].email, 'jane.typo@gmial.com');
+    assert.equal(merged[1].requesterEmail, undefined);
+    assert.equal(merged[1].requesterName, undefined);
+
+    // Ensure handleExportExcel invokes preserveRequesterFieldsFromLocal(allPermits, databaseRef.current || []) before autoCancelDuplicates
+    const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+    const exportStart = appSrc.indexOf('const handleExportExcel = useCallback');
+    assert.ok(exportStart !== -1, 'handleExportExcel must exist in src/App.tsx');
+    const exportSlice = appSrc.slice(exportStart, exportStart + 1200);
+    const preserveIdx = exportSlice.indexOf('preserveRequesterFieldsFromLocal(allPermits, databaseRef.current || [])');
+    const autoCancelIdx = exportSlice.indexOf('autoCancelDuplicates(withRequesterFields');
+    assert.ok(preserveIdx !== -1 && autoCancelIdx !== -1 && preserveIdx < autoCancelIdx, 'handleExportExcel must copy requesterEmail/requesterName from databaseRef.current before autoCancelDuplicates');
+  });
+
+  it('regression: upload, export, then reload with permit cache cleared but concessions_requester_contacts kept keeps Report wrong email enabled with the same email', async () => {
+    if (!JSDOMClass) return;
+    const win = setupJsdom();
+    (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+
+    const store = new Map<string, string>();
+    const memoryStorage = {
+      getItem: (k: string) => (store.has(k) ? store.get(k)! : null),
+      setItem: (k: string, v: string) => { store.set(k, String(v)); },
+      removeItem: (k: string) => { store.delete(k); },
+      clear: () => { store.clear(); }
+    };
+    Object.defineProperty(win, 'localStorage', { value: memoryStorage, configurable: true });
+    globalThis.localStorage = memoryStorage as any;
+
+    const capturedUrls: string[] = [];
+    const origCreateElement = document.createElement.bind(document);
+    document.createElement = ((tagName: string, options?: any) => {
+      const el = origCreateElement(tagName, options);
+      if (tagName.toLowerCase() === 'a') {
+        el.click = () => {
+          const href = el.getAttribute('href') || '';
+          if (href) capturedUrls.push(href);
+        };
+      }
+      return el;
+    }) as any;
+
+    const React = await import('react');
+    const { createRoot } = await import('react-dom/client');
+    const { act } = React;
+    const { DispatchCentre } = await import('../components/DispatchCentre');
+
+    const header = [
+      'ID', 'Start time', 'Completion time', 'Email', 'Name',
+      'Hospital site', 'Ward', 'Notes', 'Date the parking is required on',
+      'Duration', 'VRM', "Driver's name", 'Phone', "Driver's email"
+    ];
+    const row4301 = [
+      4301,
+      '20/12/2026 08:00:00',
+      '20/12/2026 08:05:00',
+      'sarah.requester@nhs.net',
+      'TAYLOR, Sarah (BARTS HEALTH NHS TRUST)',
+      'Whipps Cross Hospital',
+      'Acorn Ward',
+      '',
+      '22/12/2026',
+      '7 days',
+      'RL24KEY',
+      'Driver One',
+      '07700900111',
+      'driver.typo@gmial.com'
+    ];
+
+    // 1. Upload: parse Excel & persist D/E by Form ID (as handleDatabaseChange does)
+    const uploaded = parsePermitExcel(buildExcelBuffer([header, row4301]));
+    mergeRequesterContactsByFormId(uploaded);
+    memoryStorage.setItem('concessions_permit_db', JSON.stringify(uploaded));
+    assert.deepEqual(loadRequesterContactsMap()['4301'], {
+      requesterEmail: 'sarah.requester@nhs.net',
+      requesterName: 'TAYLOR, Sarah (BARTS HEALTH NHS TRUST)'
+    });
+
+    // Blank upload for same Form ID must NOT overwrite stored values; new ID merges cleanly
+    mergeRequesterContactsByFormId([
+      { formId: '4301', requesterEmail: '', requesterName: undefined },
+      { formId: '4302', requesterEmail: 'other@nhs.net', requesterName: 'LEE, Amy (BARTS)' }
+    ]);
+    assert.deepEqual(loadRequesterContactsMap()['4301'], {
+      requesterEmail: 'sarah.requester@nhs.net',
+      requesterName: 'TAYLOR, Sarah (BARTS HEALTH NHS TRUST)'
+    });
+    assert.deepEqual(loadRequesterContactsMap()['4302'], {
+      requesterEmail: 'other@nhs.net',
+      requesterName: 'LEE, Amy (BARTS)'
+    });
+
+    // Row values take precedence over stored key when present
+    assert.deepEqual(
+      resolveRequesterContactForRecord({
+        formId: '4301',
+        requesterEmail: 'override@nhs.net',
+        requesterName: undefined
+      }),
+      {
+        requesterEmail: 'override@nhs.net',
+        requesterName: 'TAYLOR, Sarah (BARTS HEALTH NHS TRUST)'
+      }
+    );
+
+    const expected = getWrongEmailReportContent({
+      vrm: 'RL24KEY',
+      requesterName: 'TAYLOR, Sarah (BARTS HEALTH NHS TRUST)',
+      driverName: 'Driver One',
+      driverEmail: 'driver.typo@gmial.com',
+      validFrom: '2026-12-22'
+    });
+    const expectedMailto = buildOutlookComposeUrl('sarah.requester@nhs.net', expected.subject, expected.plainText, 'app');
+
+    // 2. Export: preserve requester fields onto Supabase-fetched row without D/E
+    const fetchedWithoutDE: CsvPermitRecord = {
+      id: '4301',
+      formId: '4301',
+      hospital: 'Whipps Cross Hospital',
+      ward: 'Acorn Ward',
+      dateRequired: '22/12/2026',
+      validFrom: '2026-12-22',
+      validTo: '2026-12-28',
+      submissionDate: '2026-12-20T08:05:00.000Z',
+      createdAt: '2026-12-20T08:05:00.000Z',
+      vrm: 'RL24KEY',
+      driverName: 'Driver One',
+      email: 'driver.typo@gmial.com',
+      voucherCode: 'VCH_4301',
+      status: 'SENT',
+      isDispatched: true
+    };
+    const exportedRows = preserveRequesterFieldsFromLocal([fetchedWithoutDE], uploaded);
+    assert.equal(exportedRows[0].requesterEmail, 'sarah.requester@nhs.net');
+    assert.equal(exportedRows[0].requesterName, 'TAYLOR, Sarah (BARTS HEALTH NHS TRUST)');
+
+    // 3. Reload with permit cache cleared, keeping concessions_requester_contacts
+    memoryStorage.removeItem('concessions_permit_db');
+    assert.equal(memoryStorage.getItem('concessions_permit_db'), null);
+    assert.ok(memoryStorage.getItem(REQUESTER_CONTACTS_STORAGE_KEY));
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    try {
+      await act(async () => {
+        root.render(
+          React.createElement(DispatchCentre, {
+            database: [fetchedWithoutDE],
+            vouchersDatabase: [{ code: 'VCH_4301', validFrom: '2026-12-22', validTo: '2026-12-28', status: 'used', isUsed: true }] as any,
+            dispatchedKeys: ['4301'],
+            unsentKeys: [],
+            dateRangeFilter: 'all',
+            processingDate: '2026-12-22',
+            onSelectRecord: () => {},
+            onSendRecord: () => {},
+            onResendRecord: () => true,
+            onUnsendRecord: () => {},
+            onSaveRecord: () => {}
+          })
+        );
+      });
+
+      const chevron = container.querySelector('tbody tr[data-row-id="4301"] button[data-action-dropdown-trigger]') as HTMLButtonElement | null;
+      assert.ok(chevron, 'Sent row #4301 must expose chevron dropdown trigger');
+      await act(async () => {
+        chevron.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+      });
+      const menu = document.body.querySelector('[role="menu"]') as HTMLElement | null;
+      assert.ok(menu);
+      const reportBtn = Array.from(menu.querySelectorAll('button[role="menuitem"]')).find(
+        b => b.textContent?.includes('Report wrong email')
+      ) as HTMLButtonElement | undefined;
+      assert.ok(reportBtn, 'Report wrong email item must render');
+      assert.equal(reportBtn.disabled, false, 'Report wrong email must stay enabled via concessions_requester_contacts');
+
+      await act(async () => {
+        reportBtn.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+      });
+      assert.equal(capturedUrls.length, 1);
+      assert.equal(capturedUrls[0], expectedMailto, 'Reloaded button must open the exact same email');
+    } finally {
+      document.createElement = origCreateElement;
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+});

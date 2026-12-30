@@ -98,6 +98,12 @@ import {
   getStockLevel,
   excludeRecordOwnCodes
 } from "../utils/voucherValidation";
+import {
+  getWrongEmailReportEligibility,
+  getWrongEmailReportContent,
+  buildOutlookComposeUrl,
+  resolveRequesterContactForRecord
+} from "../utils/emailTemplateUtils";
 
 export { isVoucherForPermitDateRange, getSelectableActiveDateCodes };
 
@@ -2468,6 +2474,40 @@ function DispatchCentreComponent({
     setTimeout(() => setAssignmentError(null), 6000);
   };
 
+  const handleReportWrongEmail = useCallback((record: CsvPermitRecord, permitFromISO?: string) => {
+    const resolvedRequester = resolveRequesterContactForRecord(record);
+    const eligibility = getWrongEmailReportEligibility({
+      ...record,
+      requesterEmail: resolvedRequester.requesterEmail
+    });
+    if (!eligibility.allowed) return;
+    const { subject, plainText } = getWrongEmailReportContent({
+      vrm: record.vrm,
+      requesterName: resolvedRequester.requesterName,
+      driverName: record.driverName,
+      driverEmail: eligibility.driverEmail,
+      validFrom: permitFromISO || record.validFrom || record.dateRequired || ""
+    });
+    const savedClient = safeLocalStorage.getItem("outlook_permit_client_type") as "app" | "web" | "live" | null;
+    const clientType = savedClient === "web" || savedClient === "live" ? savedClient : "app";
+    const url = buildOutlookComposeUrl(eligibility.requesterEmail, subject, plainText, clientType);
+    try {
+      if (url.startsWith("mailto:")) {
+        const link = document.createElement("a");
+        link.href = url;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+      } else {
+        window.open(url, "_blank", "noopener,noreferrer");
+      }
+    } catch (err) {
+      console.warn("Could not open Outlook link for wrong email report:", err);
+    }
+  }, []);
+
   const handleCancelNoEmail = useCallback(async (record: CsvPermitRecord) => {
     if (!record) return;
     const key = String(record.formId ?? record.id ?? record.vrm);
@@ -3648,11 +3688,22 @@ function DispatchCentreComponent({
                             !showUnsendReplacementSent &&
                             !hasManualNoEmailResolved
                           );
-                          const canOpenActionDropdown = Boolean(
+                          const canShowReportWrongEmail = Boolean(!isBlocked && !isCancelledRow);
+                          const resolvedRequester = canShowReportWrongEmail
+                            ? resolveRequesterContactForRecord(record)
+                            : null;
+                          const wrongEmailEligibility = canShowReportWrongEmail
+                            ? getWrongEmailReportEligibility({
+                                ...record,
+                                requesterEmail: resolvedRequester?.requesterEmail
+                              })
+                            : null;
+                          const canShowFallbackAction = Boolean(
                             !showUnsendReplacementSent &&
                             !hasManualNoEmailResolved &&
                             (showSendReplacementAction || canOpenCancelledNoEmailOption)
                           );
+                          const canOpenActionDropdown = Boolean(canShowFallbackAction || canShowReportWrongEmail);
                           const isDropdownOpen = canOpenActionDropdown && openActionDropdownKey === rowKey;
                           const fallbackActionLabel = isDispatched ? "Unsend" : "Send cancellation";
 
@@ -3794,33 +3845,35 @@ function DispatchCentreComponent({
                                   ref={actionDropdownRef}
                                   role="menu"
                                   aria-label="Fallback permit actions"
-                                  className="fixed z-[99999] min-w-[155px] bg-white dark:bg-[#071b30] border border-slate-200 dark:border-[#1e436c] rounded-md shadow-xl py-1 text-left"
+                                  className="fixed z-[99999] min-w-[190px] bg-white dark:bg-[#071b30] border border-slate-200 dark:border-[#1e436c] rounded-md shadow-xl py-1 text-left"
                                   style={{
                                     top: `${actionDropdownAnchorRect.bottom + 4}px`,
                                     right: `${Math.max(12, window.innerWidth - actionDropdownAnchorRect.right)}px`
                                   }}
                                   onClick={(e) => e.stopPropagation()}
                                 >
-                                  <button
-                                    type="button"
-                                    role="menuitem"
-                                    disabled={isActionBusy || showSendOrderBlockedAction}
-                                    title={showSendOrderBlockedAction ? sendOrderBlockedTooltip : undefined}
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      setOpenActionDropdownKey(null);
-                                      setActionDropdownAnchorRect(null);
-                                      handleAction(record, isDispatched, replacementPending, isCancelled);
-                                    }}
-                                    className={`w-full flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-medium transition-colors ${
-                                      showSendOrderBlockedAction
-                                        ? "text-slate-400 dark:text-slate-500 cursor-not-allowed opacity-60"
-                                        : "text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#0d2847] cursor-pointer"
-                                    }`}
-                                  >
-                                    <Mail className="w-3 h-3 text-slate-500 dark:text-slate-400" />
-                                    <span>{fallbackActionLabel}</span>
-                                  </button>
+                                  {canShowFallbackAction && (
+                                    <button
+                                      type="button"
+                                      role="menuitem"
+                                      disabled={isActionBusy || showSendOrderBlockedAction}
+                                      title={showSendOrderBlockedAction ? sendOrderBlockedTooltip : undefined}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setOpenActionDropdownKey(null);
+                                        setActionDropdownAnchorRect(null);
+                                        handleAction(record, isDispatched, replacementPending, isCancelled);
+                                      }}
+                                      className={`w-full flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-medium transition-colors ${
+                                        showSendOrderBlockedAction
+                                          ? "text-slate-400 dark:text-slate-500 cursor-not-allowed opacity-60"
+                                          : "text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#0d2847] cursor-pointer"
+                                      }`}
+                                    >
+                                      <Mail className="w-3 h-3 text-slate-500 dark:text-slate-400" />
+                                      <span>{fallbackActionLabel}</span>
+                                    </button>
+                                  )}
                                   {canOpenCancelledNoEmailOption && (
                                     <button
                                       type="button"
@@ -3836,6 +3889,36 @@ function DispatchCentreComponent({
                                     >
                                       <XSquare className="w-3 h-3 text-slate-500 dark:text-slate-400" />
                                       <span>Cancel – no email</span>
+                                    </button>
+                                  )}
+                                  {canShowReportWrongEmail && wrongEmailEligibility && (
+                                    <button
+                                      type="button"
+                                      role="menuitem"
+                                      disabled={!wrongEmailEligibility.allowed}
+                                      title={wrongEmailEligibility.allowed ? `Email ${wrongEmailEligibility.requesterEmail}` : wrongEmailEligibility.reason}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        if (!wrongEmailEligibility.allowed) return;
+                                        setOpenActionDropdownKey(null);
+                                        setActionDropdownAnchorRect(null);
+                                        handleReportWrongEmail(record, permitFromISO);
+                                      }}
+                                      className={`w-full flex items-start gap-1.5 px-3 py-1.5 text-[11px] font-medium transition-colors text-left ${
+                                        wrongEmailEligibility.allowed
+                                          ? "text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#0d2847] cursor-pointer"
+                                          : "text-slate-400 dark:text-slate-500 cursor-not-allowed opacity-70"
+                                      }`}
+                                    >
+                                      <Mail className="w-3 h-3 mt-0.5 shrink-0 text-slate-500 dark:text-slate-400" />
+                                      <span className="flex flex-col leading-tight">
+                                        <span>Report wrong email</span>
+                                        {!wrongEmailEligibility.allowed && wrongEmailEligibility.reason && (
+                                          <span className="text-[9px] font-normal text-slate-400 dark:text-slate-500 mt-0.5">
+                                            {wrongEmailEligibility.reason}
+                                          </span>
+                                        )}
+                                      </span>
                                     </button>
                                   )}
                                 </div>,

@@ -13,6 +13,7 @@ import {
   MAX_DAYS_AHEAD,
   type BackdateCheckOptions
 } from "./csvParser";
+import { safeLocalStorage } from "./safeLocalStorage";
 
 export type CancellationReason = 'future' | 'expired' | 'duplicate';
 
@@ -696,4 +697,221 @@ Barts Health NHS Trust
   }
 
   return { subject, plainText, htmlText };
+}
+
+const SIMPLE_EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function titleCaseNamePart(input: string): string {
+  return input
+    .toLowerCase()
+    .replace(/(^|[\s\-'])([a-z])/g, (_match, sep: string, ch: string) => `${sep}${ch.toUpperCase()}`);
+}
+
+/**
+ * Formats requester names like "SURNAME, First (ORG)" as "First Surname".
+ */
+export function formatRequesterDisplayName(rawName?: string | null): string {
+  const withoutParens = String(rawName || "")
+    .replace(/\([^)]*\)/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!withoutParens) return "";
+
+  const commaIdx = withoutParens.indexOf(",");
+  if (commaIdx !== -1) {
+    const surname = withoutParens.slice(0, commaIdx).trim();
+    const given = withoutParens.slice(commaIdx + 1).trim();
+    const combined = [given, surname].filter(Boolean).join(" ").trim();
+    return titleCaseNamePart(combined);
+  }
+
+  return titleCaseNamePart(withoutParens);
+}
+
+export interface WrongEmailReportEligibility {
+  allowed: boolean;
+  reason?: string;
+  requesterEmail: string;
+  driverEmail: string;
+}
+
+export function getWrongEmailReportEligibility(record?: {
+  requesterEmail?: string | null;
+  email?: string | null;
+  driverEmail?: string | null;
+} | null): WrongEmailReportEligibility {
+  const requesterEmail = String(record?.requesterEmail || "").trim();
+  const driverEmail = String(record?.email || record?.driverEmail || "").trim();
+
+  if (!requesterEmail) {
+    return {
+      allowed: false,
+      reason: "No requester email (column D)",
+      requesterEmail,
+      driverEmail
+    };
+  }
+  if (!SIMPLE_EMAIL_REGEX.test(requesterEmail)) {
+    return {
+      allowed: false,
+      reason: "Invalid requester email (column D)",
+      requesterEmail,
+      driverEmail
+    };
+  }
+  if (driverEmail && requesterEmail.toLowerCase() === driverEmail.toLowerCase()) {
+    return {
+      allowed: false,
+      reason: "Same as driver email (column N)",
+      requesterEmail,
+      driverEmail
+    };
+  }
+  return {
+    allowed: true,
+    requesterEmail,
+    driverEmail
+  };
+}
+
+export interface WrongEmailReportParams {
+  vrm?: string;
+  requesterName?: string;
+  driverName?: string;
+  driverEmail?: string;
+  validFrom?: string;
+}
+
+export function getWrongEmailReportContent(params: WrongEmailReportParams): {
+  subject: string;
+  plainText: string;
+} {
+  const vrm = String(params.vrm || "").trim().toUpperCase();
+  const requesterName = formatRequesterDisplayName(params.requesterName) || "Colleague";
+  const driverName = String(params.driverName || "").trim() || "the driver";
+  const driverEmail = String(params.driverEmail || "").trim();
+  const validFromISO = params.validFrom
+    ? (normalizePermitDateUKFirstToISO(params.validFrom) || parseDateToISO(params.validFrom) || "")
+    : "";
+  const validFromDisplay = formatDate(validFromISO || params.validFrom || "");
+
+  const subject = `Incorrect driver email \u2013 parking concession ${vrm}`;
+  const plainText = `Dear ${requesterName},
+
+You requested a parking concession for ${driverName}, vehicle ${vrm}, starting ${validFromDisplay}.
+
+Our email to ${driverEmail} could not be delivered, so the driver has not received the concession.
+
+Please check the email address with the driver, then submit a new request with the corrected driver email address, and we will send a replacement QR code.
+
+Kind regards,
+Car Parking Services Team
+Barts Health NHS Trust`;
+
+  return { subject, plainText };
+}
+
+export function buildOutlookComposeUrl(
+  to: string,
+  subject: string,
+  plainTextBody: string,
+  clientType: "app" | "web" | "live" = "app"
+): string {
+  const formattedBody = plainTextBody.replace(/\r?\n/g, "\r\n");
+  if (clientType === "web") {
+    return `https://outlook.office.com/mail/deeplink/compose?to=${encodeURIComponent(to)}&subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(formattedBody)}`;
+  }
+  if (clientType === "live") {
+    return `https://outlook.live.com/owa/?path=/mail/action/compose&to=${encodeURIComponent(to)}&subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(formattedBody)}`;
+  }
+  return `mailto:${encodeURIComponent(to)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(formattedBody)}`;
+}
+
+export const REQUESTER_CONTACTS_STORAGE_KEY = "concessions_requester_contacts";
+
+export interface StoredRequesterContact {
+  requesterEmail?: string;
+  requesterName?: string;
+}
+
+function normalizeRequesterFormId(raw?: string | number | null): string {
+  if (raw === undefined || raw === null) return "";
+  return String(raw).replace(/^#/, "").trim();
+}
+
+export function loadRequesterContactsMap(): Record<string, StoredRequesterContact> {
+  try {
+    const raw = safeLocalStorage.getItem(REQUESTER_CONTACTS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function mergeRequesterContactsByFormId(
+  records: Array<{
+    formId?: string | number | null;
+    id?: string | number | null;
+    requesterEmail?: string | null;
+    requesterName?: string | null;
+  }>
+): Record<string, StoredRequesterContact> {
+  const existing = loadRequesterContactsMap();
+  const next: Record<string, StoredRequesterContact> = { ...existing };
+  let changed = false;
+
+  for (const rec of records || []) {
+    const formId = normalizeRequesterFormId(rec?.formId ?? rec?.id);
+    if (!formId) continue;
+    const email = String(rec?.requesterEmail || "").trim();
+    const name = String(rec?.requesterName || "").trim();
+    if (!email && !name) continue;
+
+    const prev = next[formId] || {};
+    const mergedEmail = email || prev.requesterEmail || undefined;
+    const mergedName = name || prev.requesterName || undefined;
+    if (mergedEmail !== prev.requesterEmail || mergedName !== prev.requesterName) {
+      next[formId] = {
+        ...(mergedEmail ? { requesterEmail: mergedEmail } : {}),
+        ...(mergedName ? { requesterName: mergedName } : {})
+      };
+      changed = true;
+    }
+  }
+
+  if (changed) {
+    try {
+      safeLocalStorage.setItem(REQUESTER_CONTACTS_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // ignore storage errors
+    }
+  }
+  return next;
+}
+
+export function resolveRequesterContactForRecord(
+  record?: {
+    formId?: string | number | null;
+    id?: string | number | null;
+    requesterEmail?: string | null;
+    requesterName?: string | null;
+  } | null,
+  contactsMap?: Record<string, StoredRequesterContact> | null
+): StoredRequesterContact {
+  const rowEmail = String(record?.requesterEmail || "").trim();
+  const rowName = String(record?.requesterName || "").trim();
+  if (rowEmail && rowName) {
+    return { requesterEmail: rowEmail, requesterName: rowName };
+  }
+  const map = contactsMap ?? loadRequesterContactsMap();
+  const formId = normalizeRequesterFormId(record?.formId ?? record?.id);
+  const stored = formId ? map[formId] : undefined;
+  const requesterEmail = rowEmail || String(stored?.requesterEmail || "").trim() || undefined;
+  const requesterName = rowName || String(stored?.requesterName || "").trim() || undefined;
+  return {
+    ...(requesterEmail ? { requesterEmail } : {}),
+    ...(requesterName ? { requesterName } : {})
+  };
 }

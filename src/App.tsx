@@ -36,6 +36,7 @@ import { CsvPermitRecord, parsePermitCsv, parseDateToISO, addDays, formatPhoneNu
 // ⭐ FIX: Import canonical voucher validation helper
 import { isVoucherForPermitDateRange, validateManualVoucherChange, getVoucherValidFromISO, getVoucherValidToISO, normalizeDateToISO, addDaysISO } from "./utils/voucherValidation";
 import { reconcileVoucherUpload } from "./utils/voucherReconcile";
+import { mergeRequesterContactsByFormId } from "./utils/emailTemplateUtils";
 import { CsvDatabasePanel, type CsvDatabasePanelHandle } from "./components/CsvDatabasePanel";
 import { BlocklistPanel } from "./components/BlocklistPanel";
 import { EditRecordModal } from "./components/EditRecordModal";
@@ -663,8 +664,34 @@ const mergePreservingExistingPermitFields = (
   if (existing.email !== undefined && existing.driverEmail === undefined) merged.driverEmail = existing.email;
   if (existing.dateRequired !== undefined && existing.validFrom === undefined) merged.validFrom = existing.dateRequired;
   if (existing.dateExpiry !== undefined && existing.validTo === undefined) merged.validTo = existing.dateExpiry;
+  // Fill missing requester fields from fresh Excel re-upload when existing record didn't have them
+  if (!existing.requesterEmail && item.requesterEmail) merged.requesterEmail = item.requesterEmail;
+  if (!existing.requesterName && item.requesterName) merged.requesterName = item.requesterName;
   return merged;
 };
+
+export function preserveRequesterFieldsFromLocal(
+  fetchedPermits: CsvPermitRecord[],
+  localPermits: CsvPermitRecord[]
+): CsvPermitRecord[] {
+  const localByKey = new Map<string, CsvPermitRecord>();
+  for (const rec of localPermits || []) {
+    const key = getNormalizedPermitKey(rec);
+    if (key) localByKey.set(key, rec);
+  }
+  return fetchedPermits.map((dbRec) => {
+    const key = getNormalizedPermitKey(dbRec);
+    const localMatch = key ? localByKey.get(key) : undefined;
+    const preservedRequesterEmail = localMatch?.requesterEmail || dbRec.requesterEmail;
+    const preservedRequesterName = localMatch?.requesterName || dbRec.requesterName;
+    if (!preservedRequesterEmail && !preservedRequesterName) return dbRec;
+    return {
+      ...dbRec,
+      ...(preservedRequesterEmail ? { requesterEmail: preservedRequesterEmail } : {}),
+      ...(preservedRequesterName ? { requesterName: preservedRequesterName } : {})
+    };
+  });
+}
 
 export const reconcileImportedPermits = (
   existingDb: CsvPermitRecord[],
@@ -736,6 +763,8 @@ export const reconcileImportedPermits = (
       mergedByKey.set(key, {
         ...existing,
         ...item,
+        ...(existing.requesterEmail && !item.requesterEmail ? { requesterEmail: existing.requesterEmail } : {}),
+        ...(existing.requesterName && !item.requesterName ? { requesterName: existing.requesterName } : {}),
         voucherCode: preservedVoucher || item.voucherCode,
         originalVoucherCode
       });
@@ -2774,6 +2803,8 @@ export default function App() {
               const preservedEditedFields = (localMatch?.editedFields?.length || dbRec.editedFields?.length)
                 ? Array.from(new Set([...(dbRec.editedFields || []), ...(localMatch?.editedFields || [])]))
                 : undefined;
+              const preservedRequesterEmail = localMatch?.requesterEmail || dbRec.requesterEmail;
+              const preservedRequesterName = localMatch?.requesterName || dbRec.requesterName;
               const localRepClean = cleanVoucherCodeValue(String(localMatch?.replacementCode || "")).toUpperCase();
               const dbVoucherClean = cleanVoucherCodeValue(String(dbRec.voucherCode || "")).toUpperCase();
               const dbRepClean = cleanVoucherCodeValue(String(dbRec.replacementCode || "")).toUpperCase();
@@ -2805,6 +2836,8 @@ export default function App() {
                   dispatchedAt: preservedDispatchedAt,
                   ...(preservedManualEditedAt ? { manualEditedAt: preservedManualEditedAt } : {}),
                   ...(preservedEditedFields ? { editedFields: preservedEditedFields } : {}),
+                  ...(preservedRequesterEmail ? { requesterEmail: preservedRequesterEmail } : {}),
+                  ...(preservedRequesterName ? { requesterName: preservedRequesterName } : {}),
                   isResend: true,
                   emailType: "RESEND_CONCESSION",
                   emailTemplate: "replacement"
@@ -2816,7 +2849,9 @@ export default function App() {
                   ...(resolvedNoEmailResolvedAt ? { noEmailResolvedAt: resolvedNoEmailResolvedAt } : { noEmailResolvedAt: undefined }),
                   ...(preservedDispatchedAt ? { dispatchedAt: preservedDispatchedAt } : {}),
                   ...(preservedManualEditedAt ? { manualEditedAt: preservedManualEditedAt } : {}),
-                  ...(preservedEditedFields ? { editedFields: preservedEditedFields } : {})
+                  ...(preservedEditedFields ? { editedFields: preservedEditedFields } : {}),
+                  ...(preservedRequesterEmail ? { requesterEmail: preservedRequesterEmail } : {}),
+                  ...(preservedRequesterName ? { requesterName: preservedRequesterName } : {})
                 });
               }
             }
@@ -3160,7 +3195,8 @@ export default function App() {
       try {
         const allPermits = await fetchPermitsFromSupabase({ daysLimit: null });
         if (allPermits && allPermits.length > 0) {
-          const reconciled = autoCancelDuplicates(allPermits, {
+          const withRequesterFields = preserveRequesterFieldsFromLocal(allPermits, databaseRef.current || []);
+          const reconciled = autoCancelDuplicates(withRequesterFields, {
             dispatchedKeys: dispatchedKeysRef.current,
             unsentKeys: unsentKeysRef.current,
             dispatchHistoryLoaded: dispatchHistoryLoadedRef.current
@@ -4291,6 +4327,7 @@ export default function App() {
     clearDuplicateCheckCache();
 
     const incoming = Array.isArray(incomingDb) ? incomingDb : [];
+    mergeRequesterContactsByFormId(incoming);
     const reconciled = reconcileImportedPermits(databaseRef.current || [], incoming, options);
 
     // ⭐ CRITICAL: run duplicate cancellation across the FULL reconciled database, not just
