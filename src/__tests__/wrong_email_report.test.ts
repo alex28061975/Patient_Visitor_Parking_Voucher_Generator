@@ -461,9 +461,9 @@ describe('Report wrong email feature', () => {
       });
       assert.equal(document.body.querySelector('[role="menu"]'), null);
 
-      // 5. Pending row with valid D != N: Report wrong email hidden, ⋮ shown for Check vehicle registration, row click selects record
+      // 5. Pending row with valid D != N: Report wrong email hidden, ⋮ shown for Report wrong VRM, row click selects record
       const moreBtn4105 = getMoreBtn('4105');
-      assert.ok(moreBtn4105, 'Pending row must show ⋮ for Check vehicle registration');
+      assert.ok(moreBtn4105, 'Pending row must show ⋮ for Report wrong VRM');
       assert.equal(getActionButtons('4105').length, 4, 'Pending row must render [Edit, Send, More, Eye]');
       assert.ok(getActionButtons('4105')[1].className.includes('rounded-md'), 'Send must be a normal rounded button');
       await act(async () => {
@@ -472,7 +472,7 @@ describe('Report wrong email feature', () => {
       const menu4105 = document.body.querySelector('[role="menu"]') as HTMLElement | null;
       assert.ok(menu4105);
       assert.equal(menu4105.textContent?.includes('Report wrong email'), false, 'Pending row must NOT show Report wrong email');
-      assert.equal(menu4105.textContent?.includes('Check vehicle registration'), true, 'Pending row must show Check vehicle registration');
+      assert.equal(menu4105.textContent?.includes('Report wrong VRM'), true, 'Pending row must show Report wrong VRM');
       await act(async () => {
         moreBtn4105.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
       });
@@ -481,9 +481,9 @@ describe('Report wrong email feature', () => {
       });
       assert.ok(selectedIds.includes('4105'), 'Clicking row must still select Pending record');
 
-      // 6. Unsent row with valid D != N: Report wrong email hidden, ⋮ shown for Check vehicle registration, row click selects record
+      // 6. Unsent row with valid D != N: Report wrong email hidden, ⋮ shown for Report wrong VRM, row click selects record
       const moreBtn4106 = getMoreBtn('4106');
-      assert.ok(moreBtn4106, 'Unsent row must show ⋮ for Check vehicle registration');
+      assert.ok(moreBtn4106, 'Unsent row must show ⋮ for Report wrong VRM');
       assert.equal(getActionButtons('4106').length, 4, 'Unsent row must render [Edit, Send, More, Eye]');
       await act(async () => {
         moreBtn4106.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
@@ -491,7 +491,7 @@ describe('Report wrong email feature', () => {
       const menu4106 = document.body.querySelector('[role="menu"]') as HTMLElement | null;
       assert.ok(menu4106);
       assert.equal(menu4106.textContent?.includes('Report wrong email'), false, 'Unsent row must NOT show Report wrong email');
-      assert.equal(menu4106.textContent?.includes('Check vehicle registration'), true, 'Unsent row must show Check vehicle registration');
+      assert.equal(menu4106.textContent?.includes('Report wrong VRM'), true, 'Unsent row must show Report wrong VRM');
       await act(async () => {
         moreBtn4106.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
       });
@@ -747,7 +747,7 @@ describe('Report wrong email feature', () => {
     }
   });
 
-  it('Check vehicle registration: shows on Pending and Sent, sends to driver email only, disables when missing/invalid, hidden on cancelled/blocked/replaced', async () => {
+  it('Report wrong VRM: shows on Pending and Sent, sends to driver email only, disables when missing/invalid, hidden on cancelled/blocked/replaced', async () => {
     // Unit checks for eligibility and wording
     assert.equal(getCheckVrmEligibility({ email: '', driverEmail: '' }).allowed, false);
     assert.equal(getCheckVrmEligibility({ email: '' }).reason, 'No driver email (column N)');
@@ -966,14 +966,14 @@ describe('Report wrong email feature', () => {
 
       // 1. Pending row #5101: shows ⋮ even with nothing else in the menu; opens exact mailto to driver's email only
       const more5101 = getMoreBtn('5101');
-      assert.ok(more5101, 'Pending row must show ⋮ for Check vehicle registration');
+      assert.ok(more5101, 'Pending row must show ⋮ for Report wrong VRM');
       await act(async () => {
         more5101.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
       });
       const menu5101 = document.body.querySelector('[role="menu"]') as HTMLElement;
       const items5101 = Array.from(menu5101.querySelectorAll('button[role="menuitem"]')) as HTMLButtonElement[];
-      assert.equal(items5101.length, 1, 'Pending row menu must contain only Check vehicle registration');
-      assert.ok(items5101[0].textContent?.includes('Check vehicle registration'));
+      assert.equal(items5101.length, 1, 'Pending row menu must contain only Report wrong VRM');
+      assert.ok(items5101[0].textContent?.includes('Report wrong VRM'));
       assert.equal(items5101[0].disabled, false);
 
       await act(async () => {
@@ -1018,7 +1018,7 @@ describe('Report wrong email feature', () => {
       assert.equal(item5103.disabled, true);
       assert.ok(item5103.textContent?.includes('Invalid driver email (column N)'));
 
-      // 4. Sent row #5104: shows BOTH Report wrong email and Check vehicle registration
+      // 4. Sent row #5104: shows BOTH Report wrong email and Report wrong VRM
       const more5104 = getMoreBtn('5104');
       assert.ok(more5104);
       await act(async () => {
@@ -1026,7 +1026,7 @@ describe('Report wrong email feature', () => {
       });
       const menu5104 = document.body.querySelector('[role="menu"]') as HTMLElement;
       assert.ok(menu5104.textContent?.includes('Report wrong email'));
-      assert.ok(menu5104.textContent?.includes('Check vehicle registration'));
+      assert.ok(menu5104.textContent?.includes('Report wrong VRM'));
 
       // 5. Cancelled row #5105: hidden
       const more5105 = getMoreBtn('5105');
@@ -1035,13 +1035,13 @@ describe('Report wrong email feature', () => {
         more5105.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
       });
       const menu5105 = document.body.querySelector('[role="menu"]') as HTMLElement;
-      assert.equal(menu5105.textContent?.includes('Check vehicle registration'), false, 'Cancelled row must hide Check vehicle registration');
+      assert.equal(menu5105.textContent?.includes('Report wrong VRM'), false, 'Cancelled row must hide Report wrong VRM');
 
       // 6. Blocked row #5106: hidden (no ⋮ button)
-      assert.equal(getMoreBtn('5106'), null, 'Blocked row must hide Check vehicle registration');
+      assert.equal(getMoreBtn('5106'), null, 'Blocked row must hide Report wrong VRM');
 
       // 7. Replaced row #5107: hidden (no ⋮ button)
-      assert.equal(getMoreBtn('5107'), null, 'Replaced row must hide Check vehicle registration');
+      assert.equal(getMoreBtn('5107'), null, 'Replaced row must hide Report wrong VRM');
     } finally {
       document.createElement = origCreateElement;
       await act(async () => root.unmount());

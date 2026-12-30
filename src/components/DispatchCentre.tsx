@@ -3939,7 +3939,7 @@ function DispatchCentreComponent({
                                         setActionDropdownAnchorRect(null);
                                         handleReportWrongEmail(record, permitFromISO);
                                       }}
-                                      className={`w-full flex items-start gap-1.5 px-3 py-1.5 text-[11px] font-medium transition-colors text-left ${
+                                      className={`w-full flex items-start gap-1.5 px-3 py-1.5 text-[10px] font-medium transition-colors text-left ${
                                         wrongEmailEligibility.allowed
                                           ? "border-l-2 border-amber-500 text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-500/15 cursor-pointer"
                                           : "text-slate-400 dark:text-slate-500 cursor-not-allowed opacity-70"
@@ -3975,7 +3975,7 @@ function DispatchCentreComponent({
                                         setActionDropdownAnchorRect(null);
                                         handleCheckVehicleRegistration(record, permitFromISO);
                                       }}
-                                      className={`w-full flex items-start gap-1.5 px-3 py-1.5 text-[11px] font-medium transition-colors text-left ${
+                                      className={`w-full flex items-start gap-1.5 px-3 py-1.5 text-[10px] font-medium transition-colors text-left ${
                                         checkVrmEligibility.allowed
                                           ? "text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#0d2847] cursor-pointer"
                                           : "text-slate-400 dark:text-slate-500 cursor-not-allowed opacity-70"
@@ -3983,7 +3983,7 @@ function DispatchCentreComponent({
                                     >
                                       <Mail className="w-3 h-3 mt-0.5 shrink-0 text-slate-500 dark:text-slate-400" />
                                       <span className="flex flex-col leading-tight">
-                                        <span>Check vehicle registration</span>
+                                        <span>Report wrong VRM</span>
                                         {!checkVrmEligibility.allowed && checkVrmEligibility.reason && (
                                           <span className="text-[9px] font-normal text-slate-400 dark:text-slate-500 mt-0.5">
                                             {checkVrmEligibility.reason}
