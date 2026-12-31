@@ -134,7 +134,12 @@ describe('Stock runway chip & calculation', () => {
     assert.ok(stockChip.textContent?.includes('Stock'));
     assert.ok(stockChip.textContent?.includes('--'));
     assert.ok(stockChip.previousElementSibling?.textContent?.includes('Avg/day'));
-    assert.ok(stockChip.nextElementSibling?.textContent?.includes('No permit selected') || stockChip.nextElementSibling?.textContent?.includes('For #'));
+    assert.ok(stockChip.nextElementSibling?.textContent?.includes('Cover to'));
+    assert.ok(
+      stockChip.nextElementSibling?.nextElementSibling?.textContent?.includes('Selected') &&
+      (stockChip.nextElementSibling?.nextElementSibling?.textContent?.includes('No permit selected') ||
+        stockChip.nextElementSibling?.nextElementSibling?.textContent?.includes('#'))
+    );
   });
 
   it('computes hand-counted runway, applies threshold colours, and stays unchanged when table filters change', { skip: !jsdomAvailable }, async () => {
@@ -227,9 +232,13 @@ describe('Stock runway chip & calculation', () => {
     );
     assert.ok(chip.innerHTML.includes('text-amber-600'), '10 days should use amber colour');
 
-    // Verify immediate order: Avg/day -> Stock -> For #...
+    // Verify immediate order: Avg/day -> Stock -> Cover to -> Selected
     assert.ok(chip.previousElementSibling?.textContent?.includes('Avg/day'));
-    assert.ok(chip.nextElementSibling?.textContent?.includes('For #'));
+    assert.ok(chip.nextElementSibling?.textContent?.includes('Cover to'));
+    assert.ok(
+      chip.nextElementSibling?.nextElementSibling?.textContent?.includes('Selected') &&
+      chip.nextElementSibling?.nextElementSibling?.textContent?.includes('#')
+    );
 
     // Change search/table filter and confirm Stock runway does not change
     const searchInput = container.querySelector('input[placeholder*="Search driver"]') as HTMLInputElement;

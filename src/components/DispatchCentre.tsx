@@ -30,7 +30,9 @@ import {
   User,
   TrendingUp,
   Hourglass,
-  MoreVertical
+  MoreVertical,
+  ShieldCheck,
+  Car
 } from "lucide-react";
 import { 
   CsvPermitRecord, 
@@ -2741,8 +2743,8 @@ function DispatchCentreComponent({
   return (
     <section className="w-full bg-white dark:bg-[#030C1B] border border-slate-200 dark:border-[#0D223C] rounded-2xl p-4 md:p-6 shadow-2xl text-slate-700 dark:text-slate-200 transition-colors">
       <div className="flex flex-col gap-3 pb-4 border-b border-slate-200 dark:border-[#0D223C]">
-        <div className="flex flex-wrap xl:flex-nowrap items-center justify-between gap-3 w-full pb-0.5">
-          <div className="flex items-center gap-3 shrink-0">
+        <div className="flex flex-wrap xl:flex-nowrap items-center gap-3 w-full pb-0.5">
+          <div className="flex items-center gap-3 shrink-0 mr-2">
             <div className="w-8 h-8 rounded-full bg-[#1877F2] flex items-center justify-center shadow-md shadow-blue-500/20 text-white shrink-0">
               <Navigation className="w-4 h-4 fill-white text-white" />
             </div>
@@ -2751,7 +2753,7 @@ function DispatchCentreComponent({
             </h2>
           </div>
 
-          <div className="flex items-center justify-center gap-2 flex-nowrap xl:flex-1 xl:min-w-0">
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={onBrowseConcessions}
@@ -2778,36 +2780,120 @@ function DispatchCentreComponent({
             </button>
           </div>
 
-          <div className="flex flex-wrap items-center justify-end gap-2.5 ml-auto xl:ml-0 whitespace-nowrap shrink-0">
+          <div className="flex flex-wrap xl:flex-nowrap items-stretch gap-2 flex-1 min-w-0">
             <span
               role="button"
               tabIndex={0}
               onClick={handleCycleAvgPeriod}
               onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); handleCycleAvgPeriod(); } }}
               title={`Average codes used per day over the last ${avgPeriodDays} days. Cancelled permits excluded. Click to change period.`}
-              className={`${HEADER_BOX} hover:border-[#1A73E8] dark:hover:border-[#1A73E8] hover:ring-2 hover:ring-[#1A73E8]/20 active:translate-y-[1px] transition cursor-pointer shrink-0 select-none`}
+              className="flex-1 min-w-[116px] flex items-center gap-2 px-2.5 py-1.5 rounded-xl border border-blue-200/80 dark:border-blue-500/30 bg-gradient-to-br from-blue-50/95 via-white to-blue-50/60 dark:from-blue-950/55 dark:via-[#07152b] dark:to-blue-950/30 shadow-sm shadow-blue-500/10 dark:shadow-blue-950/40 hover:border-blue-400 dark:hover:border-blue-400 hover:ring-2 hover:ring-blue-500/20 active:translate-y-[1px] transition cursor-pointer select-none"
             >
-              <TrendingUp size={14} className="text-[#1A73E8] shrink-0" />
-              <span>Avg/day</span>
-              <span className="text-emerald-600 dark:text-emerald-400">
-                {avgCodesPerDay.toFixed(1)}
+              <span className="w-6 h-6 rounded-md bg-blue-500 dark:bg-blue-600 text-white flex items-center justify-center shrink-0 shadow-sm shadow-blue-500/25">
+                <TrendingUp size={13} className="shrink-0" />
               </span>
-              <span className="text-[10px] leading-none px-1.5 py-0.5 rounded-full bg-blue-100 text-blue-700 dark:bg-blue-500/20 dark:text-blue-300">
-                {avgPeriodDays}d
+              <span className="flex flex-col min-w-0 leading-tight">
+                <span className="text-[10px] font-medium uppercase tracking-wider text-blue-700/85 dark:text-blue-300/85 whitespace-nowrap">
+                  Avg/day
+                </span>
+                <span className="flex items-center gap-1.5 text-xs font-bold font-mono whitespace-nowrap">
+                  <span className="text-emerald-600 dark:text-emerald-400">
+                    {avgCodesPerDay.toFixed(1)}
+                  </span>
+                  <span className="text-[10px] font-semibold leading-none px-1.5 py-0.5 rounded-md bg-blue-100 text-blue-700 dark:bg-blue-500/25 dark:text-blue-200">
+                    {avgPeriodDays}d
+                  </span>
+                </span>
               </span>
             </span>
 
             <span
-              className={HEADER_BOX}
               title={stockRunway.title}
+              className="flex-1 min-w-[92px] flex items-center gap-2 px-2.5 py-1.5 rounded-xl border border-cyan-200/80 dark:border-cyan-500/30 bg-gradient-to-br from-cyan-50/95 via-white to-cyan-50/60 dark:from-cyan-950/55 dark:via-[#07152b] dark:to-cyan-950/30 shadow-sm shadow-cyan-500/10 dark:shadow-cyan-950/40"
             >
-              <Hourglass size={14} className={`${stockRunway.colorClass} shrink-0`} />
-              <span>Stock</span>
-              <span className={stockRunway.colorClass}>{stockRunway.label}</span>
+              <span className="w-6 h-6 rounded-md bg-cyan-500 dark:bg-cyan-600 text-white flex items-center justify-center shrink-0 shadow-sm shadow-cyan-500/25">
+                <Hourglass size={13} className="shrink-0" />
+              </span>
+              <span className="flex flex-col min-w-0 leading-tight">
+                <span className="text-[10px] font-medium uppercase tracking-wider text-cyan-700/85 dark:text-cyan-300/85 whitespace-nowrap">
+                  Stock
+                </span>
+                <span className={`text-xs font-bold font-mono whitespace-nowrap ${stockRunway.colorClass}`}>
+                  {stockRunway.label}
+                </span>
+              </span>
             </span>
 
-            <span className={HEADER_BOX}>
-              {activeRecord ? `For #${activeRecord.formId || activeRecord.id} · ${activeRecord.vrm || 'No VRM'}` : "No permit selected"}
+            {(() => {
+              const coverText =
+                voucherBatchBadge.coverToText ||
+                (voucherBatchBadge.text.startsWith("Cover to ") ? voucherBatchBadge.text : "Cover to --/-- · 0d");
+              const isNoActiveCodes = voucherBatchBadge.text !== coverText;
+              const coverDays = voucherBatchBadge.coverDaysRemaining ?? voucherBatchBadge.daysDiff ?? 0;
+              const coverDetail = coverText.replace(/^Cover to\s+/, "");
+              const coverIcon = isNoActiveCodes ? "▲" : voucherBatchBadge.icon;
+              const isRedCover = isNoActiveCodes || voucherBatchBadge.type === "red";
+              const isAmberCover = !isRedCover && voucherBatchBadge.type === "amber";
+              const coverTileClass = isRedCover
+                ? "text-red-700 dark:text-red-300 border-red-300/90 dark:border-red-500/40 bg-gradient-to-br from-red-50/95 via-white to-red-50/60 dark:from-red-950/55 dark:via-[#07152b] dark:to-red-950/30 shadow-sm shadow-red-500/10 dark:shadow-red-950/40"
+                : isAmberCover
+                  ? "text-amber-800 dark:text-amber-300 border-amber-300/90 dark:border-amber-500/40 bg-gradient-to-br from-amber-50/95 via-white to-amber-50/60 dark:from-amber-950/55 dark:via-[#07152b] dark:to-amber-950/30 shadow-sm shadow-amber-500/10 dark:shadow-amber-950/40"
+                  : "text-emerald-800 dark:text-emerald-300 border-emerald-200/80 dark:border-emerald-500/30 bg-gradient-to-br from-emerald-50/95 via-white to-emerald-50/60 dark:from-emerald-950/55 dark:via-[#07152b] dark:to-emerald-950/30 shadow-sm shadow-emerald-500/10 dark:shadow-emerald-950/40";
+              const coverIconBoxClass = isRedCover
+                ? "bg-red-500 dark:bg-red-600 shadow-red-500/25"
+                : isAmberCover
+                  ? "bg-amber-500 dark:bg-amber-600 shadow-amber-500/25"
+                  : "bg-emerald-500 dark:bg-emerald-600 shadow-emerald-500/25";
+              const coverLabelClass = isRedCover
+                ? "text-red-700/85 dark:text-red-300/85"
+                : isAmberCover
+                  ? "text-amber-800/85 dark:text-amber-300/85"
+                  : "text-emerald-700/85 dark:text-emerald-300/85";
+              const coverTitle = isNoActiveCodes
+                ? (
+                    voucherBatchBadge.coverToFormatted
+                      ? `No active codes available — furthest voucher validFrom ${voucherBatchBadge.coverToFormatted} (${coverDays} days ahead)`
+                      : `No active codes available — add new batch`
+                  )
+                : `Vouchers are loaded for permits starting up to ${voucherBatchBadge.coverToFormatted || voucherBatchBadge.formattedDate || ""} (${coverDays} days ahead)`;
+
+              return (
+                <span
+                  data-testid="voucher-cover-badge"
+                  title={coverTitle}
+                  className={`flex-1 min-w-[122px] flex items-center gap-2 px-2.5 py-1.5 rounded-xl border ${coverTileClass}`}
+                >
+                  <span className={`w-6 h-6 rounded-md text-white flex items-center justify-center shrink-0 shadow-sm ${coverIconBoxClass}`}>
+                    <ShieldCheck size={13} className="shrink-0" />
+                  </span>
+                  <span className="flex flex-col min-w-0 leading-tight">
+                    <span className={`flex items-center gap-1 text-[10px] font-medium uppercase tracking-wider whitespace-nowrap ${coverLabelClass}`}>
+                      <span className="text-[9px] leading-none select-none">{coverIcon}</span>
+                      <span>Cover to </span>
+                    </span>
+                    <span className="text-xs font-bold font-mono whitespace-nowrap">
+                      {coverDetail}
+                    </span>
+                  </span>
+                </span>
+              );
+            })()}
+
+            <span
+              title={activeRecord ? `Selected permit #${activeRecord.formId || activeRecord.id} · ${activeRecord.vrm || 'No VRM'}` : "No permit selected"}
+              className="flex-1 min-w-[138px] flex items-center gap-2 px-2.5 py-1.5 rounded-xl border border-purple-200/80 dark:border-purple-500/30 bg-gradient-to-br from-purple-50/95 via-white to-purple-50/60 dark:from-purple-950/55 dark:via-[#07152b] dark:to-purple-950/30 shadow-sm shadow-purple-500/10 dark:shadow-purple-950/40"
+            >
+              <span className="w-6 h-6 rounded-md bg-purple-500 dark:bg-purple-600 text-white flex items-center justify-center shrink-0 shadow-sm shadow-purple-500/25">
+                <Car size={13} className="shrink-0" />
+              </span>
+              <span className="flex flex-col min-w-0 leading-tight">
+                <span className="text-[10px] font-medium uppercase tracking-wider text-purple-700/85 dark:text-purple-300/85 whitespace-nowrap">
+                  Selected
+                </span>
+                <span className="text-xs font-bold font-mono text-purple-950 dark:text-purple-100 whitespace-nowrap truncate">
+                  {activeRecord ? `#${activeRecord.formId || activeRecord.id} · ${activeRecord.vrm || 'No VRM'}` : "No permit selected"}
+                </span>
+              </span>
             </span>
 
             {(() => {
@@ -2819,9 +2905,19 @@ function DispatchCentreComponent({
               return (
                 <span
                   title={`${fromUK} – ${toUK}`}
-                  className={HEADER_BOX}
+                  className="flex-1 min-w-[122px] flex items-center gap-2 px-2.5 py-1.5 rounded-xl border border-pink-200/80 dark:border-pink-500/30 bg-gradient-to-br from-pink-50/95 via-white to-pink-50/60 dark:from-pink-950/55 dark:via-[#07152b] dark:to-pink-950/30 shadow-sm shadow-pink-500/10 dark:shadow-pink-950/40"
                 >
-                  {shortFrom} – {shortTo}
+                  <span className="w-6 h-6 rounded-md bg-pink-500 dark:bg-pink-600 text-white flex items-center justify-center shrink-0 shadow-sm shadow-pink-500/25">
+                    <Calendar size={13} className="shrink-0" />
+                  </span>
+                  <span className="flex flex-col min-w-0 leading-tight">
+                    <span className="text-[10px] font-medium uppercase tracking-wider text-pink-700/85 dark:text-pink-300/85 whitespace-nowrap">
+                      Valid
+                    </span>
+                    <span className="text-xs font-bold font-mono text-pink-950 dark:text-pink-100 whitespace-nowrap">
+                      {shortFrom} – {shortTo}
+                    </span>
+                  </span>
                 </span>
               );
             })()}
@@ -2834,23 +2930,36 @@ function DispatchCentreComponent({
               const barColor = stockLvl === 'green' ? 'bg-emerald-500' : stockLvl === 'amber' ? 'bg-amber-500' : 'bg-rose-500';
               const pct = totalInWindow > 0 ? Math.min(100, Math.max(0, (availableCount / totalInWindow) * 100)) : 0;
               const needsWarningIcon = stockLvl === 'amber' || stockLvl === 'red';
+              const countColor = stockLvl === 'green' ? 'text-emerald-600 dark:text-emerald-400' : stockLvl === 'amber' ? 'text-amber-600 dark:text-amber-400' : 'text-rose-600 dark:text-rose-400';
 
               return (
                 <div
                   title={`${availableCount} of ${totalInWindow} codes left for ${formatDateUK(w.fromISO)} – ${formatDateUK(w.toISO)}`}
-                  className={HEADER_BOX}
+                  className="flex-1 min-w-[126px] flex items-center gap-2 px-2.5 py-1.5 rounded-xl border border-amber-200/80 dark:border-amber-500/30 bg-gradient-to-br from-amber-50/95 via-white to-amber-50/60 dark:from-amber-950/55 dark:via-[#07152b] dark:to-amber-950/30 shadow-sm shadow-amber-500/10 dark:shadow-amber-950/40"
                 >
-                  {needsWarningIcon && <span className="text-amber-500 text-[10px]">▲</span>}
-                  <span className={stockLvl === 'green' ? 'text-emerald-600 dark:text-emerald-400' : stockLvl === 'amber' ? 'text-amber-600 dark:text-amber-400' : 'text-rose-600 dark:text-rose-400'}>
-                    {availableCount}/{totalInWindow}
+                  <span className="w-6 h-6 rounded-md bg-amber-500 dark:bg-amber-600 text-white flex items-center justify-center shrink-0 shadow-sm shadow-amber-500/25">
+                    <QrCode size={13} className="shrink-0" />
                   </span>
-                  <div className="w-[54px] h-1.5 bg-slate-200 dark:bg-slate-800 rounded-full overflow-hidden">
-                    <div className={`h-full ${barColor} transition-all`} style={{ width: `${pct}%` }} />
+                  <div className="flex flex-col min-w-0 leading-tight flex-1">
+                    <span className="text-[10px] font-medium uppercase tracking-wider text-amber-800/85 dark:text-amber-300/85 whitespace-nowrap">
+                      Codes
+                    </span>
+                    <div className="flex items-center gap-1.5 text-xs font-bold font-mono whitespace-nowrap">
+                      {needsWarningIcon && <span className="text-amber-500 text-[10px]">▲</span>}
+                      <span className={countColor}>
+                        {availableCount}/{totalInWindow}
+                      </span>
+                      <div className="w-10 h-1.5 bg-amber-200/70 dark:bg-slate-800 rounded-full overflow-hidden shrink-0">
+                        <div className={`h-full ${barColor} transition-all`} style={{ width: `${pct}%` }} />
+                      </div>
+                    </div>
                   </div>
                 </div>
               );
             })()}
+          </div>
 
+          <div className="flex items-center gap-2 shrink-0">
             <VoucherCodePicker
               codes={filteredUnusedVouchers}
               onSelect={(code) => { void handleActiveDateCodeSelect(code); }}
@@ -2875,36 +2984,6 @@ function DispatchCentreComponent({
                 Upload new batch
               </button>
             )}
-
-            {(() => {
-              const coverText =
-                voucherBatchBadge.coverToText ||
-                (voucherBatchBadge.text.startsWith("Cover to ") ? voucherBatchBadge.text : "Cover to --/-- · 0d");
-              const isNoActiveCodes = voucherBatchBadge.text !== coverText;
-              const coverDays = voucherBatchBadge.coverDaysRemaining ?? voucherBatchBadge.daysDiff ?? 0;
-              const coverBadgeClass = isNoActiveCodes
-                ? "text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/40 border border-red-300 dark:border-red-800/60"
-                : voucherBatchBadge.className;
-              const coverIcon = isNoActiveCodes ? "▲" : voucherBatchBadge.icon;
-              const coverTitle = isNoActiveCodes
-                ? (
-                    voucherBatchBadge.coverToFormatted
-                      ? `No active codes available — furthest voucher validFrom ${voucherBatchBadge.coverToFormatted} (${coverDays} days ahead)`
-                      : `No active codes available — add new batch`
-                  )
-                : `Vouchers are loaded for permits starting up to ${voucherBatchBadge.coverToFormatted || voucherBatchBadge.formattedDate || ""} (${coverDays} days ahead)`;
-
-              return (
-                <span
-                  data-testid="voucher-cover-badge"
-                  title={coverTitle}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 shadow-sm ${coverBadgeClass}`}
-                >
-                  <span className="text-[11px] leading-none select-none">{coverIcon}</span>
-                  <span>{coverText}</span>
-                </span>
-              );
-            })()}
           </div>
         </div>
 

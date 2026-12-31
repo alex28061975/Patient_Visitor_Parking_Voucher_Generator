@@ -284,11 +284,11 @@ describe('Avg/day voucher usage calculation', () => {
       'Average codes used per day over the last 7 days. Cancelled permits excluded. Click to change period.'
     );
 
-    // Check Avg/day is to the left of Stock and "For #..." box in the same header container
+    // Check Avg/day is to the left of Stock, Cover to, and Selected (#...) tile in the same header container
     const headerChildren = Array.from(avgBtn.parentElement?.children || []);
     const avgIdx = headerChildren.indexOf(avgBtn);
-    const forIdx = headerChildren.findIndex(el => el.textContent?.includes('For #'));
-    assert.ok(avgIdx >= 0 && forIdx > avgIdx, 'Avg/day chip must appear to the left of For # box');
+    const forIdx = headerChildren.findIndex(el => el.textContent?.includes('Selected') && el.textContent?.includes('#'));
+    assert.ok(avgIdx >= 0 && forIdx > avgIdx, 'Avg/day tile must appear to the left of Selected tile');
 
     // Cycle 7 -> 14
     await act(async () => {
