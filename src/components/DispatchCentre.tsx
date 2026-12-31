@@ -4427,7 +4427,7 @@ function DispatchCentreComponent({
                               return createPortal(
                                 <div
                                   ref={popoverRef}
-                                  className="fixed z-[99999] w-72 bg-white dark:bg-[#071b30] border border-slate-200 dark:border-[#1e436c] rounded-lg shadow-xl p-3 text-left font-normal"
+                                  className="fixed z-[99999] w-80 bg-white dark:bg-[#071b30] border border-slate-200 dark:border-[#1e436c] rounded-lg shadow-xl p-3 text-left font-normal"
                                   style={{
                                     ...(popoverAnchorRect.top < 220 ? {
                                       top: `${popoverAnchorRect.bottom + 6}px`,
@@ -4455,12 +4455,10 @@ function DispatchCentreComponent({
 
                                   <div className="font-semibold text-slate-900 dark:text-white text-[11px] truncate">{userEntry.displayName}</div>
                                   {userEntry.email && (
-                                    <div className="text-[9px] text-slate-500 dark:text-slate-400 font-mono truncate mt-0.5 mb-2.5">{userEntry.email}</div>
+                                    <div className="text-[9px] text-slate-500 dark:text-slate-400 font-mono truncate mt-0.5">{userEntry.email}</div>
                                   )}
-
-                                  <div className="rounded-md bg-slate-50 dark:bg-[#041222] border border-slate-100 dark:border-[#132A4A] p-2 mb-2.5">
-                                    <div className="text-[9px] text-slate-500 dark:text-slate-400">Total concessions submitted</div>
-                                    <div className="text-right text-lg leading-none font-bold text-blue-600 dark:text-blue-400 font-mono mt-1">{userEntry.count}</div>
+                                  <div className="text-[9px] text-slate-500 dark:text-slate-400 mt-0.5 mb-2.5">
+                                    {userEntry.count === 1 ? "1 concession" : `${userEntry.count} concessions`}
                                   </div>
 
                                   <div className="max-h-60 overflow-y-auto space-y-1 pr-0.5">
@@ -4491,8 +4489,18 @@ function DispatchCentreComponent({
                                               : itemStatus === "BLOCKED"
                                                 ? "border-rose-300 dark:border-rose-800/60 bg-rose-50 dark:bg-rose-950/30 text-rose-700 dark:text-rose-300"
                                                 : itemStatus === "REPLACEMENT"
-                                                  ? "border-amber-300 dark:border-amber-500/30 bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-400"
-                                                  : "border-amber-300 dark:border-[#FF9F0A]/40 bg-amber-50 dark:bg-[#FF9F0A]/15 text-amber-700 dark:text-[#FF9F0A]";
+                                                  ? "border-amber-500/30 bg-amber-500/15 text-amber-600 dark:text-amber-400"
+                                                  : "border-blue-300 dark:border-blue-500/40 bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-400";
+                                      const itemStatusIcon =
+                                        itemStatus === "SENT" ? (
+                                          <CheckCircle className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                                        ) : itemStatus === "REPLACED" || itemStatus === "REPLACEMENT" ? (
+                                          <RefreshCw className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                                        ) : itemStatus === "CANCELLED" ? (
+                                          <XCircle className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                                        ) : itemStatus === "BLOCKED" ? null : (
+                                          <Clock className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                                        );
 
                                       return (
                                         <div
@@ -4502,8 +4510,9 @@ function DispatchCentreComponent({
                                           <span className="font-mono text-slate-700 dark:text-slate-200 truncate">
                                             {`#${itemFormId}  ${itemFromText} → ${itemToText}`}
                                           </span>
-                                          <span className={`px-1.5 py-0.5 rounded border font-bold text-[8px] tracking-wider uppercase shrink-0 ${itemStatusClass}`}>
-                                            {itemStatus}
+                                          <span className={`px-2 py-0.5 rounded border font-bold text-[9px] tracking-wider uppercase inline-flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${itemStatusClass}`}>
+                                            {itemStatusIcon}
+                                            <span>{itemStatus}</span>
                                           </span>
                                         </div>
                                       );
