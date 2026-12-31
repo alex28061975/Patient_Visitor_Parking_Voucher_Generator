@@ -2743,7 +2743,7 @@ function DispatchCentreComponent({
   return (
     <section className="w-full bg-white dark:bg-[#030C1B] border border-slate-200 dark:border-[#0D223C] rounded-2xl p-4 md:p-6 shadow-2xl text-slate-700 dark:text-slate-200 transition-colors">
       <div className="flex flex-col gap-3 pb-4 border-b border-slate-200 dark:border-[#0D223C]">
-        <div className="flex flex-wrap xl:flex-nowrap items-center gap-3 w-full pb-0.5">
+        <div className="flex flex-wrap items-center gap-3 w-full pb-0.5">
           <div className="flex items-center gap-3 shrink-0 mr-2">
             <div className="w-8 h-8 rounded-full bg-[#1877F2] flex items-center justify-center shadow-md shadow-blue-500/20 text-white shrink-0">
               <Navigation className="w-4 h-4 fill-white text-white" />
@@ -2780,7 +2780,7 @@ function DispatchCentreComponent({
             </button>
           </div>
 
-          <div className="flex flex-wrap xl:flex-nowrap items-stretch gap-2 flex-1 min-w-0">
+          <div className="flex flex-wrap items-stretch gap-2 flex-1 min-w-0">
             <span
               role="button"
               tabIndex={0}
@@ -2881,16 +2881,16 @@ function DispatchCentreComponent({
 
             <span
               title={activeRecord ? `Selected permit #${activeRecord.formId || activeRecord.id} · ${activeRecord.vrm || 'No VRM'}` : "No permit selected"}
-              className="flex-1 min-w-[138px] flex items-center gap-2 px-2.5 py-1.5 rounded-xl border border-purple-200/80 dark:border-purple-500/30 bg-gradient-to-br from-purple-50/95 via-white to-purple-50/60 dark:from-purple-950/55 dark:via-[#07152b] dark:to-purple-950/30 shadow-sm shadow-purple-500/10 dark:shadow-purple-950/40"
+              className="flex-1 min-w-fit shrink-0 flex items-center gap-2 px-2.5 py-1.5 rounded-xl border border-purple-200/80 dark:border-purple-500/30 bg-gradient-to-br from-purple-50/95 via-white to-purple-50/60 dark:from-purple-950/55 dark:via-[#07152b] dark:to-purple-950/30 shadow-sm shadow-purple-500/10 dark:shadow-purple-950/40"
             >
               <span className="w-6 h-6 rounded-md bg-purple-500 dark:bg-purple-600 text-white flex items-center justify-center shrink-0 shadow-sm shadow-purple-500/25">
                 <Car size={13} className="shrink-0" />
               </span>
-              <span className="flex flex-col min-w-0 leading-tight">
+              <span className="flex flex-col shrink-0 leading-tight">
                 <span className="text-[10px] font-medium uppercase tracking-wider text-purple-700/85 dark:text-purple-300/85 whitespace-nowrap">
                   Selected
                 </span>
-                <span className="text-xs font-bold font-mono text-purple-950 dark:text-purple-100 whitespace-nowrap truncate">
+                <span className="text-xs font-bold font-mono text-purple-950 dark:text-purple-100 whitespace-nowrap">
                   {activeRecord ? `#${activeRecord.formId || activeRecord.id} · ${activeRecord.vrm || 'No VRM'}` : "No permit selected"}
                 </span>
               </span>
