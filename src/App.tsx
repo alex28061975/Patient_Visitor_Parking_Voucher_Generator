@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import type { Session } from "@supabase/supabase-js";
 import { PermitData, StorageMode } from "./types";
-import { CheckCircle2, AlertCircle, Info, CloudUpload, X, Lock } from "lucide-react";
+import { CheckCircle2, AlertCircle, AlertTriangle, Info, CloudUpload, X, Lock } from "lucide-react";
 import { Header } from "./components/Header";
 import { PermitCard } from "./components/PermitCard";
 import type { PermitCardHandle } from "./components/PermitCard";
@@ -375,7 +375,7 @@ export async function executeReplacementResendTransaction(
     if (!resendRes || !resendRes.ok) {
       const errMsg = resendRes?.error || `Email registration failed${resendRes?.status ? ` (HTTP ${resendRes.status})` : ""}`;
       clipboardSession?.rejectBlob(new Error(errMsg));
-      deps.showToast(`❌ Replacement resend aborted: ${errMsg}`, "error");
+      deps.showToast(`Replacement resend aborted: ${errMsg}`, "error");
       return false;
     }
     if (resendRes.voucherCode) {
@@ -385,7 +385,7 @@ export async function executeReplacementResendTransaction(
   } catch (e: any) {
     const errMsg = e?.message || "Email registration request failed";
     clipboardSession?.rejectBlob(e);
-    deps.showToast(`❌ Replacement resend aborted: ${errMsg}`, "error");
+    deps.showToast(`Replacement resend aborted: ${errMsg}`, "error");
     return false;
   }
 
@@ -449,7 +449,7 @@ export async function executeReplacementResendTransaction(
         });
       }
       clipboardSession?.rejectBlob(new Error("Failed to update permit record in database"));
-      deps.showToast("❌ Failed to update permit record in database. Replacement was not sent.", "error");
+      deps.showToast("Failed to update permit record in database. Replacement was not sent.", "error");
       return false;
     }
   }
@@ -519,7 +519,7 @@ export async function executeReplacementResendTransaction(
       });
     }
     clipboardSession?.rejectBlob(new Error("Mark as dispatched failed"));
-    deps.showToast("❌ Replacement dispatch failed: could not persist status. Changes rolled back.", "error");
+    deps.showToast("Replacement dispatch failed: could not persist status. Changes rolled back.", "error");
     return false;
   }
 
@@ -568,7 +568,7 @@ export async function executeReplacementResendTransaction(
       });
     }
     clipboardSession?.rejectBlob(new Error(sendErrMsg || "Replacement email dispatch failed"));
-    deps.showToast(`❌ Replacement resend failed${sendErrMsg ? `: ${sendErrMsg}` : ""}. All changes rolled back.`, "error");
+    deps.showToast(`Replacement resend failed${sendErrMsg ? `: ${sendErrMsg}` : ""}. All changes rolled back.`, "error");
     return false;
   }
 
@@ -606,7 +606,7 @@ export async function executeReplacementResendTransaction(
     status: "SENT"
   });
 
-  deps.showToast(`✅ Replacement permit resent with new code ${newVoucherCode}. Status updated to SENT.`, "success");
+  deps.showToast(`Replacement permit resent with new code ${newVoucherCode}. Status updated to SENT.`, "success");
   return true;
 }
 
@@ -2144,7 +2144,7 @@ export default function App() {
                   : (repSyncRes.error || "Failed to sync replacement timestamp to Supabase.");
                 console.error(errMsg);
                 setCloudSyncError(errMsg);
-                showToast(`❌ ${errMsg}`, "error");
+                showToast(`${errMsg}`, "error");
               }
             })
             .catch((e) => {
@@ -2159,7 +2159,7 @@ export default function App() {
               } else {
                 const errMsg = e?.message || "Failed to sync permit update to Supabase.";
                 setCloudSyncError(errMsg);
-                showToast(`❌ ${errMsg}`, "error");
+                showToast(`${errMsg}`, "error");
               }
             });
         }
@@ -2226,7 +2226,7 @@ export default function App() {
     if (!targetRecord) {
       const errMsg = "Record not found. Cannot mark as dispatched.";
       console.error("❌", errMsg);
-      showToast(`❌ ${errMsg}`, "error");
+      showToast(`${errMsg}`, "error");
       return false;
     }
 
@@ -2337,7 +2337,7 @@ export default function App() {
         combinedKeys.forEach(k => { recentDispatchedKeysRef.current.delete(k); });
         rollbackState();
         setCloudSyncError(errMsg);
-        showToast(`❌ Database Error: ${errMsg}`, "error");
+        showToast(`Database Error: ${errMsg}`, "error");
         return false;
       }
 
@@ -2362,7 +2362,7 @@ export default function App() {
       combinedKeys.forEach(k => { recentDispatchedKeysRef.current.delete(k); });
       rollbackState();
       setCloudSyncError(errMsg);
-      showToast(`❌ Dispatch Exception: ${errMsg}`, "error");
+      showToast(`Dispatch Exception: ${errMsg}`, "error");
       return false;
     }
   }, [currentUserName, showToast]);
@@ -2376,7 +2376,7 @@ export default function App() {
     if (!targetRecord) {
       const errMsg = "Record not found. Cannot unmark as dispatched.";
       console.error("❌", errMsg);
-      showToast(`❌ ${errMsg}`, "error");
+      showToast(`${errMsg}`, "error");
       return false;
     }
 
@@ -2428,7 +2428,7 @@ export default function App() {
         const errMsg = result.error || 'Failed to remove dispatch status.';
         console.error("❌ [Supabase Unmark Error]:", errMsg);
         setCloudSyncError(errMsg);
-        showToast(`❌ Database Error: ${errMsg}`, "error");
+        showToast(`Database Error: ${errMsg}`, "error");
         return false;
       }
 
@@ -2439,7 +2439,7 @@ export default function App() {
       const errMsg = err?.message || 'Failed to remove dispatch status.';
       console.error("❌ [Supabase Unmark Exception]:", err);
       setCloudSyncError(errMsg);
-      showToast(`❌ Database Error: ${errMsg}`, "error");
+      showToast(`Database Error: ${errMsg}`, "error");
       return false;
     }
   }, [showToast]);
@@ -2451,7 +2451,7 @@ export default function App() {
         const errMsg = "Failed to clear dispatch history in Supabase.";
         console.error("❌", errMsg);
         setCloudSyncError(errMsg);
-        showToast(`❌ Database Error: ${errMsg}`, "error");
+        showToast(`Database Error: ${errMsg}`, "error");
         return;
       }
     }
@@ -4231,7 +4231,7 @@ export default function App() {
         const errMsg = err?.message || "Failed to persist changes to Supabase.";
         console.error("Cloud persistence error on permit save:", err);
         setCloudSyncError(errMsg);
-        showToast(`❌ Failed to persist changes to Supabase: ${errMsg}. Changes rolled back.`, "error");
+        showToast(`Failed to persist changes to Supabase: ${errMsg}. Changes rolled back.`, "error");
         throw err instanceof Error ? err : new Error(errMsg);
       } finally {
         setIsSyncing(false);
@@ -4344,7 +4344,7 @@ export default function App() {
     ).length;
 
     if (cancelledCount > 0) {
-      showToast(`✅ Processed ${processedRecords.length} records. ${cancelledCount} duplicate(s) auto-cancelled.`, "success");
+      showToast(`Processed ${processedRecords.length} records. ${cancelledCount} duplicate(s) auto-cancelled.`, "success");
       console.log(`🔄 Auto-cancelled ${cancelledCount} duplicate records`);
     }
 
@@ -4367,7 +4367,7 @@ export default function App() {
           const msg = "Import saved on this device only. Cloud save failed, please try again.";
           console.error(msg);
           setCloudSyncError(msg);
-          showToast(`❌ ${msg}`, "error");
+          showToast(`${msg}`, "error");
         } else {
           await refreshDatabase(undefined, true);
         }
@@ -4380,7 +4380,7 @@ export default function App() {
           const msg = "Import saved on this device only. Cloud save failed, please try again.";
           console.error("Permit upload cloud sync failed:", err);
           setCloudSyncError(msg);
-          showToast(`❌ ${msg}`, "error");
+          showToast(`${msg}`, "error");
         }
       }
     }
@@ -4464,7 +4464,7 @@ export default function App() {
         const msg = "Vouchers saved locally, but failed to sync vouchers to Supabase.";
         console.error(msg);
         setCloudSyncError(msg);
-        showToast(`❌ ${msg}`, "error");
+        showToast(`${msg}`, "error");
       } else {
         await refreshDatabase(undefined, true);
       }
@@ -4481,7 +4481,7 @@ export default function App() {
       if (result.error) {
         console.error("Failed to reset voucher inventory in Supabase:", result.error);
         setCloudSyncError(result.error);
-        showToast(`❌ Failed to reset vouchers in Supabase: ${result.error}`, "error");
+        showToast(`Failed to reset vouchers in Supabase: ${result.error}`, "error");
         return result;
       }
     }
@@ -4817,7 +4817,15 @@ export default function App() {
       <style>{`@media print { body { background:#fff !important; } .no-print, .data-sidebar, .form-panel, .dispatch-panel, .park-view-tabs { display:none !important; } #print-card-wrapper { display:block !important; position:fixed !important; inset:0 !important; margin:auto !important; width:370px !important; height:max-content !important; } #print-card-content { box-shadow:none !important; } }`}</style>
       {syncToast && (
         <div className={`park-toast ${syncToast.type}`}>
-          {syncToast.type === "success" ? <CheckCircle2 /> : <AlertCircle />}
+          {syncToast.type === "success" ? (
+            <CheckCircle2 aria-hidden="true" />
+          ) : syncToast.type === "warning" ? (
+            <AlertTriangle aria-hidden="true" />
+          ) : syncToast.type === "error" ? (
+            <AlertCircle aria-hidden="true" />
+          ) : (
+            <Info aria-hidden="true" />
+          )}
           <span>{syncToast.message}</span>
           {syncToast.actionLabel && syncToast.onAction && (
             <button 

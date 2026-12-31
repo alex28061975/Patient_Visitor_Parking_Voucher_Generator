@@ -33,7 +33,8 @@ import {
   Mail,
   Key,
   Ticket,
-  ChevronDown
+  ChevronDown,
+  AlertTriangle
 } from "lucide-react";
 import { isVrmSilentBlockedSync } from "../lib/blocklist";
 import { getSelectableActiveDateCodes, buildAssignedCodeSet, getPermitVoucherWindow, formatDateUK } from "../utils/voucherValidation";
@@ -307,7 +308,8 @@ export function PermitForm({
 
       {dateWarning && (
         <div className="p-2 rounded-lg bg-rose-950/40 border border-rose-500/50 text-rose-300 text-[11px] flex items-center gap-2">
-          <span>⚠ Warning: Expiry date is set before the valid start date.</span>
+          <AlertTriangle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+          <span>Warning: Expiry date is set before the valid start date.</span>
         </div>
       )}
 

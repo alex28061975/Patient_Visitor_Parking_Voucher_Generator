@@ -41,6 +41,7 @@ import {
   Database, 
   Upload, 
   Check, 
+  CheckCircle,
   AlertCircle,
   Trash2,
   RotateCcw,
@@ -356,7 +357,7 @@ export const CsvDatabasePanel = React.memo(forwardRef<CsvDatabasePanelHandle, Cs
           setBlockedFileName(file.name);
           setFeedbackMsg({
             type: "error",
-            text: `⚠️ Import Blocked: Found invalid voucher date ranges in ${validation.errors.length} row${validation.errors.length === 1 ? '' : 's'}!`
+            text: `Import Blocked: Found invalid voucher date ranges in ${validation.errors.length} row${validation.errors.length === 1 ? '' : 's'}!`
           });
           if (vouchersFileInputRef.current) {
             vouchersFileInputRef.current.value = "";
@@ -555,7 +556,17 @@ export const CsvDatabasePanel = React.memo(forwardRef<CsvDatabasePanelHandle, Cs
       <input type="file" ref={fileInputRef} onChange={handleFileUpload} accept=".xlsx,.xls" className="hidden" />
       <input type="file" ref={vouchersFileInputRef} onChange={handleVouchersFileUpload} accept=".csv,.txt" className="hidden" />
 
-      {feedbackMsg && <div className={`sidebar-feedback ${feedbackMsg.type}`}><span>{feedbackMsg.type === "success" ? "✓" : "!"}</span><span>{feedbackMsg.text}</span><button type="button" onClick={() => setFeedbackMsg(null)}><X /></button></div>}
+      {feedbackMsg && (
+        <div className={`sidebar-feedback ${feedbackMsg.type}`}>
+          {feedbackMsg.type === "success" ? (
+            <CheckCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
+          ) : (
+            <AlertCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
+          )}
+          <span>{feedbackMsg.text}</span>
+          <button type="button" onClick={() => setFeedbackMsg(null)}><X /></button>
+        </div>
+      )}
 
       {voucherValidationErrors && voucherValidationErrors.length > 0 && (
         <VoucherImportBlockedModal

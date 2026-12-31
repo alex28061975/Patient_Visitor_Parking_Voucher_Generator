@@ -6,6 +6,9 @@ import {
   Trash2, 
   X, 
   AlertTriangle, 
+  AlertCircle,
+  CheckCircle2,
+  Info,
   Check, 
   Car, 
   Filter,
@@ -37,7 +40,7 @@ function BlocklistPanelComponent({ isOpen, onClose, database = [] }: BlocklistPa
   const [items, setItems] = useState<BlocklistItem[]>(() => getBlocklist());
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [showAddForm, setShowAddForm] = useState<boolean>(false);
-  const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [toastMsg, setToastMsg] = useState<{ message: string; type: "success" | "warning" | "error" | "info" } | null>(null);
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [syncStatus, setSyncStatus] = useState<BlocklistSyncStatus>(() => getBlocklistSyncStatus());
 
@@ -87,8 +90,8 @@ function BlocklistPanelComponent({ isOpen, onClose, database = [] }: BlocklistPa
     }
   }, [isOpen]);
 
-  const showNotification = (msg: string) => {
-    setToastMsg(msg);
+  const showNotification = (message: string, type: "success" | "warning" | "error" | "info" = "info") => {
+    setToastMsg({ message, type });
     setTimeout(() => setToastMsg(null), 4000);
   };
 
@@ -136,11 +139,11 @@ function BlocklistPanelComponent({ isOpen, onClose, database = [] }: BlocklistPa
     e.preventDefault();
     if (isSaving) return;
     if (!formVrm.trim()) {
-      showNotification("⚠️ Please enter a valid VRM (vehicle registration).");
+      showNotification("Please enter a valid VRM (vehicle registration).", "warning");
       return;
     }
     if (!formReason.trim()) {
-      showNotification("⚠️ Please enter a reason for blocking this vehicle.");
+      showNotification("Please enter a reason for blocking this vehicle.", "warning");
       return;
     }
 
@@ -148,7 +151,7 @@ function BlocklistPanelComponent({ isOpen, onClose, database = [] }: BlocklistPa
     // Check if already blocked
     const existing = items.find((i) => normalizeVrm(i.vrm) === normalizeVrm(cleanVrm));
     if (existing) {
-      showNotification(`⚠️ VRM ${cleanVrm} is already on the blocklist.`);
+      showNotification(`VRM ${cleanVrm} is already on the blocklist.`, "warning");
       return;
     }
 
@@ -169,7 +172,7 @@ function BlocklistPanelComponent({ isOpen, onClose, database = [] }: BlocklistPa
       });
 
       setItems(getBlocklist());
-      showNotification(`✅ Added ${cleanVrm} to silent blocklist.`);
+      showNotification(`Added ${cleanVrm} to silent blocklist.`, "success");
 
       // Reset form
       setFormVrm("");
@@ -184,7 +187,7 @@ function BlocklistPanelComponent({ isOpen, onClose, database = [] }: BlocklistPa
       setFormFormId("");
       setShowAddForm(false);
     } catch (err: any) {
-      showNotification(`❌ Failed to save blocklist: ${err?.message || "Server sync error"}`);
+      showNotification(`Failed to save blocklist: ${err?.message || "Server sync error"}`, "error");
     } finally {
       setIsSaving(false);
     }
@@ -193,7 +196,7 @@ function BlocklistPanelComponent({ isOpen, onClose, database = [] }: BlocklistPa
   const handleRemove = async (id: string, vrm: string) => {
     if (isSaving) return;
     if (normalizeVrm(vrm) === "AU67HCZ" && id === "blk_seed_1") {
-      showNotification("⚠️ Core security seed vehicle AU67 HCZ cannot be removed.");
+      showNotification("Core security seed vehicle AU67 HCZ cannot be removed.", "warning");
       return;
     }
     if (window.confirm(`Are you sure you want to remove VRM ${vrm} from the blocklist?`)) {
@@ -201,9 +204,9 @@ function BlocklistPanelComponent({ isOpen, onClose, database = [] }: BlocklistPa
       try {
         await removeBlocklistItem(id);
         setItems(getBlocklist());
-        showNotification(`🗑️ Removed ${vrm} from blocklist.`);
+        showNotification(`Removed ${vrm} from blocklist.`, "success");
       } catch (err: any) {
-        showNotification(`❌ Failed to remove ${vrm}: ${err?.message || "Server sync error"}`);
+        showNotification(`Failed to remove ${vrm}: ${err?.message || "Server sync error"}`, "error");
       } finally {
         setIsSaving(false);
       }
@@ -286,8 +289,25 @@ function BlocklistPanelComponent({ isOpen, onClose, database = [] }: BlocklistPa
 
         {/* Toast feedback */}
         {toastMsg && (
-          <div className="bg-slate-100 dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700 px-4 py-2 text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-2 animate-in fade-in">
-            <span>{toastMsg}</span>
+          <div className={`border-b px-4 py-2 text-xs font-bold flex items-center gap-2 animate-in fade-in ${
+            toastMsg.type === "error"
+              ? "bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800/60 text-rose-800 dark:text-rose-200"
+              : toastMsg.type === "warning"
+                ? "bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800/60 text-amber-800 dark:text-amber-200"
+                : toastMsg.type === "success"
+                  ? "bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800/60 text-emerald-800 dark:text-emerald-200"
+                  : "bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200"
+          }`}>
+            {toastMsg.type === "error" ? (
+              <AlertCircle className="w-4 h-4 shrink-0 text-rose-600 dark:text-rose-400" aria-hidden="true" />
+            ) : toastMsg.type === "warning" ? (
+              <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+            ) : toastMsg.type === "success" ? (
+              <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+            ) : (
+              <Info className="w-4 h-4 shrink-0 text-blue-600 dark:text-blue-400" aria-hidden="true" />
+            )}
+            <span>{toastMsg.message}</span>
           </div>
         )}
 

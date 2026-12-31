@@ -1,5 +1,5 @@
 import React from "react";
-import { ListFilter } from "lucide-react";
+import { ListFilter, CheckCircle, XCircle } from "lucide-react";
 import { 
   CsvPermitRecord, 
   ParsedVoucherData, 
@@ -195,17 +195,19 @@ export function PermitMatchingTable({
                       >
                         {isInvalid ? (
                           <span 
-                            className="inline-flex items-center gap-0.5 bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 text-[10px] font-bold px-2 py-0.5 rounded-full border border-rose-200 dark:border-rose-900/40 select-none"
+                            className="inline-flex items-center gap-1 bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 text-[10px] font-bold px-2 py-0.5 rounded-full border border-rose-200 dark:border-rose-900/40 select-none"
                             title="Status: Cancelled (Display only)"
                           >
+                            <XCircle className="w-3 h-3 shrink-0" aria-hidden="true" />
                             <span>CANCELLED</span>
                           </span>
                         ) : isDispatched ? (
                           <span 
-                            className="inline-flex items-center gap-0.5 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 text-[10px] font-bold px-2 py-0.5 rounded-full border border-emerald-200 dark:border-emerald-900/40 select-none"
+                            className="inline-flex items-center gap-1 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 text-[10px] font-bold px-2 py-0.5 rounded-full border border-emerald-200 dark:border-emerald-900/40 select-none"
                             title="Status: Sent (Display only)"
                           >
-                            <span>✓ Sent</span>
+                            <CheckCircle className="w-3 h-3 shrink-0" aria-hidden="true" />
+                            <span>Sent</span>
                           </span>
                         ) : (
                           <span 

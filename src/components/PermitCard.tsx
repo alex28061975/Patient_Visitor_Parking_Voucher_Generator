@@ -71,8 +71,13 @@ import {
   Play,
   Settings,
   AlertCircle,
+  AlertTriangle,
+  Info,
   FileImage,
   RotateCcw,
+  Undo2,
+  Monitor,
+  Globe,
   Clock,
   X
 } from "lucide-react";
@@ -771,7 +776,7 @@ function PermitCardInner({
 
     if (!qrUrl && !effectiveResendPayload) {
       rejectQrBlob?.(new Error("No QR code available"));
-      showToast("⚠️ Cannot resend email: No QR code is available for this permit. Please assign a valid voucher code.");
+      showToast("Cannot resend email: No QR code is available for this permit. Please assign a valid voucher code.", "warning");
       return;
     }
 
@@ -811,14 +816,14 @@ function PermitCardInner({
     } catch (err) {
       console.error("Dispatch mutation error:", err);
       rejectQrBlob?.(err);
-      showToast("❌ Dispatch failed: Error updating status.");
+      showToast("Dispatch failed: Error updating status.", "error");
       return;
     }
 
     if (dispatchResult === false) {
       console.warn("Dispatch mutation failed or was rolled back due to database write error.");
       rejectQrBlob?.(new Error("Dispatch mutation failed"));
-      showToast("❌ Database write error: Failed to update status.");
+      showToast("Database write error: Failed to update status.", "error");
       return false;
     }
 
@@ -923,8 +928,9 @@ function PermitCardInner({
     }
 
     showToast(qrImageCopied
-      ? "📋 QR image copied. Outlook opened — paste (Ctrl+V) into the email body."
-      : "Outlook opened, but the QR image was not copied. Return to ParkPass and use Copy QR image.");
+      ? "QR image copied. Outlook opened — paste (Ctrl+V) into the email body."
+      : "Outlook opened, but the QR image was not copied. Return to ParkPass and use Copy QR image.",
+      qrImageCopied ? "success" : "warning");
 
     let nextUnsentRecord: CsvPermitRecord | null = null;
     if (matchingPermits.length > 0 && activeIndex !== -1) {
@@ -1117,7 +1123,7 @@ function PermitCardInner({
     if (!isCancelledRec && !targetRecord && shouldResendConcession) {
       const res = await handleResendConcessionEmail(effectiveOptions);
       if (res === false) {
-        showToast("❌ Failed to send. Please try again.");
+        showToast("Failed to send. Please try again.", "error");
       }
       return;
     }
@@ -1131,7 +1137,7 @@ function PermitCardInner({
         setQrUrl("");
         setQrUrlSmall("");
       }
-      showToast("Unable to generate a QR code for this vehicle — please contact the parking admin team.");
+      showToast("Unable to generate a QR code for this vehicle — please contact the parking admin team.", "error");
       return;
     }
     
@@ -1142,7 +1148,7 @@ function PermitCardInner({
     }
     if (!isCancelledRec && !recCode && !qrUrl && !targetRecord) {
       clipboardSession?.rejectBlob(new Error("No QR code available"));
-      showToast(`⚠️ Cannot send email: No QR code is available for this permit. Please assign a valid voucher code.`);
+      showToast("Cannot send email: No QR code is available for this permit. Please assign a valid voucher code.", "warning");
       return;
     }
     const result = await handleSendWithOutlook(targetRecord, effectiveOptions);
@@ -1153,7 +1159,7 @@ function PermitCardInner({
         setLastDispatchedCodeMap(prev => ({ ...prev, [targetRecordKeyStr]: targetPayloadCode }));
       }
     } else {
-      showToast("❌ Failed to send. Please try again.");
+      showToast("Failed to send. Please try again.", "error");
     }
     return result;
   };
@@ -1194,7 +1200,7 @@ function PermitCardInner({
       return;
     }
     if (!isCurrentDispatched) {
-      showToast(`ℹ️ ${data.name || "Driver"} is already set to SEND.`);
+      showToast(`${data.name || "Driver"} is already set to SEND.`, "info");
       return;
     }
     setShowUnsendConfirm(true);
@@ -1206,7 +1212,7 @@ function PermitCardInner({
     try {
       const res = await unmarkAsDispatched?.(data.vrm, data.email, matchedRecord);
       if (res === false) {
-        showToast("❌ Failed to unsend. The row was left unchanged.", "error");
+        showToast("Failed to unsend. The row was left unchanged.", "error");
         return;
       }
       setShowUnsendConfirm(false);
@@ -1215,9 +1221,9 @@ function PermitCardInner({
         delete next[recordKeyStr];
         return next;
       });
-      showToast(`✅ ${data.name || "Driver"} marked as SEND. Send button now available.`);
+      showToast(`${data.name || "Driver"} marked as unsent. Send button now available.`, "success");
     } catch (err: any) {
-      showToast(`❌ ${err?.message || "Failed to unsend. The row was left unchanged."}`, "error");
+      showToast(`${err?.message || "Failed to unsend. The row was left unchanged."}`, "error");
     } finally {
       setUnsendBusy(false);
     }
@@ -2013,7 +2019,7 @@ function PermitCardInner({
       
       if (finalTarget === "qr") {
         if (isCancelled) {
-          showToast("⚠️ QR code copying is disabled for cancelled permits.");
+          showToast("QR code copying is disabled for cancelled permits.", "warning");
           return;
         }
         if (!qrUrlSmall) {
@@ -2475,14 +2481,14 @@ function PermitCardInner({
       } catch (err) {
         console.error("Dispatch mutation error:", err);
         rejectQrBlob?.(err);
-        showToast("❌ Dispatch failed: Error updating status.");
+        showToast("Dispatch failed: Error updating status.", "error");
         return false;
       }
 
       if (dispatchResult === false) {
         console.warn("Dispatch mutation failed or was rolled back due to database write error.");
         rejectQrBlob?.(new Error("Dispatch mutation failed"));
-        showToast("❌ Database write error: Failed to update status.");
+        showToast("Database write error: Failed to update status.", "error");
         return false;
       }
     }
@@ -2583,11 +2589,11 @@ function PermitCardInner({
 
     const recipientDisplay = targetDriverName || targetVrm || "permit";
     if (targetIsCancelled) {
-      showToast(`📧 Outlook opened for ${recipientDisplay} — cancellation notice prepared.`);
+      showToast(`Outlook opened for ${recipientDisplay} — cancellation notice prepared.`, "info");
     } else if (qrImageCopied) {
-      showToast(`📋 QR image copied. Outlook opened for ${recipientDisplay} — paste (Ctrl+V) into the email body.`);
+      showToast(`QR image copied. Outlook opened for ${recipientDisplay} — paste (Ctrl+V) into the email body.`, "success");
     } else {
-      showToast(`Outlook opened for ${recipientDisplay}, but the QR image was not copied. Return to ParkPass and use Copy QR image.`);
+      showToast(`Outlook opened for ${recipientDisplay}, but the QR image was not copied. Return to ParkPass and use Copy QR image.`, "warning");
     }
 
     // 9. Auto-progression: only when initiated from the card interface
@@ -2632,7 +2638,7 @@ function PermitCardInner({
           });
         } catch (err: any) {
           console.error("Failed to auto-apply Cancel – no email to duplicate:", err);
-          showToast(`⚠️ Email sent, but failed to auto-mark duplicate #${dup.formId || dup.id || dup.vrm} as Cancel – no email: ${err?.message || "save failed"}`);
+          showToast(`Email sent, but failed to auto-mark duplicate #${dup.formId || dup.id || dup.vrm} as Cancel – no email: ${err?.message || "save failed"}`, "warning");
         }
       }
     }
@@ -3107,7 +3113,7 @@ function PermitCardInner({
                 className="flex-1 h-9 flex items-center justify-center gap-1.5 rounded-xl transition-all duration-250 ease-in-out font-bold text-xs shadow-xs hover:shadow-md hover:scale-[1.01] active:scale-[0.98] bg-transparent hover:bg-red-50 dark:hover:bg-red-950/25 text-red-600 dark:text-red-400 border border-red-600 dark:border-red-500 cursor-pointer"
                 title="Click to unsend and mark this permit as Pending"
               >
-                <RotateCcw className="w-3.5 h-3.5 shrink-0 text-red-600 dark:text-red-400" />
+                <Undo2 className="w-3.5 h-3.5 shrink-0 text-red-600 dark:text-red-400" aria-hidden="true" />
                 <span>Unsend</span>
               </button>
             ) : (
@@ -3283,35 +3289,38 @@ function PermitCardInner({
                   <button
                     type="button"
                     onClick={() => setOutlookClientType("app")}
-                    className={`py-1 text-[10px] font-bold rounded transition-all cursor-pointer ${
+                    className={`py-1 text-[10px] font-bold rounded transition-all cursor-pointer inline-flex items-center justify-center gap-1 ${
                       outlookClientType === "app"
                         ? "bg-slate-100 dark:bg-slate-800 text-[#005EB8] dark:text-blue-300 font-bold"
                         : "text-slate-500 hover:text-slate-800 dark:text-slate-400"
                     }`}
                   >
-                    💻 App
+                    <Monitor className="w-3 h-3 shrink-0" aria-hidden="true" />
+                    <span>App</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => setOutlookClientType("web")}
-                    className={`py-1 text-[10px] font-bold rounded transition-all cursor-pointer ${
+                    className={`py-1 text-[10px] font-bold rounded transition-all cursor-pointer inline-flex items-center justify-center gap-1 ${
                       outlookClientType === "web"
                         ? "bg-slate-100 dark:bg-slate-800 text-[#005EB8] dark:text-blue-300 font-bold"
                         : "text-slate-500 hover:text-slate-800 dark:text-slate-400"
                     }`}
                   >
-                    🌐 Web (O365)
+                    <Globe className="w-3 h-3 shrink-0" aria-hidden="true" />
+                    <span>Web (O365)</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => setOutlookClientType("live")}
-                    className={`py-1 text-[10px] font-bold rounded transition-all cursor-pointer ${
+                    className={`py-1 text-[10px] font-bold rounded transition-all cursor-pointer inline-flex items-center justify-center gap-1 ${
                       outlookClientType === "live"
                         ? "bg-slate-100 dark:bg-slate-800 text-[#005EB8] dark:text-blue-300 font-bold"
                         : "text-slate-500 hover:text-slate-800 dark:text-slate-400"
                     }`}
                   >
-                    📧 Live
+                    <Mail className="w-3 h-3 shrink-0" aria-hidden="true" />
+                    <span>Live</span>
                   </button>
                 </div>
               </div>
@@ -3587,11 +3596,20 @@ function PermitCardInner({
 
       {toastMessage && (
         <div className={`fixed bottom-6 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2 text-white px-4 py-3 rounded-xl shadow-2xl animate-bounce font-semibold text-xs whitespace-nowrap ${
-          toastType === "error" 
-            ? "bg-rose-950/95 border border-rose-600/80 text-rose-100" 
-            : "bg-slate-900/95 dark:bg-slate-950/95 border border-slate-700/80"
+          toastType === "error"
+            ? "bg-rose-950/95 border border-rose-600/80 text-rose-100"
+            : toastType === "warning"
+              ? "bg-amber-950/95 border border-amber-500/80 text-amber-100"
+              : toastType === "success"
+                ? "bg-emerald-950/95 border border-emerald-500/80 text-emerald-100"
+                : "bg-slate-900/95 dark:bg-slate-950/95 border border-slate-700/80"
         }`}>
-          {toastType === "error" && <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />}
+          {toastType === "error" && <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" aria-hidden="true" />}
+          {toastType === "warning" && <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" aria-hidden="true" />}
+          {toastType === "success" && <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" aria-hidden="true" />}
+          {toastType !== "error" && toastType !== "warning" && toastType !== "success" && (
+            <Info className="w-4 h-4 text-blue-400 shrink-0" aria-hidden="true" />
+          )}
           <span>{toastMessage}</span>
         </div>
       )}

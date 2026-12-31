@@ -13,10 +13,13 @@ import {
   Calendar, 
   Building2, 
   Database, 
+  CheckCircle,
   CheckCircle2, 
+  XCircle,
   Lock, 
   RefreshCw,
   RotateCcw,
+  Undo2,
   Download,
   QrCode,
   Search,
@@ -2976,7 +2979,7 @@ function DispatchCentreComponent({
               <span className="text-[11px] font-medium text-purple-700/85 dark:text-purple-300/85 whitespace-nowrap">
                 Selected
               </span>
-              <span className="text-xs font-bold font-mono text-purple-950 dark:text-purple-100 whitespace-nowrap">
+              <span className="text-xs font-bold font-mono text-purple-700 dark:text-purple-300 whitespace-nowrap">
                 {activeRecord ? `#${activeRecord.formId || activeRecord.id} · ${activeRecord.vrm || 'No VRM'}` : "No permit selected"}
               </span>
             </span>
@@ -2998,7 +3001,7 @@ function DispatchCentreComponent({
                   <span className="text-[11px] font-medium text-pink-700/85 dark:text-pink-300/85 whitespace-nowrap">
                     Valid
                   </span>
-                  <span className="text-xs font-bold font-mono text-pink-950 dark:text-pink-100 whitespace-nowrap">
+                  <span className="text-xs font-bold font-mono text-pink-700 dark:text-pink-300 whitespace-nowrap">
                     {shortFrom} – {shortTo}
                   </span>
                 </span>
@@ -3912,7 +3915,7 @@ function DispatchCentreComponent({
                           className="text-orange-600 dark:text-orange-400 font-normal inline-flex items-center gap-1"
                           title="This code isn't in the currently loaded voucher batch for this date range — likely assigned before the latest Vouchers.csv was uploaded."
                         >
-                          <span aria-hidden="true">⚠</span>
+                          <AlertTriangle className="w-3 h-3 shrink-0" aria-hidden="true" />
                           {displayCode}
                         </span>
                       ) : (
@@ -3978,13 +3981,15 @@ function DispatchCentreComponent({
                               ? `Cancelled as a duplicate. No email sent; original #${replacedOriginalId} already sent.`
                               : `Cancelled as a duplicate. Replacement sent on #${replacedOriginalId}.`
                           }
-                          className="border border-amber-300 dark:border-amber-700/60 bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300 font-bold px-2 py-0.5 rounded text-[9px] tracking-wider uppercase inline-flex items-center justify-center whitespace-nowrap"
+                          className="border border-amber-300 dark:border-amber-700/60 bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300 font-bold px-2 py-0.5 rounded text-[9px] tracking-wider uppercase inline-flex items-center justify-center gap-1 whitespace-nowrap"
                         >
-                          REPLACED
+                          <RefreshCw className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                          <span>REPLACED</span>
                         </span>
                       ) : isCancelledRow ? (
-                        <span className="border border-red-300 dark:border-red-800/60 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-400 font-bold px-2 py-0.5 rounded text-[9px] tracking-wider uppercase inline-flex items-center justify-center whitespace-nowrap">
-                          CANCELLED
+                        <span className="border border-red-300 dark:border-red-800/60 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-400 font-bold px-2 py-0.5 rounded text-[9px] tracking-wider uppercase inline-flex items-center justify-center gap-1 whitespace-nowrap">
+                          <XCircle className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                          <span>CANCELLED</span>
                         </span>
                       ) : replacementPending ? (
                         <span className="bg-amber-500/15 text-amber-400 border-amber-500/30 border font-bold px-2 py-0.5 rounded text-[9px] tracking-wider uppercase inline-flex items-center justify-center gap-1.5 whitespace-nowrap">
@@ -3996,7 +4001,7 @@ function DispatchCentreComponent({
                           title={trackInfo?.sentAt ? `Dispatched & sent: ${new Date(trackInfo.sentAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : "Dispatched"}
                           className="border border-emerald-300 dark:border-[#32D74B]/40 bg-emerald-50 dark:bg-[#32D74B]/15 text-emerald-700 dark:text-[#32D74B] font-bold px-2 py-0.5 rounded text-[9px] tracking-wider uppercase inline-flex items-center justify-center gap-1 whitespace-nowrap"
                         >
-                          <span>✅</span>
+                          <CheckCircle className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
                           <span>SENT</span>
                         </span>
                       ) : (
@@ -4200,8 +4205,10 @@ function DispatchCentreComponent({
                                 ) : (
                                   (showSendReplacementAction || replacementPending) ? (
                                     <RefreshCw className="w-2.5 h-2.5" aria-hidden="true" />
+                                  ) : (showUnsendReplacementSent || isManualNoEmailReplaced || hasManualNoEmailResolved || isDispatched) ? (
+                                    <Undo2 className="w-2.5 h-2.5" aria-hidden="true" />
                                   ) : (
-                                    <Mail className="w-2.5 h-2.5" />
+                                    <Mail className="w-2.5 h-2.5" aria-hidden="true" />
                                   )
                                 )}
                                 <span>{showSendOrderBlockedAction ? `Send #${earlierUnsentId} first` : showSendReplacementAction ? "Send replacement" : baseActionLabel}</span>

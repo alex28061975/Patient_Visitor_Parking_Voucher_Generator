@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
-import { X, Check, Calendar, Car, User, Phone, Mail, Building2, MapPin, Tag } from "lucide-react";
+import { X, Check, Calendar, Car, User, Phone, Mail, Building2, MapPin, Tag, Pencil, AlertTriangle } from "lucide-react";
 import { 
   CsvPermitRecord, 
   ParsedVoucherData, 
@@ -533,8 +533,8 @@ function EditRecordModalComponent({
         {/* Modal Header */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 dark:border-[#193555] bg-slate-50 dark:bg-[#0b1c2f]">
           <div className="flex items-center gap-3">
-            <div className="w-8 h-8 rounded-lg bg-blue-600/10 dark:bg-blue-500/20 text-blue-600 dark:text-blue-400 flex items-center justify-center text-base">
-              ✏️
+            <div className="w-8 h-8 rounded-lg bg-blue-600/10 dark:bg-blue-500/20 text-blue-600 dark:text-blue-400 flex items-center justify-center">
+              <Pencil className="w-4 h-4" aria-hidden="true" />
             </div>
             <div>
               <h2 id="edit-permit-modal-title" className="text-base font-bold text-slate-800 dark:text-white flex items-center gap-2">
@@ -755,7 +755,7 @@ function EditRecordModalComponent({
           {/* Validation Error Alert */}
           {validationError && (
             <div className="p-3.5 bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-800 rounded-lg text-rose-700 dark:text-rose-300 text-xs flex items-start gap-2.5 whitespace-pre-line animate-in fade-in">
-              <span className="text-base leading-none shrink-0 mt-0.5">⚠️</span>
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
               <div className="flex-1 font-semibold">{validationError}</div>
             </div>
           )}

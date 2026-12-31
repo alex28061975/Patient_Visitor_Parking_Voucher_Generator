@@ -53,7 +53,7 @@ export function VoucherImportBlockedModal({
                 id="voucher-blocked-title"
                 className="text-base sm:text-lg font-bold text-gray-900 dark:text-white flex items-center gap-2"
               >
-                <span>⚠️ Import Blocked: Found invalid voucher date ranges!</span>
+                <span>Import Blocked: Found invalid voucher date ranges!</span>
               </h3>
               <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 mt-0.5">
                 Every row must have <span className="font-semibold text-amber-700 dark:text-amber-300 font-mono">VALIDFROM</span> and <span className="font-semibold text-amber-700 dark:text-amber-300 font-mono">VALIDTO</span> with a duration of exactly 6 days (7 days inclusive, e.g. 05/06/2026 to 11/06/2026).

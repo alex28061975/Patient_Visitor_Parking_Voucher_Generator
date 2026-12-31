@@ -164,7 +164,7 @@ function recordBlocklistSyncFailure(errorMessage: string) {
       if (!wasAlreadyStale) {
         window.dispatchEvent(new CustomEvent("app-toast", {
           detail: {
-            message: `⚠️ Central blocklist sync failed (${errorMessage}). Cached local rules may be outdated.`,
+            message: `Central blocklist sync failed (${errorMessage}). Cached local rules may be outdated.`,
             type: "warning"
           }
         }));
