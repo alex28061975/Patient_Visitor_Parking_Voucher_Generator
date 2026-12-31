@@ -30,7 +30,8 @@ import {
   Hourglass,
   MoreVertical,
   ShieldCheck,
-  Car
+  Car,
+  Clock
 } from "lucide-react";
 import { 
   CsvPermitRecord, 
@@ -3685,8 +3686,9 @@ function DispatchCentreComponent({
                           <span>SENT</span>
                         </span>
                       ) : (
-                        <span className="border border-amber-300 dark:border-[#FF9F0A]/40 bg-amber-50 dark:bg-[#FF9F0A]/15 text-amber-700 dark:text-[#FF9F0A] font-bold px-2 py-0.5 rounded text-[9px] tracking-wider uppercase inline-flex items-center justify-center whitespace-nowrap">
-                          PENDING
+                        <span className="border border-blue-300 dark:border-blue-500/40 bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-400 font-bold px-2 py-0.5 rounded text-[9px] tracking-wider uppercase inline-flex items-center justify-center gap-1 whitespace-nowrap">
+                          <Clock className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                          <span>PENDING</span>
                         </span>
                       )}
                     </td>
