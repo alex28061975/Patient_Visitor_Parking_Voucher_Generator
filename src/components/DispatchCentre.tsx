@@ -31,7 +31,8 @@ import {
   MoreVertical,
   ShieldCheck,
   Car,
-  Clock
+  Clock,
+  AlertTriangle
 } from "lucide-react";
 import { 
   CsvPermitRecord, 
@@ -82,6 +83,8 @@ import {
 import { checkIsRecordDispatched, isRecordMatch, isPlaceholderVrm, getPrimaryDispatchKey, getRecordPrimaryKey, getRecordKeys, buildReplacementFormUpdate, getRowState, startQrClipboardWrite, ClipboardWriteSession, formatReappliedNoticeText } from "../utils/dispatchUtils";
 import { safeLocalStorage } from "../utils/safeLocalStorage";
 import { isVrmSilentBlockedSync } from "../lib/blocklist";
+import { fetchPermitVrmHistoryFromSupabase, type PermitVrmHistoryResult } from "../lib/supabase";
+import { buildVrmHistoryIndex, evaluateRecordVrmCheck, mergePermitHistoryRecords, normalizeVrmForVrmCheck } from "../utils/vrmHistoryCheck";
 import { RecipientChoiceModal } from "./RecipientChoiceModal";
 import { RedConfirmModal } from "./RedConfirmModal";
 import {
@@ -149,6 +152,7 @@ interface DispatchCentreProps {
   emailTracking?: Record<string, { status: "SENT"; sentAt?: string; trackingId?: string }>;
   onReappliedNoticesChange?: (notices: string[]) => void;
   requestedStatusFilter?: { status: "ALL" | "PENDING" | "SENT" | "CANCELLED" | "REPLACED" | "BLOCKED" | "REPLACEMENT" | "REAPPLIED"; seq: number } | null;
+  vrmHistoryLoader?: () => Promise<PermitVrmHistoryResult>;
 }
 
 const formatDate = (dateStr?: any) => {
@@ -442,7 +446,8 @@ function DispatchCentreComponent({
   onPreviewRecord,
   emailTracking = {},
   onReappliedNoticesChange,
-  requestedStatusFilter
+  requestedStatusFilter,
+  vrmHistoryLoader
 }: DispatchCentreProps) {
   const HEADER_BOX = "inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md text-xs font-mono font-semibold leading-none whitespace-nowrap bg-slate-100 dark:bg-[#07152b] border border-slate-200 dark:border-[#132A4A] text-slate-800 dark:text-slate-200";
   const isControlled = searchQueryProp !== undefined;
@@ -1074,6 +1079,43 @@ function DispatchCentreComponent({
     return notices;
   }, [baseRecords, vrmIndexMap, dispatchedKeysSet, unsentKeysSet, dispatchDates, emailTracking]);
 
+  const [vrmHistoryState, setVrmHistoryState] = useState<{
+    status: "loading" | "ready" | "unavailable";
+    records: CsvPermitRecord[];
+  }>({ status: "loading", records: [] });
+
+  useEffect(() => {
+    let cancelled = false;
+    const loader = vrmHistoryLoader ?? fetchPermitVrmHistoryFromSupabase;
+    setVrmHistoryState({ status: "loading", records: [] });
+    Promise.resolve()
+      .then(() => loader())
+      .then((res) => {
+        if (cancelled) return;
+        if (!res || res.error) {
+          setVrmHistoryState({ status: "unavailable", records: [] });
+        } else {
+          setVrmHistoryState({
+            status: "ready",
+            records: Array.isArray(res.records) ? res.records : []
+          });
+        }
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setVrmHistoryState({ status: "unavailable", records: [] });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [vrmHistoryLoader]);
+
+  const vrmHistoryIndex = useMemo(() => {
+    if (vrmHistoryState.status !== "ready") return null;
+    const merged = mergePermitHistoryRecords(vrmHistoryState.records, database);
+    return buildVrmHistoryIndex(merged);
+  }, [vrmHistoryState, database]);
+
   const reappliedCount = reappliedNotices.length;
 
   const lastReportedNoticesRef = useRef<string>("");
@@ -1683,6 +1725,35 @@ function DispatchCentreComponent({
   const [openActionDropdownKey, setOpenActionDropdownKey] = useState<string | null>(null);
   const [actionDropdownAnchorRect, setActionDropdownAnchorRect] = useState<DOMRect | null>(null);
   const actionDropdownRef = useRef<HTMLDivElement>(null);
+  const [openVrmWarningKey, setOpenVrmWarningKey] = useState<string | null>(null);
+  const [vrmWarningAnchorRect, setVrmWarningAnchorRect] = useState<DOMRect | null>(null);
+  const vrmWarningPopoverRef = useRef<HTMLDivElement>(null);
+  const [dismissedVrmWarnings, setDismissedVrmWarnings] = useState<Set<string>>(() => {
+    try {
+      const raw = safeLocalStorage.getItem("parkpass_dismissed_vrm_warnings");
+      if (!raw) return new Set();
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? new Set(parsed.filter((v): v is string => typeof v === "string")) : new Set();
+    } catch {
+      return new Set();
+    }
+  });
+  const dismissVrmWarning = useCallback((dismissKey: string) => {
+    if (dismissKey) {
+      setDismissedVrmWarnings((prev) => {
+        const next = new Set(prev);
+        next.add(dismissKey);
+        try {
+          safeLocalStorage.setItem("parkpass_dismissed_vrm_warnings", JSON.stringify(Array.from(next)));
+        } catch {
+          // Ignore storage quota/availability errors
+        }
+        return next;
+      });
+    }
+    setOpenVrmWarningKey(null);
+    setVrmWarningAnchorRect(null);
+  }, []);
   const [replacedEditModalInfo, setReplacedEditModalInfo] = useState<{
     rowId: string;
     replacedById: string;
@@ -1760,6 +1831,33 @@ function DispatchCentreComponent({
       document.removeEventListener("keydown", handleEscapeKey);
     };
   }, [openActionDropdownKey]);
+
+  useEffect(() => {
+    if (!openVrmWarningKey) return;
+    function handleVrmWarningOutside(event: MouseEvent) {
+      const target = event.target as Node | null;
+      if (
+        vrmWarningPopoverRef.current &&
+        !vrmWarningPopoverRef.current.contains(target) &&
+        !(target instanceof Element && target.closest("[data-vrm-warning-trigger]"))
+      ) {
+        setOpenVrmWarningKey(null);
+        setVrmWarningAnchorRect(null);
+      }
+    }
+    function handleEscapeKey(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        setOpenVrmWarningKey(null);
+        setVrmWarningAnchorRect(null);
+      }
+    }
+    document.addEventListener("mousedown", handleVrmWarningOutside);
+    document.addEventListener("keydown", handleEscapeKey);
+    return () => {
+      document.removeEventListener("mousedown", handleVrmWarningOutside);
+      document.removeEventListener("keydown", handleEscapeKey);
+    };
+  }, [openVrmWarningKey]);
 
   useEffect(() => {
     setCurrentPage(1);
@@ -3098,6 +3196,16 @@ function DispatchCentreComponent({
       </div>
 
       <div className="w-full mt-4 border border-slate-200 dark:border-[#163657] rounded-xl bg-white dark:bg-[#061424] overflow-hidden shadow-xs dark:shadow-inner">
+        {vrmHistoryState.status === "unavailable" && (
+          <div
+            data-testid="vrm-history-unavailable"
+            role="status"
+            className="flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-medium text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/35 border-b border-amber-200 dark:border-amber-800/50"
+          >
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span>VRM history check unavailable</span>
+          </div>
+        )}
         <div ref={tableContainerRef} className="overflow-x-auto w-full">
           <table className="min-w-[1180px] w-full text-xs text-left border-collapse table-auto">
             <thead className="bg-slate-50 dark:bg-[#081b30] border-b border-slate-200 dark:border-[#163657] text-slate-600 dark:text-slate-300 font-bold uppercase tracking-wider text-[10px] sticky top-0 z-10 select-none">
@@ -3540,7 +3648,213 @@ function DispatchCentreComponent({
                     </td>
 
                     <td className="py-3 px-3 font-mono font-normal text-slate-900 dark:text-white uppercase border-r border-slate-100 dark:border-[#102947]/60 whitespace-nowrap text-[10px]">
-                      {record.vrm ? String(record.vrm).toUpperCase() : "-"}
+                      {(() => {
+                        const vrmCheck = evaluateRecordVrmCheck(
+                          record,
+                          vrmHistoryIndex,
+                          vrmHistoryState.status === "unavailable"
+                        );
+                        const displayVrm = record.vrm ? String(record.vrm).toUpperCase() : "-";
+                        const normalizedCurrentVrm = normalizeVrmForVrmCheck(record.vrm);
+                        const vrmDismissKey = normalizedCurrentVrm ? `${rowKey}|${normalizedCurrentVrm}` : "";
+                        const isVrmWarningDismissed = Boolean(vrmDismissKey && dismissedVrmWarnings.has(vrmDismissKey));
+                        const hasVrmWarning =
+                          !isCancelledRow &&
+                          !isBlocked &&
+                          !isReplacedReapplicationRow &&
+                          !isVrmWarningDismissed &&
+                          (vrmCheck.overSevenChars || vrmCheck.historyMismatch);
+                        const isVrmWarningOpen = hasVrmWarning && openVrmWarningKey === rowKey;
+
+                        const groupedPrevVrms: Array<{ vrm: string; ids: string[] }> = [];
+                        if (vrmCheck.historyMismatch) {
+                          const prevVrmMap = new Map<string, string[]>();
+                          for (const m of vrmCheck.matches) {
+                            let ids = prevVrmMap.get(m.vrm);
+                            if (!ids) {
+                              ids = [];
+                              prevVrmMap.set(m.vrm, ids);
+                              groupedPrevVrms.push({ vrm: m.vrm, ids });
+                            }
+                            const idLabel = `#${m.id}`;
+                            if (!ids.includes(idLabel)) ids.push(idLabel);
+                          }
+                        }
+
+                        const rowEmailDisplay = String(record.email || record.driverEmail || "").trim();
+                        const rowPhoneDisplay = String(record.phone || "").trim();
+                        const rowNameDisplay = vrmCheck.matchedNameDisplay ? toTitleCase(vrmCheck.matchedNameDisplay) : "";
+                        const popoverCheckVrmEligibility = isVrmWarningOpen ? getCheckVrmEligibility(record) : null;
+
+                        const popoverTop = (() => {
+                          if (!vrmWarningAnchorRect) return 0;
+                          if (typeof window === "undefined") return vrmWarningAnchorRect.bottom + 6;
+                          const approxHeight = 210;
+                          if (
+                            vrmWarningAnchorRect.bottom + approxHeight + 12 > window.innerHeight &&
+                            vrmWarningAnchorRect.top > approxHeight + 12
+                          ) {
+                            return Math.max(8, vrmWarningAnchorRect.top - approxHeight - 6);
+                          }
+                          return vrmWarningAnchorRect.bottom + 6;
+                        })();
+                        const popoverLeft = (() => {
+                          if (!vrmWarningAnchorRect) return 12;
+                          if (typeof window === "undefined") return Math.max(12, vrmWarningAnchorRect.left - 12);
+                          return Math.max(12, Math.min(vrmWarningAnchorRect.left - 12, window.innerWidth - 404));
+                        })();
+
+                        return (
+                          <div className="inline-flex items-center gap-1.5">
+                            <span className={hasVrmWarning ? "font-semibold" : undefined}>
+                              {displayVrm}
+                            </span>
+                            {hasVrmWarning && (
+                              <button
+                                type="button"
+                                data-testid="vrm-warning-badge"
+                                data-vrm-warning-trigger="true"
+                                aria-expanded={isVrmWarningOpen}
+                                aria-label={`Check this VRM: ${displayVrm}`}
+                                title="Check this VRM"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  if (isVrmWarningOpen) {
+                                    setOpenVrmWarningKey(null);
+                                    setVrmWarningAnchorRect(null);
+                                  } else {
+                                    setOpenActionDropdownKey(null);
+                                    setActionDropdownAnchorRect(null);
+                                    setActiveUserPopoverKey(null);
+                                    setPopoverAnchorRect(null);
+                                    setOpenVrmWarningKey(rowKey);
+                                    setVrmWarningAnchorRect(e.currentTarget.getBoundingClientRect());
+                                  }
+                                }}
+                                className="inline-flex items-center justify-center w-[19px] h-[19px] rounded border border-amber-500/80 bg-amber-500/15 hover:bg-amber-500/25 text-amber-600 dark:text-amber-400 shrink-0 cursor-pointer transition-colors"
+                              >
+                                <AlertTriangle className="w-3 h-3" aria-hidden="true" />
+                              </button>
+                            )}
+                            {isVrmWarningOpen && vrmWarningAnchorRect && createPortal(
+                              <div
+                                ref={vrmWarningPopoverRef}
+                                data-testid="vrm-warning-popover"
+                                role="dialog"
+                                aria-label={`Check this VRM: ${displayVrm}`}
+                                className="fixed z-[99999] w-[380px] max-w-[calc(100vw-24px)] rounded-xl border border-amber-500/80 bg-white dark:bg-[#071c36] text-slate-800 dark:text-slate-100 shadow-2xl px-4 py-3.5 text-left font-sans normal-case tracking-normal"
+                                style={{ top: `${popoverTop}px`, left: `${popoverLeft}px` }}
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <div className="flex items-center gap-1.5 text-slate-900 dark:text-white font-bold leading-snug">
+                                  <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-300 shrink-0" aria-hidden="true" />
+                                  <span className="text-[13px]">Check this VRM: {displayVrm}</span>
+                                </div>
+                                {vrmCheck.overSevenChars && (
+                                  <p className="mt-1 text-[12px] text-slate-700 dark:text-slate-200 leading-snug">
+                                    Longer than 7 characters.
+                                  </p>
+                                )}
+                                {vrmCheck.historyMismatch && (
+                                  <>
+                                    <div className="mt-2 space-y-0.5 text-[12px] text-slate-700 dark:text-slate-200 leading-snug">
+                                      {vrmCheck.matchedEmail && rowEmailDisplay && (
+                                        <p>✓ Same email: {rowEmailDisplay}</p>
+                                      )}
+                                      {vrmCheck.matchedPhone && rowPhoneDisplay && (
+                                        <p>✓ Same phone: {rowPhoneDisplay}</p>
+                                      )}
+                                      {vrmCheck.matchedName && rowNameDisplay && (
+                                        <p>Also same name: {rowNameDisplay}</p>
+                                      )}
+                                    </div>
+                                    <p className="mt-2 text-[12px] text-slate-700 dark:text-slate-200 leading-snug">
+                                      Used before:{" "}
+                                      {groupedPrevVrms.map((g, idx) => (
+                                        <React.Fragment key={g.vrm}>
+                                          {idx > 0 && ", "}
+                                          <strong className="font-bold text-slate-900 dark:text-white">{g.vrm}</strong>{" "}
+                                          ({g.ids.join(", ")})
+                                        </React.Fragment>
+                                      ))}
+                                      .{" "}
+                                      <strong className="font-bold text-slate-900 dark:text-white">{displayVrm}</strong>{" "}
+                                      never used.
+                                    </p>
+                                  </>
+                                )}
+                                <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    data-testid="vrm-warning-report-btn"
+                                    disabled={!popoverCheckVrmEligibility?.allowed}
+                                    title={popoverCheckVrmEligibility?.allowed ? `Email ${popoverCheckVrmEligibility.driverEmail}` : popoverCheckVrmEligibility?.reason}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      if (!popoverCheckVrmEligibility?.allowed) return;
+                                      setOpenVrmWarningKey(null);
+                                      setVrmWarningAnchorRect(null);
+                                      handleCheckVehicleRegistration(record, permitFromISO);
+                                    }}
+                                    className={`px-2.5 py-1 rounded-md border transition-colors ${
+                                      popoverCheckVrmEligibility?.allowed
+                                        ? "border-slate-300 dark:border-[#2a4a72] bg-slate-50 dark:bg-[#0d2444] text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-[#15345c] cursor-pointer"
+                                        : "border-slate-200 dark:border-[#1c3452] bg-slate-100/70 dark:bg-[#0a1a30] text-slate-400 dark:text-slate-500 cursor-not-allowed opacity-70"
+                                    }`}
+                                  >
+                                    <span className="text-[11px] font-medium whitespace-nowrap">Report wrong VRM</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    data-testid="vrm-warning-edit-btn"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setOpenVrmWarningKey(null);
+                                      setVrmWarningAnchorRect(null);
+                                      setSelectedRowRecord(record);
+                                      onSelectRecord(record);
+                                      if (onEditRecord) {
+                                        const resolvedCode =
+                                          displayCode && displayCode !== "-" && displayCode !== "CANCELLED" && displayCode !== "BLOCKED"
+                                            ? displayCode
+                                            : "";
+                                        const finalVoucherForRecord = isCancelled
+                                          ? "CANCELLED"
+                                          : (isBlocked ? "BLOCKED" : resolvedCode);
+                                        onEditRecord(
+                                          {
+                                            ...record,
+                                            voucherCode: finalVoucherForRecord,
+                                            prePaidCode: finalVoucherForRecord,
+                                            status: isDispatched ? "SENT" : (record.status || "PENDING"),
+                                            isDispatched
+                                          },
+                                          resolvedCode
+                                        );
+                                      }
+                                    }}
+                                    className="px-2.5 py-1 rounded-md border border-slate-300 dark:border-[#2a4a72] bg-slate-50 dark:bg-[#0d2444] text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-[#15345c] cursor-pointer transition-colors"
+                                  >
+                                    <span className="text-[11px] font-medium whitespace-nowrap">Edit</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    data-testid="vrm-warning-dismiss-btn"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      dismissVrmWarning(vrmDismissKey);
+                                    }}
+                                    className="px-2.5 py-1 rounded-md border border-slate-300 dark:border-[#2a4a72] bg-slate-50 dark:bg-[#0d2444] text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-[#15345c] cursor-pointer transition-colors"
+                                  >
+                                    <span className="text-[11px] font-medium whitespace-nowrap">VRM is correct</span>
+                                  </button>
+                                </div>
+                              </div>,
+                              document.body
+                            )}
+                          </div>
+                        );
+                      })()}
                     </td>
 
                     <td className="py-3 px-3 font-mono font-normal border-r border-slate-100 dark:border-[#102947]/60 whitespace-nowrap text-[10px]">

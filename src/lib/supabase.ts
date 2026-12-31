@@ -596,6 +596,100 @@ export const fetchPermitsFromSupabase = async (options?: { daysLimit?: number | 
   }
 };
 
+export interface PermitVrmHistoryResult {
+  records: CsvPermitRecord[];
+  error: string | null;
+}
+
+/**
+ * Read-only fetch of the full permits history from Supabase for VRM mismatch checking.
+ * Paginates across all rows with no date cutoff and selects only the fields needed.
+ */
+export const fetchPermitVrmHistoryFromSupabase = async (): Promise<PermitVrmHistoryResult> => {
+  const client = getSupabaseClient();
+  if (!client) {
+    return { records: [], error: 'Supabase not configured' };
+  }
+
+  try {
+    const allData: SupabasePermit[] = [];
+    let page = 0;
+    const pageSize = 1000;
+    let hasMore = true;
+    let includeCancellationReason = true;
+
+    while (hasMore) {
+      const from = page * pageSize;
+      const to = from + pageSize - 1;
+      const initial: any = await client
+        .from('permits')
+        .select(
+          includeCancellationReason
+            ? 'id, vrm, driver_name, phone, email, voucher_code, date_required, start_time, completion_time, created_at, cancellation_reason'
+            : 'id, vrm, driver_name, phone, email, voucher_code, date_required, start_time, completion_time, created_at'
+        )
+        .range(from, to)
+        .order('id', { ascending: true });
+      let data: any[] | null = initial.data;
+      let error = initial.error;
+
+      if (
+        error &&
+        includeCancellationReason &&
+        String(error.message || '').toLowerCase().includes('cancellation_reason')
+      ) {
+        includeCancellationReason = false;
+        const retry: any = await client
+          .from('permits')
+          .select('id, vrm, driver_name, phone, email, voucher_code, date_required, start_time, completion_time, created_at')
+          .range(from, to)
+          .order('id', { ascending: true });
+        data = retry.data;
+        error = retry.error;
+      }
+
+      if (error) {
+        console.warn('VRM history check lookup failed:', error);
+        return { records: [], error: error.message || 'VRM history lookup failed' };
+      }
+
+      if (data && data.length > 0) {
+        allData.push(...(data as SupabasePermit[]));
+        if (data.length < pageSize) {
+          hasMore = false;
+        } else {
+          page++;
+        }
+      } else {
+        hasMore = false;
+      }
+    }
+
+    const records: CsvPermitRecord[] = allData.map((item: SupabasePermit) => ({
+      id: item.id,
+      formId: item.id,
+      hospital: '',
+      ward: '',
+      dateRequired: item.date_required || '',
+      vrm: item.vrm || '',
+      driverName: item.driver_name || '',
+      phone: item.phone || '',
+      email: item.email || '',
+      voucherCode: item.voucher_code || '',
+      startTime: item.start_time || undefined,
+      completionTime: item.completion_time || undefined,
+      createdAt: item.created_at || undefined,
+      created_at: item.created_at || undefined,
+      cancellationReason: item.cancellation_reason || undefined
+    }));
+
+    return { records, error: null };
+  } catch (err: any) {
+    console.warn('VRM history check exception:', err);
+    return { records: [], error: err?.message || 'VRM history lookup failed' };
+  }
+};
+
 export const syncPermitsToSupabase = async (records: CsvPermitRecord[], replaceAll: boolean = false): Promise<boolean> => {
   const client = getSupabaseClient();
   if (!client) return false;
