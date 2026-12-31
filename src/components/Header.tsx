@@ -11,7 +11,10 @@ import {
   HardDrive,
   RefreshCw,
   LogOut,
-  AlertTriangle
+  AlertTriangle,
+  Sun,
+  Moon,
+  Download
 } from "lucide-react";
 
 interface HeaderProps {
@@ -80,16 +83,9 @@ function HeaderInner({
   return (
     <header className="park-header no-print">
       <div className="park-header-main">
-        {/* Window control dots: Close, Minimize, Maximize */}
-        <div className="window-control-dots" aria-hidden="true">
-          <span className="window-dot dot-close" title="Close" />
-          <span className="window-dot dot-minimize" title="Minimize" />
-          <span className="window-dot dot-maximize" title="Maximize" />
-        </div>
-
         {/* QR Code Icon */}
         <div className="park-qr-icon-wrapper" title="QR Code Permit Management">
-          <QrCode className="w-7 h-7 text-[#5bdcff] dark:text-[#38bdf8]" />
+          <QrCode className="w-5 h-5 text-[#5bdcff] dark:text-[#38bdf8]" />
         </div>
 
         {/* Main Title */}
@@ -148,7 +144,7 @@ function HeaderInner({
             onClick={onExportExcel}
             title="Export database to Excel / CSV"
           >
-            <FileSpreadsheet className="w-4 h-4 text-emerald-400" />
+            <Download className="w-4 h-4 text-emerald-400" />
             <span>Export</span>
           </button>
         )}
@@ -301,17 +297,19 @@ function HeaderInner({
         </div>
 
         {/* Dark Mode toggle */}
-        <div className="park-dark-mode">
-          <span>{darkMode ? "Dark Mode" : "Light Mode"}</span>
-          <button 
-            type="button" 
-            className={`park-switch ${darkMode ? "is-on" : ""}`} 
-            onClick={onToggleDarkMode} 
-            aria-label={darkMode ? "Switch to light mode" : "Switch to dark mode"}
-          >
-            <span />
-          </button>
-        </div>
+        <button
+          type="button"
+          className="park-header-btn park-icon-btn"
+          onClick={onToggleDarkMode}
+          title="Toggle dark mode"
+          aria-label={darkMode ? "Switch to light mode" : "Switch to dark mode"}
+        >
+          {darkMode ? (
+            <Sun className="w-4 h-4 text-amber-400" aria-hidden="true" />
+          ) : (
+            <Moon className="w-4 h-4" aria-hidden="true" />
+          )}
+        </button>
 
         {onSignOut && (
           <>
@@ -338,9 +336,9 @@ function HeaderInner({
                 }
               }}
               title={userEmail ? `Sign out (${userEmail})` : "Sign out"}
-              className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md text-xs font-mono font-semibold leading-none whitespace-nowrap bg-slate-100 dark:bg-[#07152b] border border-slate-200 dark:border-[#132A4A] text-slate-800 dark:text-slate-200 hover:border-rose-500 dark:hover:border-rose-500 hover:text-rose-600 dark:hover:text-rose-400 active:translate-y-[1px] transition-colors cursor-pointer shrink-0 select-none"
+              className="park-header-btn park-signout-btn shrink-0 whitespace-nowrap"
             >
-              <LogOut size={14} className="shrink-0" aria-hidden="true" />
+              <LogOut className="w-4 h-4 shrink-0" aria-hidden="true" />
               <span>Sign out</span>
             </span>
           </>
