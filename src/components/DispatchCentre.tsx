@@ -2835,16 +2835,16 @@ function DispatchCentreComponent({
             })()}
           </div>
 
-          <div className="hidden lg:block w-px h-7 bg-slate-300 dark:bg-slate-600/80 shrink-0" aria-hidden="true" />
+          <div className="w-px h-6 bg-slate-300 dark:bg-slate-600 shrink-0" aria-hidden="true" />
 
           <div className="flex items-center justify-center gap-2 shrink-0 mx-auto xl:mx-0">
             <button
               type="button"
               onClick={onBrowseConcessions}
-              className="flex items-center gap-1.5 bg-[#1A73E8] hover:bg-[#1557b0] text-white rounded-lg h-8 px-3 text-[11px] font-medium transition-colors whitespace-nowrap shadow-sm cursor-pointer"
+              className="flex items-center gap-1.5 bg-[#1A73E8] hover:bg-[#1557b0] text-white rounded-lg h-8 px-3 transition-colors whitespace-nowrap shadow-sm cursor-pointer"
             >
               <Upload className="w-3.5 h-3.5 shrink-0" />
-              <span>Concessions</span>
+              <span className="text-[11px] font-medium leading-none">Concessions</span>
               <span className="bg-blue-600/60 text-white text-xs font-bold px-1.5 py-0.5 rounded-full font-mono leading-none">
                 {totalDbCount.toLocaleString('en-GB')}
               </span>
@@ -2854,17 +2854,17 @@ function DispatchCentreComponent({
               type="button"
               onClick={onBrowseVouchers}
               title={`Available ${voucherSummary.breakdown.available} · Used ${voucherSummary.breakdown.used} · Withdrawn ${voucherSummary.breakdown.withdrawn} · Older batches ${voucherSummary.breakdown.expired}`}
-              className="flex items-center gap-1.5 bg-[#1A73E8] hover:bg-[#1557b0] text-white rounded-lg h-8 px-3 text-[11px] font-medium transition-colors whitespace-nowrap shadow-sm cursor-pointer"
+              className="flex items-center gap-1.5 bg-[#1A73E8] hover:bg-[#1557b0] text-white rounded-lg h-8 px-3 transition-colors whitespace-nowrap shadow-sm cursor-pointer"
             >
               <Upload className="w-3.5 h-3.5 shrink-0" />
-              <span>Vouchers</span>
+              <span className="text-[11px] font-medium leading-none">Vouchers</span>
               <span className="bg-blue-600/60 text-white text-xs font-bold px-1.5 py-0.5 rounded-full font-mono leading-none">
                 {totalVouchersCount.toLocaleString('en-GB')}
               </span>
             </button>
           </div>
 
-          <div className="hidden lg:block w-px h-7 bg-slate-300 dark:bg-slate-600/80 shrink-0" aria-hidden="true" />
+          <div className="w-px h-6 bg-slate-300 dark:bg-slate-600 shrink-0" aria-hidden="true" />
 
           <div className="flex flex-wrap sm:flex-nowrap items-stretch gap-2 flex-1 basis-0 min-w-fit">
             <span
