@@ -135,10 +135,12 @@ describe('Stock runway chip & calculation', () => {
     assert.ok(stockChip.textContent?.includes('--'));
     assert.ok(stockChip.previousElementSibling?.textContent?.includes('Avg/day'));
     assert.ok(stockChip.nextElementSibling?.textContent?.includes('Cover to'));
+    const headerRow = stockChip.parentElement?.parentElement;
+    assert.ok(headerRow?.textContent?.includes('Concessions'));
+    assert.ok(headerRow?.textContent?.includes('Vouchers'));
     assert.ok(
-      stockChip.nextElementSibling?.nextElementSibling?.textContent?.includes('Selected') &&
-      (stockChip.nextElementSibling?.nextElementSibling?.textContent?.includes('No permit selected') ||
-        stockChip.nextElementSibling?.nextElementSibling?.textContent?.includes('#'))
+      headerRow?.textContent?.includes('Selected') &&
+      (headerRow?.textContent?.includes('No permit selected') || headerRow?.textContent?.includes('#'))
     );
   });
 
@@ -232,13 +234,16 @@ describe('Stock runway chip & calculation', () => {
     );
     assert.ok(chip.innerHTML.includes('text-amber-600'), '10 days should use amber colour');
 
-    // Verify immediate order: Avg/day -> Stock -> Cover to -> Selected
+    // Verify immediate order in left group: Avg/day -> Stock -> Cover to, and Selected in right group
     assert.ok(chip.previousElementSibling?.textContent?.includes('Avg/day'));
     assert.ok(chip.nextElementSibling?.textContent?.includes('Cover to'));
-    assert.ok(
-      chip.nextElementSibling?.nextElementSibling?.textContent?.includes('Selected') &&
-      chip.nextElementSibling?.nextElementSibling?.textContent?.includes('#')
-    );
+    const headerRow2 = chip.parentElement?.parentElement;
+    assert.ok(headerRow2?.textContent?.includes('Selected') && headerRow2?.textContent?.includes('#'));
+    const groupText = Array.from(headerRow2?.children || []).map(c => c.textContent || '');
+    const g1Idx = groupText.findIndex(t => t.includes('Avg/day') && t.includes('Stock') && t.includes('Cover to'));
+    const g2Idx = groupText.findIndex(t => t.includes('Concessions') && t.includes('Vouchers'));
+    const g3Idx = groupText.findIndex(t => t.includes('Selected') && t.includes('Valid') && t.includes('Codes'));
+    assert.ok(g1Idx >= 0 && g2Idx > g1Idx && g3Idx > g2Idx, 'Groups must appear in order: left tiles | Concessions/Vouchers | right tiles');
 
     // Change search/table filter and confirm Stock runway does not change
     const searchInput = container.querySelector('input[placeholder*="Search driver"]') as HTMLInputElement;

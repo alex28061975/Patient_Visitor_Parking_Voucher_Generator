@@ -7,7 +7,6 @@ import {
   ChevronRight,
   Mail, 
   Send, 
-  Navigation,
   Archive, 
   Zap, 
   XSquare, 
@@ -23,8 +22,7 @@ import {
   Search,
   X,
   Filter,
-  FileSpreadsheet,
-  FileText,
+  Upload,
   Pencil,
   Eye,
   User,
@@ -83,7 +81,6 @@ import {
 import { checkIsRecordDispatched, isRecordMatch, isPlaceholderVrm, getPrimaryDispatchKey, getRecordPrimaryKey, getRecordKeys, buildReplacementFormUpdate, getRowState, startQrClipboardWrite, ClipboardWriteSession, formatReappliedNoticeText } from "../utils/dispatchUtils";
 import { safeLocalStorage } from "../utils/safeLocalStorage";
 import { isVrmSilentBlockedSync } from "../lib/blocklist";
-import { VoucherCodePicker } from "./VoucherCodePicker";
 import { RecipientChoiceModal } from "./RecipientChoiceModal";
 import { RedConfirmModal } from "./RedConfirmModal";
 import {
@@ -2743,84 +2740,42 @@ function DispatchCentreComponent({
   return (
     <section className="w-full bg-white dark:bg-[#030C1B] border border-slate-200 dark:border-[#0D223C] rounded-2xl p-4 md:p-6 shadow-2xl text-slate-700 dark:text-slate-200 transition-colors">
       <div className="flex flex-col gap-3 pb-4 border-b border-slate-200 dark:border-[#0D223C]">
-        <div className="flex flex-wrap items-center gap-3 w-full pb-0.5">
-          <div className="flex items-center gap-3 shrink-0 mr-2">
-            <div className="w-8 h-8 rounded-full bg-[#1877F2] flex items-center justify-center shadow-md shadow-blue-500/20 text-white shrink-0">
-              <Navigation className="w-4 h-4 fill-white text-white" />
-            </div>
-            <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white tracking-tight whitespace-nowrap shrink-0">
-              Permit Dispatch Centre
-            </h2>
-          </div>
-
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={onBrowseConcessions}
-              className="flex items-center gap-1.5 bg-[#1A73E8] hover:bg-[#1557b0] text-white rounded-lg h-8 px-3 text-xs font-semibold transition-colors whitespace-nowrap shadow-sm cursor-pointer"
-            >
-              <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" />
-              <span>Concessions</span>
-              <span className="bg-blue-600/60 text-white text-[11px] px-1.5 py-0.5 rounded-full font-mono">
-                {totalDbCount.toLocaleString('en-GB')}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={onBrowseVouchers}
-              title={`Available ${voucherSummary.breakdown.available} · Used ${voucherSummary.breakdown.used} · Withdrawn ${voucherSummary.breakdown.withdrawn} · Older batches ${voucherSummary.breakdown.expired}`}
-              className="flex items-center gap-1.5 bg-[#1A73E8] hover:bg-[#1557b0] text-white rounded-lg h-8 px-3 text-xs font-semibold transition-colors whitespace-nowrap shadow-sm cursor-pointer"
-            >
-              <FileText className="w-3.5 h-3.5 shrink-0" />
-              <span>Vouchers</span>
-              <span className="bg-blue-600/60 text-white text-[11px] px-1.5 py-0.5 rounded-full font-mono">
-                {totalVouchersCount.toLocaleString('en-GB')}
-              </span>
-            </button>
-          </div>
-
-          <div className="flex flex-wrap items-stretch gap-2 flex-1 min-w-0">
+        <div className="flex flex-wrap items-center gap-2.5 w-full pb-0.5">
+          <div className="flex flex-wrap sm:flex-nowrap items-stretch gap-2 flex-1 basis-0 min-w-fit">
             <span
               role="button"
               tabIndex={0}
               onClick={handleCycleAvgPeriod}
               onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); handleCycleAvgPeriod(); } }}
               title={`Average codes used per day over the last ${avgPeriodDays} days. Cancelled permits excluded. Click to change period.`}
-              className="flex-1 min-w-[116px] flex items-center gap-2 px-2.5 py-1.5 rounded-xl border border-blue-200/80 dark:border-blue-500/30 bg-gradient-to-br from-blue-50/95 via-white to-blue-50/60 dark:from-blue-950/55 dark:via-[#07152b] dark:to-blue-950/30 shadow-sm shadow-blue-500/10 dark:shadow-blue-950/40 hover:border-blue-400 dark:hover:border-blue-400 hover:ring-2 hover:ring-blue-500/20 active:translate-y-[1px] transition cursor-pointer select-none"
+              className="flex-1 min-w-fit flex items-center justify-center gap-1.5 h-9 px-2.5 rounded-xl border border-blue-200/80 dark:border-blue-500/30 bg-gradient-to-br from-blue-50/95 via-white to-blue-50/60 dark:from-blue-950/55 dark:via-[#07152b] dark:to-blue-950/30 shadow-sm shadow-blue-500/10 dark:shadow-blue-950/40 hover:border-blue-400 dark:hover:border-blue-400 hover:ring-2 hover:ring-blue-500/20 active:translate-y-[1px] transition cursor-pointer select-none whitespace-nowrap"
             >
-              <span className="w-6 h-6 rounded-md bg-blue-500 dark:bg-blue-600 text-white flex items-center justify-center shrink-0 shadow-sm shadow-blue-500/25">
-                <TrendingUp size={13} className="shrink-0" />
+              <span className="w-5 h-5 rounded-md bg-blue-500 dark:bg-blue-600 text-white flex items-center justify-center shrink-0 shadow-sm shadow-blue-500/25">
+                <TrendingUp size={12} className="shrink-0" />
               </span>
-              <span className="flex flex-col min-w-0 leading-tight">
-                <span className="text-[10px] font-medium uppercase tracking-wider text-blue-700/85 dark:text-blue-300/85 whitespace-nowrap">
-                  Avg/day
-                </span>
-                <span className="flex items-center gap-1.5 text-xs font-bold font-mono whitespace-nowrap">
-                  <span className="text-emerald-600 dark:text-emerald-400">
-                    {avgCodesPerDay.toFixed(1)}
-                  </span>
-                  <span className="text-[10px] font-semibold leading-none px-1.5 py-0.5 rounded-md bg-blue-100 text-blue-700 dark:bg-blue-500/25 dark:text-blue-200">
-                    {avgPeriodDays}d
-                  </span>
-                </span>
+              <span className="text-[11px] font-medium text-blue-700/85 dark:text-blue-300/85 whitespace-nowrap">
+                Avg/day
+              </span>
+              <span className="text-xs font-bold font-mono text-emerald-600 dark:text-emerald-400 whitespace-nowrap">
+                {avgCodesPerDay.toFixed(1)}
+              </span>
+              <span className="text-[10px] font-semibold font-mono leading-none px-1.5 py-0.5 rounded-md bg-blue-100 text-blue-700 dark:bg-blue-500/25 dark:text-blue-200 whitespace-nowrap">
+                {avgPeriodDays}d
               </span>
             </span>
 
             <span
               title={stockRunway.title}
-              className="flex-1 min-w-[92px] flex items-center gap-2 px-2.5 py-1.5 rounded-xl border border-cyan-200/80 dark:border-cyan-500/30 bg-gradient-to-br from-cyan-50/95 via-white to-cyan-50/60 dark:from-cyan-950/55 dark:via-[#07152b] dark:to-cyan-950/30 shadow-sm shadow-cyan-500/10 dark:shadow-cyan-950/40"
+              className="flex-1 min-w-fit flex items-center justify-center gap-1.5 h-9 px-2.5 rounded-xl border border-cyan-200/80 dark:border-cyan-500/30 bg-gradient-to-br from-cyan-50/95 via-white to-cyan-50/60 dark:from-cyan-950/55 dark:via-[#07152b] dark:to-cyan-950/30 shadow-sm shadow-cyan-500/10 dark:shadow-cyan-950/40 whitespace-nowrap"
             >
-              <span className="w-6 h-6 rounded-md bg-cyan-500 dark:bg-cyan-600 text-white flex items-center justify-center shrink-0 shadow-sm shadow-cyan-500/25">
-                <Hourglass size={13} className="shrink-0" />
+              <span className="w-5 h-5 rounded-md bg-cyan-500 dark:bg-cyan-600 text-white flex items-center justify-center shrink-0 shadow-sm shadow-cyan-500/25">
+                <Hourglass size={12} className="shrink-0" />
               </span>
-              <span className="flex flex-col min-w-0 leading-tight">
-                <span className="text-[10px] font-medium uppercase tracking-wider text-cyan-700/85 dark:text-cyan-300/85 whitespace-nowrap">
-                  Stock
-                </span>
-                <span className={`text-xs font-bold font-mono whitespace-nowrap ${stockRunway.colorClass}`}>
-                  {stockRunway.label}
-                </span>
+              <span className="text-[11px] font-medium text-cyan-700/85 dark:text-cyan-300/85 whitespace-nowrap">
+                Stock
+              </span>
+              <span className={`text-xs font-bold font-mono whitespace-nowrap ${stockRunway.colorClass}`}>
+                {stockRunway.label}
               </span>
             </span>
 
@@ -2861,38 +2816,69 @@ function DispatchCentreComponent({
                 <span
                   data-testid="voucher-cover-badge"
                   title={coverTitle}
-                  className={`flex-1 min-w-[122px] flex items-center gap-2 px-2.5 py-1.5 rounded-xl border ${coverTileClass}`}
+                  className={`flex-1 min-w-fit flex items-center justify-center gap-1.5 h-9 px-2.5 rounded-xl border whitespace-nowrap ${coverTileClass}`}
                 >
-                  <span className={`w-6 h-6 rounded-md text-white flex items-center justify-center shrink-0 shadow-sm ${coverIconBoxClass}`}>
-                    <ShieldCheck size={13} className="shrink-0" />
+                  <span className={`w-5 h-5 rounded-md text-white flex items-center justify-center shrink-0 shadow-sm ${coverIconBoxClass}`}>
+                    <ShieldCheck size={12} className="shrink-0" />
                   </span>
-                  <span className="flex flex-col min-w-0 leading-tight">
-                    <span className={`flex items-center gap-1 text-[10px] font-medium uppercase tracking-wider whitespace-nowrap ${coverLabelClass}`}>
-                      <span className="text-[9px] leading-none select-none">{coverIcon}</span>
-                      <span>Cover to </span>
-                    </span>
-                    <span className="text-xs font-bold font-mono whitespace-nowrap">
-                      {coverDetail}
-                    </span>
+                  {(isRedCover || isAmberCover) && (
+                    <span className={`text-[9px] leading-none select-none shrink-0 ${coverLabelClass}`}>{coverIcon}</span>
+                  )}
+                  <span className={`text-[11px] font-medium whitespace-nowrap ${coverLabelClass}`}>
+                    Cover to{" "}
+                  </span>
+                  <span className="text-xs font-bold font-mono whitespace-nowrap">
+                    {coverDetail}
                   </span>
                 </span>
               );
             })()}
+          </div>
 
+          <div className="hidden lg:block w-px h-7 bg-slate-300 dark:bg-slate-600/80 shrink-0" aria-hidden="true" />
+
+          <div className="flex items-center justify-center gap-2 shrink-0 mx-auto xl:mx-0">
+            <button
+              type="button"
+              onClick={onBrowseConcessions}
+              className="flex items-center gap-1.5 bg-[#1A73E8] hover:bg-[#1557b0] text-white rounded-lg h-8 px-3 text-[11px] font-medium transition-colors whitespace-nowrap shadow-sm cursor-pointer"
+            >
+              <Upload className="w-3.5 h-3.5 shrink-0" />
+              <span>Concessions</span>
+              <span className="bg-blue-600/60 text-white text-xs font-bold px-1.5 py-0.5 rounded-full font-mono leading-none">
+                {totalDbCount.toLocaleString('en-GB')}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onBrowseVouchers}
+              title={`Available ${voucherSummary.breakdown.available} · Used ${voucherSummary.breakdown.used} · Withdrawn ${voucherSummary.breakdown.withdrawn} · Older batches ${voucherSummary.breakdown.expired}`}
+              className="flex items-center gap-1.5 bg-[#1A73E8] hover:bg-[#1557b0] text-white rounded-lg h-8 px-3 text-[11px] font-medium transition-colors whitespace-nowrap shadow-sm cursor-pointer"
+            >
+              <Upload className="w-3.5 h-3.5 shrink-0" />
+              <span>Vouchers</span>
+              <span className="bg-blue-600/60 text-white text-xs font-bold px-1.5 py-0.5 rounded-full font-mono leading-none">
+                {totalVouchersCount.toLocaleString('en-GB')}
+              </span>
+            </button>
+          </div>
+
+          <div className="hidden lg:block w-px h-7 bg-slate-300 dark:bg-slate-600/80 shrink-0" aria-hidden="true" />
+
+          <div className="flex flex-wrap sm:flex-nowrap items-stretch gap-2 flex-1 basis-0 min-w-fit">
             <span
               title={activeRecord ? `Selected permit #${activeRecord.formId || activeRecord.id} · ${activeRecord.vrm || 'No VRM'}` : "No permit selected"}
-              className="flex-1 min-w-fit shrink-0 flex items-center gap-2 px-2.5 py-1.5 rounded-xl border border-purple-200/80 dark:border-purple-500/30 bg-gradient-to-br from-purple-50/95 via-white to-purple-50/60 dark:from-purple-950/55 dark:via-[#07152b] dark:to-purple-950/30 shadow-sm shadow-purple-500/10 dark:shadow-purple-950/40"
+              className="flex-1 min-w-fit shrink-0 flex items-center justify-center gap-1.5 h-9 px-2.5 rounded-xl border border-purple-200/80 dark:border-purple-500/30 bg-gradient-to-br from-purple-50/95 via-white to-purple-50/60 dark:from-purple-950/55 dark:via-[#07152b] dark:to-purple-950/30 shadow-sm shadow-purple-500/10 dark:shadow-purple-950/40 whitespace-nowrap"
             >
-              <span className="w-6 h-6 rounded-md bg-purple-500 dark:bg-purple-600 text-white flex items-center justify-center shrink-0 shadow-sm shadow-purple-500/25">
-                <Car size={13} className="shrink-0" />
+              <span className="w-5 h-5 rounded-md bg-purple-500 dark:bg-purple-600 text-white flex items-center justify-center shrink-0 shadow-sm shadow-purple-500/25">
+                <Car size={12} className="shrink-0" />
               </span>
-              <span className="flex flex-col shrink-0 leading-tight">
-                <span className="text-[10px] font-medium uppercase tracking-wider text-purple-700/85 dark:text-purple-300/85 whitespace-nowrap">
-                  Selected
-                </span>
-                <span className="text-xs font-bold font-mono text-purple-950 dark:text-purple-100 whitespace-nowrap">
-                  {activeRecord ? `#${activeRecord.formId || activeRecord.id} · ${activeRecord.vrm || 'No VRM'}` : "No permit selected"}
-                </span>
+              <span className="text-[11px] font-medium text-purple-700/85 dark:text-purple-300/85 whitespace-nowrap">
+                Selected
+              </span>
+              <span className="text-xs font-bold font-mono text-purple-950 dark:text-purple-100 whitespace-nowrap">
+                {activeRecord ? `#${activeRecord.formId || activeRecord.id} · ${activeRecord.vrm || 'No VRM'}` : "No permit selected"}
               </span>
             </span>
 
@@ -2905,18 +2891,16 @@ function DispatchCentreComponent({
               return (
                 <span
                   title={`${fromUK} – ${toUK}`}
-                  className="flex-1 min-w-[122px] flex items-center gap-2 px-2.5 py-1.5 rounded-xl border border-pink-200/80 dark:border-pink-500/30 bg-gradient-to-br from-pink-50/95 via-white to-pink-50/60 dark:from-pink-950/55 dark:via-[#07152b] dark:to-pink-950/30 shadow-sm shadow-pink-500/10 dark:shadow-pink-950/40"
+                  className="flex-1 min-w-fit flex items-center justify-center gap-1.5 h-9 px-2.5 rounded-xl border border-pink-200/80 dark:border-pink-500/30 bg-gradient-to-br from-pink-50/95 via-white to-pink-50/60 dark:from-pink-950/55 dark:via-[#07152b] dark:to-pink-950/30 shadow-sm shadow-pink-500/10 dark:shadow-pink-950/40 whitespace-nowrap"
                 >
-                  <span className="w-6 h-6 rounded-md bg-pink-500 dark:bg-pink-600 text-white flex items-center justify-center shrink-0 shadow-sm shadow-pink-500/25">
-                    <Calendar size={13} className="shrink-0" />
+                  <span className="w-5 h-5 rounded-md bg-pink-500 dark:bg-pink-600 text-white flex items-center justify-center shrink-0 shadow-sm shadow-pink-500/25">
+                    <Calendar size={12} className="shrink-0" />
                   </span>
-                  <span className="flex flex-col min-w-0 leading-tight">
-                    <span className="text-[10px] font-medium uppercase tracking-wider text-pink-700/85 dark:text-pink-300/85 whitespace-nowrap">
-                      Valid
-                    </span>
-                    <span className="text-xs font-bold font-mono text-pink-950 dark:text-pink-100 whitespace-nowrap">
-                      {shortFrom} – {shortTo}
-                    </span>
+                  <span className="text-[11px] font-medium text-pink-700/85 dark:text-pink-300/85 whitespace-nowrap">
+                    Valid
+                  </span>
+                  <span className="text-xs font-bold font-mono text-pink-950 dark:text-pink-100 whitespace-nowrap">
+                    {shortFrom} – {shortTo}
                   </span>
                 </span>
               );
@@ -2935,51 +2919,30 @@ function DispatchCentreComponent({
               return (
                 <div
                   title={`${availableCount} of ${totalInWindow} codes left for ${formatDateUK(w.fromISO)} – ${formatDateUK(w.toISO)}`}
-                  className="flex-1 min-w-[126px] flex items-center gap-2 px-2.5 py-1.5 rounded-xl border border-amber-200/80 dark:border-amber-500/30 bg-gradient-to-br from-amber-50/95 via-white to-amber-50/60 dark:from-amber-950/55 dark:via-[#07152b] dark:to-amber-950/30 shadow-sm shadow-amber-500/10 dark:shadow-amber-950/40"
+                  className="flex-1 min-w-fit flex items-center justify-center gap-1.5 h-9 px-2.5 rounded-xl border border-amber-200/80 dark:border-amber-500/30 bg-gradient-to-br from-amber-50/95 via-white to-amber-50/60 dark:from-amber-950/55 dark:via-[#07152b] dark:to-amber-950/30 shadow-sm shadow-amber-500/10 dark:shadow-amber-950/40 whitespace-nowrap"
                 >
-                  <span className="w-6 h-6 rounded-md bg-amber-500 dark:bg-amber-600 text-white flex items-center justify-center shrink-0 shadow-sm shadow-amber-500/25">
-                    <QrCode size={13} className="shrink-0" />
+                  <span className="w-5 h-5 rounded-md bg-amber-500 dark:bg-amber-600 text-white flex items-center justify-center shrink-0 shadow-sm shadow-amber-500/25">
+                    <QrCode size={12} className="shrink-0" />
                   </span>
-                  <div className="flex flex-col min-w-0 leading-tight flex-1">
-                    <span className="text-[10px] font-medium uppercase tracking-wider text-amber-800/85 dark:text-amber-300/85 whitespace-nowrap">
-                      Codes
-                    </span>
-                    <div className="flex items-center gap-1.5 text-xs font-bold font-mono whitespace-nowrap">
-                      {needsWarningIcon && <span className="text-amber-500 text-[10px]">▲</span>}
-                      <span className={countColor}>
-                        {availableCount}/{totalInWindow}
-                      </span>
-                      <div className="w-10 h-1.5 bg-amber-200/70 dark:bg-slate-800 rounded-full overflow-hidden shrink-0">
-                        <div className={`h-full ${barColor} transition-all`} style={{ width: `${pct}%` }} />
-                      </div>
-                    </div>
+                  <span className="text-[11px] font-medium text-amber-800/85 dark:text-amber-300/85 whitespace-nowrap">
+                    Codes
+                  </span>
+                  {needsWarningIcon && <span className="text-amber-500 text-[10px] leading-none">▲</span>}
+                  <span className={`text-xs font-bold font-mono whitespace-nowrap ${countColor}`}>
+                    {availableCount}/{totalInWindow}
+                  </span>
+                  <div className="w-9 h-1.5 bg-amber-200/70 dark:bg-slate-800 rounded-full overflow-hidden shrink-0">
+                    <div className={`h-full ${barColor} transition-all`} style={{ width: `${pct}%` }} />
                   </div>
                 </div>
               );
             })()}
-          </div>
-
-          <div className="flex items-center gap-2 shrink-0">
-            <VoucherCodePicker
-              codes={filteredUnusedVouchers}
-              onSelect={(code) => { void handleActiveDateCodeSelect(code); }}
-              disabled={filteredUnusedVouchers.length === 0 || isReplacingCode}
-              placeholder={
-                vouchersDatabase.length === 0
-                  ? "-- No Vouchers Uploaded --"
-                  : filteredUnusedVouchers.length === 0
-                    ? "-- 0 Available --"
-                    : isReplacingCode
-                      ? "Replacing..."
-                      : "-- Choose Code --"
-              }
-            />
 
             {filteredUnusedVouchers.length === 0 && vouchersDatabase.length > 0 && (
               <button
                 type="button"
                 onClick={onBrowseVouchers}
-                className="bg-rose-600 hover:bg-rose-700 text-white rounded-lg h-8 px-2.5 text-xs font-semibold transition-colors whitespace-nowrap shadow-sm cursor-pointer"
+                className="bg-rose-600 hover:bg-rose-700 text-white rounded-lg h-9 px-2.5 text-xs font-semibold transition-colors whitespace-nowrap shadow-sm cursor-pointer shrink-0"
               >
                 Upload new batch
               </button>

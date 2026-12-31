@@ -600,7 +600,7 @@ describe('DispatchCentre Row Render & Replacement Lock Test Suite (row_render.te
     let coverBadge = container.querySelector('[data-testid="voucher-cover-badge"]');
     let warningBadge = container.querySelector('[data-testid="voucher-batch-warning-badge"]');
     assert.ok(coverBadge, 'Scenario G: Single coverage badge must render for active codes');
-    assert.ok(coverBadge.textContent?.includes('●') && coverBadge.textContent?.includes('Cover to 19/12 ·'), `Expected green Cover to 19/12 pill, got: ${coverBadge.textContent}`);
+    assert.ok(coverBadge.textContent?.includes('Cover to 19/12 ·') && !coverBadge.textContent?.includes('●'), `Expected green Cover to 19/12 tile without leading dot, got: ${coverBadge.textContent}`);
     assert.equal(warningBadge, null, 'Scenario G: No duplicate warning pill should render');
 
     // 1b) Active batch with validFrom 6 calendar days from today -> single amber pill (▲ Cover to DD/MM · 6d)
@@ -1909,28 +1909,16 @@ describe('DispatchCentre Row Render & Replacement Lock Test Suite (row_render.te
       const row3243 = getRowById('3243');
       assert.ok(row3243, '#3243 should be visible when filtered to REPLACED');
 
-      // Select #3243 and try Choose Code picker -> refused, onSaveRecord not called, error shown
+      // Select #3243; top Choose Code dropdown has been removed
       await act(async () => {
         row3243.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
       });
-      const pickerInput = container.querySelector('input[role="combobox"]') as HTMLInputElement | null;
-      assert.ok(pickerInput, 'Choose Code VoucherCodePicker must render');
-      await act(async () => {
-        pickerInput.focus();
-      });
-      const freeOption = Array.from(container.querySelectorAll('[role="option"]')).find(el =>
-        el.textContent?.includes('FREE_CODE_99')
-      ) as HTMLElement | undefined;
-      assert.ok(freeOption, 'FREE_CODE_99 option should appear in Choose Code picker');
-      await act(async () => {
-        freeOption.dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true }));
-        freeOption.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
-      });
-      assert.equal(savedRecords.length, 0, 'Choose Code on REPLACED row #3243 must not call onSaveRecord');
-      assert.ok(
-        container.textContent?.includes(expectedMsg),
-        'Choose Code on REPLACED row #3243 must show the blocked error message'
+      assert.equal(
+        container.querySelector('input[role="combobox"]'),
+        null,
+        'Top Choose Code VoucherCodePicker must be removed from DispatchCentre header row'
       );
+      assert.equal(savedRecords.length, 0, 'Selecting REPLACED row #3243 must not call onSaveRecord');
 
       // Click Edit on #3243 -> opens popup instead of editor
       const editBtn3243 = Array.from(row3243.querySelectorAll('button')).find(
