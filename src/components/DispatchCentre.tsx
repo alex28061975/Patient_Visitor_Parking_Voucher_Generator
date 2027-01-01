@@ -4250,126 +4250,207 @@ function DispatchCentreComponent({
                               ) : (
                                 <span className="inline-block w-[22px]" aria-hidden="true" />
                               )}
-                              {isDropdownOpen && actionDropdownAnchorRect && createPortal(
-                                <div
-                                  ref={actionDropdownRef}
-                                  role="menu"
-                                  aria-label="Fallback permit actions"
-                                  className="fixed z-[99999] min-w-[190px] bg-white dark:bg-[#071b30] border border-slate-200 dark:border-[#1e436c] rounded-md shadow-xl py-1 text-left"
-                                  style={{
-                                    top: `${actionDropdownAnchorRect.bottom + 4}px`,
-                                    right: `${Math.max(12, window.innerWidth - actionDropdownAnchorRect.right)}px`
-                                  }}
-                                  onClick={(e) => e.stopPropagation()}
-                                >
-                                  {canShowFallbackAction && (
-                                    <button
-                                      type="button"
-                                      role="menuitem"
-                                      disabled={isActionBusy || showSendOrderBlockedAction}
-                                      title={showSendOrderBlockedAction ? sendOrderBlockedTooltip : undefined}
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        setOpenActionDropdownKey(null);
-                                        setActionDropdownAnchorRect(null);
-                                        handleAction(record, isDispatched, replacementPending, isCancelled);
-                                      }}
-                                      className={`w-full flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-medium transition-colors ${
-                                        showSendOrderBlockedAction
-                                          ? "text-slate-400 dark:text-slate-500 cursor-not-allowed opacity-60"
-                                          : "text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#0d2847] cursor-pointer"
-                                      }`}
-                                    >
-                                      <Mail className="w-3 h-3 text-slate-500 dark:text-slate-400" />
-                                      <span>{fallbackActionLabel}</span>
-                                    </button>
-                                  )}
-                                  {canOpenCancelledNoEmailOption && (
-                                    <button
-                                      type="button"
-                                      role="menuitem"
-                                      disabled={isActionBusy}
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        setOpenActionDropdownKey(null);
-                                        setActionDropdownAnchorRect(null);
-                                        handleCancelNoEmail(record);
-                                      }}
-                                      className="w-full flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#0d2847] cursor-pointer transition-colors"
-                                    >
-                                      <XSquare className="w-3 h-3 text-slate-500 dark:text-slate-400" />
-                                      <span>Cancel – no email</span>
-                                    </button>
-                                  )}
-                                  {canShowReportWrongEmail && wrongEmailEligibility && (
-                                    <button
-                                      type="button"
-                                      role="menuitem"
-                                      disabled={!wrongEmailEligibility.allowed}
-                                      title={wrongEmailEligibility.allowed ? `Email ${wrongEmailEligibility.requesterEmail}` : wrongEmailEligibility.reason}
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        if (!wrongEmailEligibility.allowed) return;
-                                        setOpenActionDropdownKey(null);
-                                        setActionDropdownAnchorRect(null);
-                                        handleReportWrongEmail(record, permitFromISO);
-                                      }}
-                                      className={`w-full flex items-start gap-1.5 px-3 py-1.5 text-[10px] font-medium transition-colors text-left ${
-                                        wrongEmailEligibility.allowed
-                                          ? "border-l-2 border-amber-500 text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-500/15 cursor-pointer"
-                                          : "text-slate-400 dark:text-slate-500 cursor-not-allowed opacity-70"
-                                      }`}
-                                    >
-                                      <Mail
-                                        className={`w-3 h-3 mt-0.5 shrink-0 ${
-                                          wrongEmailEligibility.allowed
-                                            ? "text-amber-700 dark:text-amber-300"
-                                            : "text-slate-500 dark:text-slate-400"
-                                        }`}
-                                      />
-                                      <span className="flex flex-col leading-tight">
-                                        <span>Report wrong email</span>
-                                        {!wrongEmailEligibility.allowed && wrongEmailEligibility.reason && (
-                                          <span className="text-[9px] font-normal text-slate-400 dark:text-slate-500 mt-0.5">
-                                            {wrongEmailEligibility.reason}
-                                          </span>
+                              {isDropdownOpen && actionDropdownAnchorRect && (() => {
+                                const hasTopSection = Boolean(canShowFallbackAction || canOpenCancelledNoEmailOption);
+                                const showWrongEmailItem = Boolean(canShowReportWrongEmail && wrongEmailEligibility);
+                                const showCheckVrmItem = Boolean(canShowCheckVrm && checkVrmEligibility);
+                                const hasReportSection = showWrongEmailItem || showCheckVrmItem;
+                                const estimatedMenuHeight =
+                                  (hasTopSection ? (canShowFallbackAction ? 36 : 0) + (canOpenCancelledNoEmailOption ? 36 : 0) + 12 : 0) +
+                                  (hasReportSection ? 26 + (showWrongEmailItem ? 60 : 0) + (showCheckVrmItem ? 60 : 0) : 0) +
+                                  20;
+                                const spaceBelow = window.innerHeight - actionDropdownAnchorRect.bottom - 12;
+                                const spaceAbove = actionDropdownAnchorRect.top - 12;
+                                const openUpward = spaceBelow < estimatedMenuHeight && spaceAbove > spaceBelow;
+                                const maxMenuHeight = Math.max(120, Math.min(window.innerHeight - 24, openUpward ? spaceAbove : spaceBelow));
+
+                                return createPortal(
+                                  <div
+                                    ref={actionDropdownRef}
+                                    role="menu"
+                                    aria-label="Fallback permit actions"
+                                    className="fixed z-[99999] w-[232px] overflow-y-auto rounded-xl border border-slate-200/90 dark:border-[#1e436c]/90 bg-gradient-to-b from-white to-slate-50/95 dark:from-[#0b2342] dark:to-[#07182f] p-2 shadow-[0_18px_42px_-12px_rgba(15,23,42,0.28)] dark:shadow-[0_20px_48px_-10px_rgba(0,0,0,0.68)] text-left"
+                                    style={{
+                                      ...(openUpward
+                                        ? { bottom: `${Math.max(12, window.innerHeight - actionDropdownAnchorRect.top + 4)}px` }
+                                        : { top: `${actionDropdownAnchorRect.bottom + 4}px` }),
+                                      right: `${Math.max(12, window.innerWidth - actionDropdownAnchorRect.right)}px`,
+                                      maxHeight: `${maxMenuHeight}px`
+                                    }}
+                                    onClick={(e) => e.stopPropagation()}
+                                  >
+                                    {hasTopSection && (
+                                      <div className="space-y-0.5">
+                                        {canShowFallbackAction && (
+                                          <button
+                                            type="button"
+                                            role="menuitem"
+                                            disabled={isActionBusy || showSendOrderBlockedAction}
+                                            title={showSendOrderBlockedAction ? sendOrderBlockedTooltip : undefined}
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              setOpenActionDropdownKey(null);
+                                              setActionDropdownAnchorRect(null);
+                                              handleAction(record, isDispatched, replacementPending, isCancelled);
+                                            }}
+                                            className={`w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-[11px] font-medium transition-colors ${
+                                              showSendOrderBlockedAction
+                                                ? "text-slate-400 dark:text-slate-500 cursor-not-allowed opacity-60"
+                                                : "text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#113159]/80 cursor-pointer"
+                                            }`}
+                                          >
+                                            <Mail className="w-3.5 h-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
+                                            <span>{fallbackActionLabel}</span>
+                                          </button>
                                         )}
-                                      </span>
-                                    </button>
-                                  )}
-                                  {canShowCheckVrm && checkVrmEligibility && (
-                                    <button
-                                      type="button"
-                                      role="menuitem"
-                                      disabled={!checkVrmEligibility.allowed}
-                                      title={checkVrmEligibility.allowed ? `Email ${checkVrmEligibility.driverEmail}` : checkVrmEligibility.reason}
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        if (!checkVrmEligibility.allowed) return;
-                                        setOpenActionDropdownKey(null);
-                                        setActionDropdownAnchorRect(null);
-                                        handleCheckVehicleRegistration(record, permitFromISO);
-                                      }}
-                                      className={`w-full flex items-start gap-1.5 px-3 py-1.5 text-[10px] font-medium transition-colors text-left ${
-                                        checkVrmEligibility.allowed
-                                          ? "text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#0d2847] cursor-pointer"
-                                          : "text-slate-400 dark:text-slate-500 cursor-not-allowed opacity-70"
-                                      }`}
-                                    >
-                                      <Mail className="w-3 h-3 mt-0.5 shrink-0 text-slate-500 dark:text-slate-400" />
-                                      <span className="flex flex-col leading-tight">
-                                        <span>Report wrong VRM</span>
-                                        {!checkVrmEligibility.allowed && checkVrmEligibility.reason && (
-                                          <span className="text-[9px] font-normal text-slate-400 dark:text-slate-500 mt-0.5">
-                                            {checkVrmEligibility.reason}
-                                          </span>
+                                        {canOpenCancelledNoEmailOption && (
+                                          <button
+                                            type="button"
+                                            role="menuitem"
+                                            disabled={isActionBusy}
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              setOpenActionDropdownKey(null);
+                                              setActionDropdownAnchorRect(null);
+                                              handleCancelNoEmail(record);
+                                            }}
+                                            className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#113159]/80 cursor-pointer transition-colors"
+                                          >
+                                            <XSquare className="w-3.5 h-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
+                                            <span>Cancel – no email</span>
+                                          </button>
                                         )}
-                                      </span>
-                                    </button>
-                                  )}
-                                </div>,
-                                document.body
-                              )}
+                                      </div>
+                                    )}
+                                    {hasReportSection && (
+                                      <div className={hasTopSection ? "pt-2 mt-1.5 border-t border-slate-200/80 dark:border-[#1e436c]/70" : ""}>
+                                        <div className="px-1 pb-1.5 text-[9.5px] font-bold uppercase tracking-[0.08em] text-slate-500 dark:text-slate-400 select-none">
+                                          REPORT A PROBLEM
+                                        </div>
+                                        <div className="space-y-1.5">
+                                          {showWrongEmailItem && wrongEmailEligibility && (
+                                            <button
+                                              type="button"
+                                              role="menuitem"
+                                              disabled={!wrongEmailEligibility.allowed}
+                                              title={wrongEmailEligibility.allowed ? `Email ${wrongEmailEligibility.requesterEmail}` : wrongEmailEligibility.reason}
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                if (!wrongEmailEligibility.allowed) return;
+                                                setOpenActionDropdownKey(null);
+                                                setActionDropdownAnchorRect(null);
+                                                handleReportWrongEmail(record, permitFromISO);
+                                              }}
+                                              className={`group w-full flex items-center gap-2.5 p-2 rounded-lg border transition-all text-left ${
+                                                wrongEmailEligibility.allowed
+                                                  ? "bg-amber-50/75 dark:bg-amber-500/[0.08] border-amber-200/90 dark:border-amber-500/25 hover:border-amber-400 dark:hover:border-amber-400/70 hover:bg-amber-50 dark:hover:bg-amber-500/[0.15] hover:shadow-[0_0_0_1px_rgba(245,158,11,0.18),0_4px_14px_-4px_rgba(245,158,11,0.35)] cursor-pointer"
+                                                  : "bg-slate-100/80 dark:bg-slate-800/45 border-slate-200/80 dark:border-slate-700/60 cursor-not-allowed opacity-80"
+                                              }`}
+                                            >
+                                              <span
+                                                className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${
+                                                  wrongEmailEligibility.allowed
+                                                    ? "bg-amber-500 text-white shadow-sm"
+                                                    : "bg-slate-300 dark:bg-slate-700 text-slate-500 dark:text-slate-400"
+                                                }`}
+                                              >
+                                                <Mail className="w-3.5 h-3.5" aria-hidden="true" />
+                                              </span>
+                                              <span className="min-w-0 flex-1 flex flex-col leading-tight">
+                                                <span
+                                                  className={`text-[11px] font-semibold ${
+                                                    wrongEmailEligibility.allowed
+                                                      ? "text-amber-900 dark:text-amber-200"
+                                                      : "text-slate-500 dark:text-slate-400"
+                                                  }`}
+                                                >
+                                                  Report wrong email
+                                                </span>
+                                                <span
+                                                  className={`text-[9.5px] font-normal mt-0.5 leading-snug ${
+                                                    wrongEmailEligibility.allowed
+                                                      ? "text-amber-700/85 dark:text-amber-300/75"
+                                                      : "text-slate-400 dark:text-slate-500"
+                                                  }`}
+                                                >
+                                                  {wrongEmailEligibility.allowed
+                                                    ? "Email the requester"
+                                                    : (wrongEmailEligibility.reason || "Unavailable")}
+                                                </span>
+                                              </span>
+                                              {wrongEmailEligibility.allowed && (
+                                                <ChevronRight
+                                                  className="w-3.5 h-3.5 shrink-0 text-amber-500/80 dark:text-amber-400/80 transition-transform group-hover:translate-x-0.5"
+                                                  aria-hidden="true"
+                                                />
+                                              )}
+                                            </button>
+                                          )}
+                                          {showCheckVrmItem && checkVrmEligibility && (
+                                            <button
+                                              type="button"
+                                              role="menuitem"
+                                              disabled={!checkVrmEligibility.allowed}
+                                              title={checkVrmEligibility.allowed ? `Email ${checkVrmEligibility.driverEmail}` : checkVrmEligibility.reason}
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                if (!checkVrmEligibility.allowed) return;
+                                                setOpenActionDropdownKey(null);
+                                                setActionDropdownAnchorRect(null);
+                                                handleCheckVehicleRegistration(record, permitFromISO);
+                                              }}
+                                              className={`group w-full flex items-center gap-2.5 p-2 rounded-lg border transition-all text-left ${
+                                                checkVrmEligibility.allowed
+                                                  ? "bg-blue-50/75 dark:bg-blue-500/[0.08] border-blue-200/90 dark:border-blue-500/25 hover:border-blue-400 dark:hover:border-blue-400/70 hover:bg-blue-50 dark:hover:bg-blue-500/[0.15] hover:shadow-[0_0_0_1px_rgba(59,130,246,0.18),0_4px_14px_-4px_rgba(59,130,246,0.35)] cursor-pointer"
+                                                  : "bg-slate-100/80 dark:bg-slate-800/45 border-slate-200/80 dark:border-slate-700/60 cursor-not-allowed opacity-80"
+                                              }`}
+                                            >
+                                              <span
+                                                className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${
+                                                  checkVrmEligibility.allowed
+                                                    ? "bg-blue-600 dark:bg-blue-500 text-white shadow-sm"
+                                                    : "bg-slate-300 dark:bg-slate-700 text-slate-500 dark:text-slate-400"
+                                                }`}
+                                              >
+                                                <Car className="w-3.5 h-3.5" aria-hidden="true" />
+                                              </span>
+                                              <span className="min-w-0 flex-1 flex flex-col leading-tight">
+                                                <span
+                                                  className={`text-[11px] font-semibold ${
+                                                    checkVrmEligibility.allowed
+                                                      ? "text-blue-900 dark:text-blue-200"
+                                                      : "text-slate-500 dark:text-slate-400"
+                                                  }`}
+                                                >
+                                                  Report wrong VRM
+                                                </span>
+                                                <span
+                                                  className={`text-[9.5px] font-normal mt-0.5 leading-snug ${
+                                                    checkVrmEligibility.allowed
+                                                      ? "text-blue-700/85 dark:text-blue-300/75"
+                                                      : "text-slate-400 dark:text-slate-500"
+                                                  }`}
+                                                >
+                                                  {checkVrmEligibility.allowed
+                                                    ? "Email the driver"
+                                                    : (checkVrmEligibility.reason || "Unavailable")}
+                                                </span>
+                                              </span>
+                                              {checkVrmEligibility.allowed && (
+                                                <ChevronRight
+                                                  className="w-3.5 h-3.5 shrink-0 text-blue-500/80 dark:text-blue-400/80 transition-transform group-hover:translate-x-0.5"
+                                                  aria-hidden="true"
+                                                />
+                                              )}
+                                            </button>
+                                          )}
+                                        </div>
+                                      </div>
+                                    )}
+                                  </div>,
+                                  document.body
+                                );
+                              })()}
                               <button
                                 type="button"
                                 onClick={(e) => {
