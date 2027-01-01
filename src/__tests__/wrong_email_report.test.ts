@@ -1048,4 +1048,81 @@ describe('Report wrong email feature', () => {
       container.remove();
     }
   });
+
+  it('formats all-capitals, all-lowercase, and apostrophe names in Report wrong email and Report wrong VRM emails without changing stored names', () => {
+    const capsRecord = {
+      driverName: 'NICHOLAS ROBERT GARROWAY',
+      requesterName: 'GARROWAY, NICHOLAS (BARTS HEALTH NHS TRUST)'
+    };
+    const lowerRecord = {
+      driverName: 'nicholas robert garroway',
+      requesterName: 'nicholas robert garroway'
+    };
+
+    const wrongEmailCaps = getWrongEmailReportContent({
+      vrm: 'AB24XYZ',
+      driverName: capsRecord.driverName,
+      requesterName: capsRecord.requesterName,
+      driverEmail: 'driver@example.com',
+      validFrom: '2026-12-22'
+    });
+    assert.ok(wrongEmailCaps.plainText.includes('Dear Nicholas Garroway,'));
+    assert.ok(wrongEmailCaps.plainText.includes('for Nicholas Robert Garroway, vehicle AB24XYZ'));
+
+    const wrongEmailLower = getWrongEmailReportContent({
+      vrm: 'AB24XYZ',
+      driverName: lowerRecord.driverName,
+      requesterName: lowerRecord.requesterName,
+      driverEmail: 'driver@example.com',
+      validFrom: '2026-12-22'
+    });
+    assert.ok(wrongEmailLower.plainText.includes('Dear Nicholas Robert Garroway,'));
+    assert.ok(wrongEmailLower.plainText.includes('for Nicholas Robert Garroway, vehicle AB24XYZ'));
+
+    const wrongVrmCaps = getCheckVrmContent({
+      vrm: 'AB24XYZ',
+      driverName: capsRecord.driverName,
+      validFrom: '2026-12-22'
+    });
+    assert.ok(wrongVrmCaps.plainText.includes('Dear Nicholas Robert Garroway,'));
+
+    const wrongVrmLower = getCheckVrmContent({
+      vrm: 'AB24XYZ',
+      driverName: lowerRecord.driverName,
+      validFrom: '2026-12-22'
+    });
+    assert.ok(wrongVrmLower.plainText.includes('Dear Nicholas Robert Garroway,'));
+
+    // Apostrophe names (M'Fum and O'Brien) in both all-caps and all-lowercase
+    for (const [raw, expected] of [
+      ["M'FUM", "M'Fum"],
+      ["m'fum", "M'Fum"],
+      ["O'BRIEN", "O'Brien"],
+      ["o'brien", "O'Brien"],
+      ["O\u2019BRIEN", "O\u2019Brien"]
+    ] as const) {
+      const we = getWrongEmailReportContent({
+        vrm: 'AB24XYZ',
+        driverName: raw,
+        requesterName: raw,
+        driverEmail: 'driver@example.com',
+        validFrom: '2026-12-22'
+      });
+      assert.ok(we.plainText.includes(`Dear ${expected},`), `Expected Dear ${expected}, in wrong-email report for ${raw}`);
+      assert.ok(we.plainText.includes(`for ${expected}, vehicle AB24XYZ`), `Expected for ${expected}, in wrong-email report for ${raw}`);
+
+      const wv = getCheckVrmContent({
+        vrm: 'AB24XYZ',
+        driverName: raw,
+        validFrom: '2026-12-22'
+      });
+      assert.ok(wv.plainText.includes(`Dear ${expected},`), `Expected Dear ${expected}, in wrong-VRM report for ${raw}`);
+    }
+
+    // Stored names remain unchanged
+    assert.equal(capsRecord.driverName, 'NICHOLAS ROBERT GARROWAY');
+    assert.equal(capsRecord.requesterName, 'GARROWAY, NICHOLAS (BARTS HEALTH NHS TRUST)');
+    assert.equal(lowerRecord.driverName, 'nicholas robert garroway');
+    assert.equal(lowerRecord.requesterName, 'nicholas robert garroway');
+  });
 });

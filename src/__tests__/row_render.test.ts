@@ -1270,7 +1270,7 @@ describe('DispatchCentre Row Render & Replacement Lock Test Suite (row_render.te
     }
   });
 
-  it('Scenario L: Repeat User Details popup lists all user permits newest Valid From first with table-matching dates/statuses and scrollable w-72 layout', async () => {
+  it('Scenario L: Repeat User Details popup lists all user permits newest Valid From first with table-matching dates/statuses and scrollable w-80 layout', async () => {
     setupJsdom();
     const React = await import('react');
     const ReactDOMClient = await import('react-dom/client');
@@ -1397,11 +1397,12 @@ describe('DispatchCentre Row Render & Replacement Lock Test Suite (row_render.te
       assert.ok(closeBtn, 'Close repeat user details button must exist');
       const popup = closeBtn.closest('div.fixed') as HTMLElement | null;
       assert.ok(popup, 'Repeat User Details popup portal must render');
-      assert.ok(popup.className.includes('w-72'), 'Popup width must be widened to w-72');
+      assert.ok(popup.className.includes('w-80'), 'Popup width must be w-80');
       assert.ok(popup.textContent?.includes('Repeat User Details'));
       assert.ok(popup.textContent?.includes('Repeat User Test'));
       assert.ok(popup.textContent?.includes(repeatEmail));
-      assert.ok(popup.textContent?.includes('Total concessions submitted'));
+      assert.ok(popup.textContent?.includes('5 concessions'));
+      assert.equal(popup.textContent?.includes('Total concessions submitted'), false, 'Total concessions submitted box must be removed');
       assert.equal(popup.textContent?.includes('First submission'), false, 'First submission row must be removed');
       assert.equal(popup.textContent?.includes('Latest submission'), false, 'Latest submission row must be removed');
 

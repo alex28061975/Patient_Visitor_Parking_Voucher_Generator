@@ -309,7 +309,7 @@ export function formatDriverNameForEmail(name?: string | null): string {
   if (!name || name.trim() === "" || name.trim() === "-") {
     return "Driver";
   }
-  return toTitleCase(name.trim());
+  return titleCaseNamePart(name.trim());
 }
 
 /**
@@ -704,7 +704,7 @@ const SIMPLE_EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 function titleCaseNamePart(input: string): string {
   return input
     .toLowerCase()
-    .replace(/(^|[\s\-'])([a-z])/g, (_match, sep: string, ch: string) => `${sep}${ch.toUpperCase()}`);
+    .replace(/(^|[\s\-'\u2019])([a-z])/g, (_match, sep: string, ch: string) => `${sep}${ch.toUpperCase()}`);
 }
 
 /**
@@ -788,7 +788,10 @@ export function getWrongEmailReportContent(params: WrongEmailReportParams): {
 } {
   const vrm = String(params.vrm || "").trim().toUpperCase();
   const requesterName = formatRequesterDisplayName(params.requesterName) || "Colleague";
-  const driverName = String(params.driverName || "").trim() || "the driver";
+  const rawDriverName = String(params.driverName || "").trim();
+  const driverName = rawDriverName && rawDriverName !== "-"
+    ? formatDriverNameForEmail(rawDriverName)
+    : "the driver";
   const driverEmail = String(params.driverEmail || "").trim();
   const validFromISO = params.validFrom
     ? (normalizePermitDateUKFirstToISO(params.validFrom) || parseDateToISO(params.validFrom) || "")
@@ -853,7 +856,7 @@ export function getCheckVrmContent(params: CheckVrmContentParams): {
   plainText: string;
 } {
   const vrm = String(params.vrm || "").trim().toUpperCase();
-  const driverName = String(params.driverName || "").trim() || "Driver";
+  const driverName = formatDriverNameForEmail(params.driverName);
   const validFromISO = params.validFrom
     ? (normalizePermitDateUKFirstToISO(params.validFrom) || parseDateToISO(params.validFrom) || "")
     : "";
