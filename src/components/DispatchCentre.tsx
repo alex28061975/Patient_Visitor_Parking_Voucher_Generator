@@ -3244,7 +3244,7 @@ function DispatchCentreComponent({
                 <th 
                   scope="col" 
                   onClick={() => handleSort("driverName")}
-                  className={`py-3 px-3 w-[220px] min-w-[220px] max-w-[220px] border-r border-slate-200 dark:border-[#143252]/50 whitespace-nowrap cursor-pointer transition-colors group select-none text-[10px] font-bold uppercase tracking-wider ${
+                  className={`py-3 px-3 w-[200px] min-w-[200px] max-w-[200px] border-r border-slate-200 dark:border-[#143252]/50 whitespace-nowrap cursor-pointer transition-colors group select-none text-[10px] font-bold uppercase tracking-wider ${
                     sortKey === "driverName" ? "bg-blue-50 text-blue-700 dark:bg-[#0c2847] dark:text-[#38bdf8] font-bold" : "hover:bg-slate-100 hover:text-slate-900 dark:hover:bg-[#0b2440] dark:hover:text-white"
                   }`}
                   title="Click to sort by Driver's Name"
@@ -3640,13 +3640,13 @@ function DispatchCentreComponent({
                       {formatSubmittedDateTime(record)}
                     </td>
 
-                    <td className="py-3 px-3 w-[220px] min-w-[220px] max-w-[220px] overflow-hidden font-normal text-slate-900 dark:text-white border-r border-slate-100 dark:border-[#102947]/60 whitespace-nowrap text-[10px] relative">
+                    <td className="py-3 px-3 w-[200px] min-w-[200px] max-w-[200px] overflow-hidden font-normal text-slate-900 dark:text-white border-r border-slate-100 dark:border-[#102947]/60 whitespace-nowrap text-[10px] relative">
                       {(() => {
                         const fullDriverName = record.driverName ? toTitleCase(String(record.driverName)) : "";
                         return (
                           <div className="flex items-center gap-1.5 min-w-0 max-w-full">
                             <span
-                              className="block truncate max-w-[196px]"
+                              className="block truncate max-w-[176px]"
                               title={fullDriverName || undefined}
                             >
                               {fullDriverName || "-"}
