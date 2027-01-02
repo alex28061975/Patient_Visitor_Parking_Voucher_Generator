@@ -4960,7 +4960,8 @@ export function getCancelledNoEmailResolution(
   unsentKeys?: string[] | Set<string>,
   customIsDispatched?: (rec: CsvPermitRecord) => boolean,
   isCancelledOverride?: boolean,
-  emailTracking?: ReplacementEmailTrackingMap | null
+  emailTracking?: ReplacementEmailTrackingMap | null,
+  options?: { includeDispatched?: boolean }
 ): CancelledNoEmailResolution | null {
   if (!record) return null;
   if (isVrmSilentBlockedSync(record.vrm) || String(record.status || "").trim().toUpperCase() === "BLOCKED") {
@@ -4984,7 +4985,7 @@ export function getCancelledNoEmailResolution(
     return null;
   }
 
-  if (isPermitDispatchedForLookup(record, dispatchedKeys, customIsDispatched)) {
+  if (!options?.includeDispatched && isPermitDispatchedForLookup(record, dispatchedKeys, customIsDispatched)) {
     return null;
   }
 
@@ -5065,13 +5066,14 @@ export function getReplacedRowInfo(
   unsentKeys?: string[] | Set<string>,
   customIsDispatched?: (rec: CsvPermitRecord) => boolean,
   isCancelledOverride?: boolean,
-  emailTracking?: ReplacementEmailTrackingMap | null
+  emailTracking?: ReplacementEmailTrackingMap | null,
+  options?: { includeDispatched?: boolean }
 ): ReplacedRowInfo | null {
   if (!record) return null;
   if (isVrmSilentBlockedSync(record.vrm) || String(record.status || "").trim().toUpperCase() === "BLOCKED") {
     return null;
   }
-  if (isPermitDispatchedForLookup(record, dispatchedKeys, customIsDispatched)) {
+  if (!options?.includeDispatched && isPermitDispatchedForLookup(record, dispatchedKeys, customIsDispatched)) {
     return null;
   }
   const statusUpper = String(record.status || "").trim().toUpperCase();
@@ -5109,7 +5111,8 @@ export function getReplacedRowInfo(
     unsentKeys,
     customIsDispatched,
     true,
-    emailTracking
+    emailTracking,
+    options
   );
   if (noEmailResolution?.reason === "replacement_sent" || noEmailResolution?.reason === "original_sent_after_request") {
     const target = noEmailResolution.relatedPermit;
@@ -5207,16 +5210,36 @@ export function findNewestReplacedRecipientForLiveRow(
 
   const liveRowId = String(liveRecord.formId ?? liveRecord.id ?? "").trim();
 
+  // Historical recipient comparison must survive dispatch/Unsend transitions:
+  // treat the live row itself as eligible and include previously dispatched
+  // historical replaced candidates without mutating dispatch state or locking rules.
+  const historicalDispatchedKeys = new Set<string>(toFastStringSet(dispatchedKeys) || []);
+  const liveFormIdStr = liveRecord.formId !== undefined && liveRecord.formId !== null ? String(liveRecord.formId).trim() : "";
+  const liveIdStr = liveRecord.id !== undefined && liveRecord.id !== null ? String(liveRecord.id).trim() : "";
+  if (liveFormIdStr) {
+    historicalDispatchedKeys.add(liveFormIdStr);
+    historicalDispatchedKeys.add(`form_${liveFormIdStr}`);
+  }
+  if (liveIdStr) {
+    historicalDispatchedKeys.add(liveIdStr);
+    historicalDispatchedKeys.add(`id_${liveIdStr}`);
+  }
+  const historicalIsDispatched = (rec: CsvPermitRecord): boolean => {
+    if (isSamePermitRecord(rec, liveRecord)) return true;
+    return isPermitDispatchedForLookup(rec, dispatchedKeys, customIsDispatched);
+  };
+
   const matchingReplaced = candidates.filter((candidate) => {
     if (!candidate || isSamePermitRecord(candidate, liveRecord)) return false;
     const info = getReplacedRowInfo(
       candidate,
       effectiveCandidates,
-      dispatchedKeys,
+      historicalDispatchedKeys,
       unsentKeys,
-      customIsDispatched,
+      historicalIsDispatched,
       undefined,
-      emailTracking
+      emailTracking,
+      { includeDispatched: true }
     );
     if (!info) return false;
     if (info.replacedByPermit && isSamePermitRecord(info.replacedByPermit, liveRecord)) return true;

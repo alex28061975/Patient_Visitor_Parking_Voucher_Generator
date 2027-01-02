@@ -810,9 +810,10 @@ function PermitCardInner({
           ward: data.ward
         };
 
+    const effectiveResendDispatchEmail = (options?.recipientOverride?.email ?? data.email ?? "").toLowerCase().trim();
     let dispatchResult;
     try {
-      dispatchResult = await markAsDispatched?.(data.vrm, data.email, currentTargetRecord);
+      dispatchResult = await markAsDispatched?.(data.vrm, effectiveResendDispatchEmail, currentTargetRecord);
     } catch (err) {
       console.error("Dispatch mutation error:", err);
       rejectQrBlob?.(err);
@@ -2477,7 +2478,7 @@ function PermitCardInner({
     let dispatchResult = true;
     if (!options?.skipDispatch) {
       try {
-        dispatchResult = (await markAsDispatched?.(targetVrm, targetEmail, targetRec)) !== false;
+        dispatchResult = (await markAsDispatched?.(targetVrm, emailRecipient, targetRec)) !== false;
       } catch (err) {
         console.error("Dispatch mutation error:", err);
         rejectQrBlob?.(err);

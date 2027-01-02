@@ -317,7 +317,8 @@ export async function batchCheckIsRecordDispatched(
 export async function markRecordAsDispatched(
   record: CsvPermitRecord,
   dispatchedBy?: string,
-  _notes?: string
+  _notes?: string,
+  recipientEmailOverride?: string
 ): Promise<{ success: boolean; error?: string; isRlsError?: boolean }> {
   const primaryKey = getRecordPrimaryKey(record);
   if (!primaryKey) {
@@ -326,6 +327,7 @@ export async function markRecordAsDispatched(
 
   const todayISO = getTodayISO();
   const dispatchedByName = dispatchedBy || 'System User';
+  const emailToLog = (recipientEmailOverride ?? record.email ?? '').toLowerCase().trim() || undefined;
 
   try {
     // Single consolidated write per send action using the primary Form ID dispatch key
@@ -334,7 +336,7 @@ export async function markRecordAsDispatched(
       todayISO,
       dispatchedByName,
       record.vrm,
-      record.email
+      emailToLog
     );
 
     if (!syncRes.success) {

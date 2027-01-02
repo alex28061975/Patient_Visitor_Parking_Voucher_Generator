@@ -498,7 +498,8 @@ export async function executeReplacementResendTransaction(
   // Mark dispatched and verify persistence; roll back EVERYTHING on failure
   let dispatchOk = false;
   try {
-    dispatchOk = await deps.markAsDispatched(record.vrm, record.email, updatedRecord);
+    const effectiveDispatchEmail = (recipientOverride?.email ?? record.email ?? "").toLowerCase().trim();
+    dispatchOk = await deps.markAsDispatched(record.vrm, effectiveDispatchEmail, updatedRecord);
   } catch (dispatchErr) {
     console.error("Failed to mark replacement record as dispatched:", dispatchErr);
     dispatchOk = false;
@@ -2326,9 +2327,12 @@ export default function App() {
 
     // 1. Write dispatch log to Supabase FIRST
     try {
+      const effectiveDispatchEmail = (email ?? targetRecord.email ?? "").toLowerCase().trim();
       const result = await markRecordAsDispatched(
         targetRecord,
-        currentUser
+        currentUser,
+        undefined,
+        effectiveDispatchEmail || undefined
       );
 
       if (!result.success) {
