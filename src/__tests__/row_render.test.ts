@@ -2261,15 +2261,25 @@ describe('DispatchCentre Row Render & Replacement Lock Test Suite (row_render.te
       });
       const dialog = document.body.querySelector('[role="dialog"]') as HTMLElement | null;
       assert.ok(dialog, 'RecipientChoiceModal must open when newest replaced row has different email');
+      assert.equal(dialog.querySelector('#recipient-choice-modal-title')?.textContent?.trim(), 'Choose email recipient');
+      assert.ok(dialog.textContent?.includes('NEW'), 'Newest card must show NEW badge');
+      assert.ok(dialog.textContent?.includes('You will be asked again on the next Send if they still differ. Stored addresses are not changed.'));
       assert.ok(dialog.textContent?.includes('Janet Corrected'));
       assert.ok(dialog.textContent?.includes('janet.corrected@example.com'));
       assert.ok(dialog.textContent?.includes('Jane Live'));
       assert.ok(dialog.textContent?.includes('jane.live@example.com'));
 
+      const newestRadio = dialog.querySelector('input[type="radio"][value="newest"]') as HTMLInputElement | null;
+      const liveRadio = dialog.querySelector('input[type="radio"][value="live"]') as HTMLInputElement | null;
       const btnCancel = Array.from(dialog.querySelectorAll('button')).find(b => b.textContent?.trim() === 'Cancel') as HTMLButtonElement | undefined;
-      const btnUse3243 = Array.from(dialog.querySelectorAll('button')).find(b => b.textContent?.trim() === 'Use #3243 (newest)') as HTMLButtonElement | undefined;
-      const btnUse3225 = Array.from(dialog.querySelectorAll('button')).find(b => b.textContent?.trim() === 'Use #3225') as HTMLButtonElement | undefined;
-      assert.ok(btnCancel && btnUse3243 && btnUse3225, 'All three choice buttons must be rendered with exact labels');
+      const btnContinue = Array.from(dialog.querySelectorAll('button')).find(b => b.textContent?.trim() === 'Continue to email') as HTMLButtonElement | undefined;
+      const btnClose = dialog.querySelector('button[aria-label="Close"]') as HTMLButtonElement | null;
+      assert.ok(newestRadio && liveRadio && btnCancel && btnContinue && btnClose, 'Radio cards, close button, Cancel and Continue to email buttons must render');
+      assert.equal(newestRadio.checked, false, 'Nothing should be preselected');
+      assert.equal(liveRadio.checked, false, 'Nothing should be preselected');
+      assert.equal(btnContinue.disabled, true, 'Continue to email must stay disabled until one is chosen');
+      assert.ok(btnCancel.className.includes('w-full') && btnCancel.className.includes('sm:w-auto'), 'Cancel must be full-width on small screens');
+      assert.ok(btnContinue.className.includes('w-full') && btnContinue.className.includes('sm:w-auto'), 'Continue to email must be full-width on small screens');
 
       // Cancel must change nothing
       await act(async () => {
@@ -2286,9 +2296,14 @@ describe('DispatchCentre Row Render & Replacement Lock Test Suite (row_render.te
         getResendBtn3225().dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
       });
       const dialog2 = document.body.querySelector('[role="dialog"]') as HTMLElement | null;
-      const use3243Again = Array.from(dialog2!.querySelectorAll('button')).find(b => b.textContent?.trim() === 'Use #3243 (newest)') as HTMLButtonElement;
+      const newestRadio2 = dialog2!.querySelector('input[type="radio"][value="newest"]') as HTMLInputElement;
+      const continueBtn2 = Array.from(dialog2!.querySelectorAll('button')).find(b => b.textContent?.trim() === 'Continue to email') as HTMLButtonElement;
       await act(async () => {
-        use3243Again.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+        newestRadio2.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+      });
+      assert.equal(continueBtn2.disabled, false, 'Continue to email must enable once an option is chosen');
+      await act(async () => {
+        continueBtn2.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
       });
       await act(async () => {
         await new Promise(r => setTimeout(r, 15));
@@ -3154,7 +3169,10 @@ describe('DispatchCentre Row Render & Replacement Lock Test Suite (row_render.te
           };
 
           await act(async () => {
-            h.getBtnIn(dialog, 'Use #3273 (newest)')!.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+            (dialog.querySelector('input[type="radio"][value="newest"]') as HTMLInputElement).dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+          });
+          await act(async () => {
+            h.getBtnIn(dialog, 'Continue to email')!.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
           });
           await waitForTx(h);
           await h.renderAll();
@@ -3192,7 +3210,10 @@ describe('DispatchCentre Row Render & Replacement Lock Test Suite (row_render.te
           const dialog = h.getDialog();
           assert.ok(dialog);
           await act(async () => {
-            h.getBtnIn(dialog, 'Use #3248')!.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+            (dialog.querySelector('input[type="radio"][value="live"]') as HTMLInputElement).dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+          });
+          await act(async () => {
+            h.getBtnIn(dialog, 'Continue to email')!.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
           });
           for (let i = 0; i < 80 && h.getState().txResult === undefined; i++) {
             await act(async () => { await new Promise(r => setTimeout(r, 25)); });
@@ -3313,7 +3334,10 @@ describe('DispatchCentre Row Render & Replacement Lock Test Suite (row_render.te
           const dialog = h.getDialog();
           assert.ok(dialog);
           await act(async () => {
-            h.getBtnIn(dialog, 'Use #3273 (newest)')!.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+            (dialog.querySelector('input[type="radio"][value="newest"]') as HTMLInputElement).dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+          });
+          await act(async () => {
+            h.getBtnIn(dialog, 'Continue to email')!.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
           });
           for (let i = 0; i < 80 && h.getState().txResult === undefined; i++) {
             await act(async () => { await new Promise(r => setTimeout(r, 25)); });

@@ -252,12 +252,19 @@ describe("Alternative email recipient selection regression tests", () => {
         assert.ok(dialog.textContent?.includes("incorrect@email.com"), `Attempt ${attempt}: new email must be shown`);
 
         // Choose new (incorrect) email on odd attempts, original (correct) email on even attempts
-        const chooseLabel = attempt % 2 === 1 ? "Use #6102 (newest)" : "Use #6101";
+        const radioValue = attempt % 2 === 1 ? "newest" : "live";
         const expectedChoice = attempt % 2 === 1 ? "incorrect@email.com" : "correct@email.com";
-        const chooseBtn = Array.from(dialog.querySelectorAll("button")).find(b => b.textContent?.trim() === chooseLabel)!;
+        const radioInput = dialog.querySelector(`input[type="radio"][value="${radioValue}"]`) as HTMLInputElement;
+        const continueBtn = Array.from(dialog.querySelectorAll("button")).find(b => b.textContent?.trim() === "Continue to email") as HTMLButtonElement;
+        assert.ok(radioInput && continueBtn, `Attempt ${attempt}: radio card and Continue to email button must exist`);
+        assert.equal(continueBtn.disabled, true, `Attempt ${attempt}: Continue to email must start disabled`);
 
         await act(async () => {
-          chooseBtn.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+          radioInput.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+        });
+        assert.equal(continueBtn.disabled, false, `Attempt ${attempt}: Continue to email must enable after selection`);
+        await act(async () => {
+          continueBtn.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
         });
         await act(async () => {
           await new Promise(r => setTimeout(r, 15));

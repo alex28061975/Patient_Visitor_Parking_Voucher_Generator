@@ -564,12 +564,18 @@ describe('Re-application and Replacement Flow Tests', () => {
     });
     const repRecipientDialog = win.document.body.querySelector('[role="dialog"]');
     if (repRecipientDialog) {
-      const useOrigBtn = Array.from(repRecipientDialog.querySelectorAll('button')).find(
-        (b: any) => b.textContent?.trim() === 'Use #100'
+      const liveRadio = repRecipientDialog.querySelector('input[type="radio"][value="live"]') as HTMLInputElement | null;
+      const continueBtn = Array.from(repRecipientDialog.querySelectorAll('button')).find(
+        (b: any) => b.textContent?.trim() === 'Continue to email'
       ) as HTMLButtonElement | undefined;
-      assert.ok(useOrigBtn, 'Recipient choice dialog should offer "Use #100"');
+      assert.ok(liveRadio && continueBtn, 'Recipient choice dialog should offer #100 radio option and Continue to email button');
+      assert.equal(continueBtn.disabled, true, 'Continue to email must be disabled until an option is chosen');
       await act(async () => {
-        useOrigBtn.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+        liveRadio.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+      });
+      assert.equal(continueBtn.disabled, false);
+      await act(async () => {
+        continueBtn.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
         await Promise.resolve();
       });
     }
@@ -1503,12 +1509,16 @@ describe('Re-application and Replacement Flow Tests', () => {
       });
       const recipientDialogA = win.document.body.querySelector('[role="dialog"]');
       if (recipientDialogA) {
-        const useOrigBtnA = Array.from(recipientDialogA.querySelectorAll('button')).find(
-          (b: any) => b.textContent?.trim() === 'Use #600'
+        const liveRadioA = recipientDialogA.querySelector('input[type="radio"][value="live"]') as HTMLInputElement | null;
+        const continueBtnA = Array.from(recipientDialogA.querySelectorAll('button')).find(
+          (b: any) => b.textContent?.trim() === 'Continue to email'
         ) as HTMLButtonElement | undefined;
-        assert.ok(useOrigBtnA, 'Recipient choice dialog should offer "Use #600"');
+        assert.ok(liveRadioA && continueBtnA, 'Recipient choice dialog should offer #600 radio option and Continue to email button');
         await act(async () => {
-          useOrigBtnA.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+          liveRadioA.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+        });
+        await act(async () => {
+          continueBtnA.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
           await Promise.resolve();
           await Promise.resolve();
         });
@@ -1612,12 +1622,16 @@ describe('Re-application and Replacement Flow Tests', () => {
       });
       const recipientDialogB = win.document.body.querySelector('[role="dialog"]');
       if (recipientDialogB) {
-        const useOrigBtnB = Array.from(recipientDialogB.querySelectorAll('button')).find(
-          (b: any) => b.textContent?.trim() === 'Use #600'
+        const liveRadioB = recipientDialogB.querySelector('input[type="radio"][value="live"]') as HTMLInputElement | null;
+        const continueBtnB = Array.from(recipientDialogB.querySelectorAll('button')).find(
+          (b: any) => b.textContent?.trim() === 'Continue to email'
         ) as HTMLButtonElement | undefined;
-        assert.ok(useOrigBtnB, 'Recipient choice dialog should offer "Use #600"');
+        assert.ok(liveRadioB && continueBtnB, 'Recipient choice dialog should offer #600 radio option and Continue to email button');
         await act(async () => {
-          useOrigBtnB.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+          liveRadioB.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+        });
+        await act(async () => {
+          continueBtnB.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
           await Promise.resolve();
           await Promise.resolve();
         });
@@ -1681,12 +1695,16 @@ describe('Re-application and Replacement Flow Tests', () => {
 
       const recipientDialog = win.document.body.querySelector('[role="dialog"]');
       if (recipientDialog) {
-        const useLiveBtn = Array.from(recipientDialog.querySelectorAll('button')).find(
-          (b: any) => b.textContent?.trim() === 'Use #600'
+        const liveRadio = recipientDialog.querySelector('input[type="radio"][value="live"]') as HTMLInputElement | null;
+        const continueBtn = Array.from(recipientDialog.querySelectorAll('button')).find(
+          (b: any) => b.textContent?.trim() === 'Continue to email'
         ) as HTMLButtonElement | undefined;
-        assert.ok(useLiveBtn, 'Recipient choice dialog should offer "Use #600"');
+        assert.ok(liveRadio && continueBtn, 'Recipient choice dialog should offer #600 radio option and Continue to email button');
         await act(async () => {
-          useLiveBtn.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+          liveRadio.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+        });
+        await act(async () => {
+          continueBtn.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
           await Promise.resolve();
         });
       }
